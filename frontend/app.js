@@ -61,7 +61,8 @@ const state = {
   snapshots: [],
   activeSnapshot: null, // null = live editing; object = read-only snapshot with payload
   selectedTaskId: null,
-  legendFilter: null, // null | { kind: 'type', id: number } | { kind: 'status', value: string }
+  legendFilter: null, // null | { typeId: number|null, status: string|null, ownerId: number|null }
+  urlFiltersLoaded: false,
   scale:
     savedPrefs?.scale && ['day', 'week', 'month', 'quarter'].includes(savedPrefs.scale)
       ? savedPrefs.scale
@@ -480,7 +481,9 @@ function enterLoginScreen() {
   state.activeSnapshot = null;
   state.selectedTaskId = null;
   state.legendFilter = null;
+  state.urlFiltersLoaded = false;
   state.suggestedTarget = null;
+  // IMPORTANT: Do NOT touch window.location.search so shared filter URLs survive login!
   $('app-shell').hidden = true;
   $('login-screen').hidden = false;
   $('login-error').hidden = true;
@@ -493,6 +496,7 @@ async function enterAppShell(user) {
   state.activeSnapshot = null;
   state.selectedTaskId = null;
   state.legendFilter = null;
+  state.urlFiltersLoaded = false;
   state.suggestedTarget = null;
   $('login-screen').hidden = true;
   $('app-shell').hidden = false;
@@ -538,6 +542,11 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
     ) {
       state.selectedTaskId = null;
       state.suggestedTarget = null;
+    }
+
+    if (!state.urlFiltersLoaded) {
+      state.urlFiltersLoaded = true;
+      state.legendFilter = parseFilterFromUrl(getEffectiveBoard());
     }
 
     renderAll();
@@ -779,15 +788,128 @@ function updateSelectionButtons() {
   }
 }
 
-function toggleLegendFilter(nextFilter) {
-  const cur = state.legendFilter;
-  const same =
-    cur &&
-    cur.kind === nextFilter.kind &&
-    (cur.kind === 'type' ? cur.id === nextFilter.id : cur.value === nextFilter.value);
-  state.legendFilter = same ? null : nextFilter;
+const VALID_FILTER_STATUSES = new Set(['todo', 'in_progress', 'done']);
+
+function normalizeLegendFilter(f) {
+  if (!f) return null;
+  const typeId = f.typeId !== null && f.typeId !== undefined ? Number(f.typeId) : null;
+  const status = f.status && VALID_FILTER_STATUSES.has(f.status) ? f.status : null;
+  const ownerId = f.ownerId !== null && f.ownerId !== undefined ? Number(f.ownerId) : null;
+  if (typeId === null && status === null && ownerId === null) return null;
+  return { typeId, status, ownerId };
+}
+
+function parseFilterFromUrl(board) {
+  const params = new URLSearchParams(window.location.search);
+  const users = board.users || [];
+  const taskTypes = board.task_types || [];
+
+  let typeId = null;
+  const rawType = params.get('type');
+  if (rawType !== null && /^\d+$/.test(rawType.trim())) {
+    const tid = Number(rawType.trim());
+    if (taskTypes.some((tp) => tp.id === tid)) {
+      typeId = tid;
+    }
+  }
+
+  let status = null;
+  const rawStatus = params.get('status')?.trim();
+  if (rawStatus && VALID_FILTER_STATUSES.has(rawStatus)) {
+    status = rawStatus;
+  }
+
+  let ownerId = null;
+  const rawOwner = params.get('owner')?.trim();
+  if (rawOwner) {
+    const byUsername = users.find((u) => u.username === rawOwner);
+    if (byUsername) {
+      ownerId = byUsername.id;
+    } else if (/^\d+$/.test(rawOwner)) {
+      const uid = Number(rawOwner);
+      if (users.some((u) => u.id === uid)) {
+        ownerId = uid;
+      }
+    }
+  }
+
+  return normalizeLegendFilter({ typeId, status, ownerId });
+}
+
+function syncFilterToUrl() {
+  if (!state.user || !state.urlFiltersLoaded) return;
+  const params = new URLSearchParams(window.location.search);
+  const f = normalizeLegendFilter(state.legendFilter);
+  const board = getEffectiveBoard();
+
+  if (f?.ownerId !== null && f?.ownerId !== undefined) {
+    const u =
+      (board.users || []).find((x) => x.id === f.ownerId) ||
+      (state.board.users || []).find((x) => x.id === f.ownerId);
+    if (u?.username) params.set('owner', u.username);
+    else params.set('owner', String(f.ownerId));
+  } else {
+    params.delete('owner');
+  }
+
+  if (f?.status) {
+    params.set('status', f.status);
+  } else {
+    params.delete('status');
+  }
+
+  if (f?.typeId !== null && f?.typeId !== undefined) {
+    params.set('type', String(f.typeId));
+  } else {
+    params.delete('type');
+  }
+
+  const qs = params.toString();
+  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+  const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (nextUrl !== curUrl) {
+    window.history.replaceState(null, '', nextUrl);
+  }
+}
+
+function getEffectiveFilter(board = getEffectiveBoard()) {
+  let active = normalizeLegendFilter(state.legendFilter);
+  if (!active) return null;
+  const next = { ...active };
+  if (
+    next.typeId !== null &&
+    !(board.task_types || []).some((tp) => tp.id === next.typeId)
+  ) {
+    next.typeId = null;
+  }
+  if (
+    next.ownerId !== null &&
+    !(board.users || []).some((u) => u.id === next.ownerId)
+  ) {
+    next.ownerId = null;
+  }
+  return normalizeLegendFilter(next);
+}
+
+function toggleLegendFilter(dim, value) {
+  const cur = state.legendFilter || { typeId: null, status: null, ownerId: null };
+  const next = {
+    typeId: cur.typeId ?? null,
+    status: cur.status ?? null,
+    ownerId: cur.ownerId ?? null,
+  };
+  next[dim] = next[dim] === value ? null : value;
+  state.legendFilter = normalizeLegendFilter(next);
+  syncFilterToUrl();
   renderLegend();
-  gantt?.setLegendFilter(state.legendFilter);
+  gantt?.setLegendFilter(getEffectiveFilter());
+}
+
+function clearLegendFilter() {
+  state.legendFilter = null;
+  syncFilterToUrl();
+  renderLegend();
+  gantt?.setLegendFilter(null);
 }
 
 function renderLegend() {
@@ -795,30 +917,31 @@ function renderLegend() {
   bar.innerHTML = '';
 
   const board = getEffectiveBoard();
+  const activeFilter = getEffectiveFilter(board);
   if (
-    state.legendFilter?.kind === 'type' &&
-    !(board.task_types || []).some((tp) => tp.id === state.legendFilter.id)
+    !state.activeSnapshot &&
+    JSON.stringify(activeFilter) !== JSON.stringify(normalizeLegendFilter(state.legendFilter))
   ) {
-    state.legendFilter = null;
+    state.legendFilter = activeFilter;
+    syncFilterToUrl();
   }
 
   const typesWrap = document.createElement('div');
   typesWrap.className = 'legend-group';
   for (const tp of board.task_types || []) {
-    const isActive =
-      state.legendFilter?.kind === 'type' && state.legendFilter.id === tp.id;
+    const isActive = activeFilter?.typeId === tp.id;
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = `legend-item legend-filter-btn${isActive ? ' is-active' : ''}`;
+    chip.dataset.filterKind = 'type';
+    chip.dataset.filterValue = String(tp.id);
     chip.setAttribute('aria-pressed', String(isActive));
     chip.title = t('filterTooltip');
     const sw = document.createElement('span');
     sw.className = 'legend-swatch';
     sw.style.backgroundColor = tp.color || '#94a3b8';
     chip.append(sw, document.createTextNode(getTypeName(tp)));
-    chip.addEventListener('click', () =>
-      toggleLegendFilter({ kind: 'type', id: tp.id })
-    );
+    chip.addEventListener('click', () => toggleLegendFilter('typeId', tp.id));
     typesWrap.appendChild(chip);
   }
 
@@ -826,35 +949,54 @@ function renderLegend() {
   statusWrap.className = 'legend-group';
   for (const stKey of ['todo', 'in_progress', 'done']) {
     const info = getStatusInfo(stKey);
-    const isActive =
-      state.legendFilter?.kind === 'status' && state.legendFilter.value === stKey;
+    const isActive = activeFilter?.status === stKey;
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = `legend-item legend-filter-btn${isActive ? ' is-active' : ''}`;
+    chip.dataset.filterKind = 'status';
+    chip.dataset.filterValue = stKey;
     chip.setAttribute('aria-pressed', String(isActive));
     chip.title = t('filterTooltip');
     const ic = document.createElement('span');
     ic.className = `status-icon status-${info.key}`;
     ic.textContent = info.icon;
     chip.append(ic, document.createTextNode(info.label));
-    chip.addEventListener('click', () =>
-      toggleLegendFilter({ kind: 'status', value: stKey })
-    );
+    chip.addEventListener('click', () => toggleLegendFilter('status', stKey));
     statusWrap.appendChild(chip);
   }
 
-  bar.append(typesWrap, statusWrap);
+  const ownersWrap = document.createElement('div');
+  ownersWrap.className = 'legend-group legend-owners-group';
+  for (const u of board.users || []) {
+    const isActive = activeFilter?.ownerId === u.id;
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = `legend-item legend-filter-btn${isActive ? ' is-active' : ''}`;
+    chip.dataset.filterKind = 'owner';
+    chip.dataset.filterValue = u.username;
+    chip.setAttribute('aria-pressed', String(isActive));
+    chip.title = t('filterTooltip');
+    const dot = document.createElement('span');
+    dot.className = 'owner-dot';
+    dot.style.backgroundColor = u.color || '#64748b';
+    chip.append(dot, document.createTextNode(u.display_name || u.username));
+    chip.addEventListener('click', () => toggleLegendFilter('ownerId', u.id));
+    ownersWrap.appendChild(chip);
+  }
+
+  bar.append(typesWrap, statusWrap, ownersWrap);
 }
 
 function syncGanttData() {
   if (!gantt) return;
-  gantt.setData(getEffectiveBoard(), {
+  const board = getEffectiveBoard();
+  gantt.setData(board, {
     canEdit: canEditBoard(),
     canRestoreSingleTask: isAdmin() && state.activeSnapshot !== null,
     selectedTaskId: state.selectedTaskId,
     hideWeekends: state.hideWeekends,
     hideHolidays: state.hideHolidays,
-    legendFilter: state.legendFilter,
+    legendFilter: getEffectiveFilter(board),
   });
 }
 
@@ -1170,6 +1312,7 @@ function bindEvents() {
       if (idx !== -1) {
         state.board.users[idx] = { ...state.board.users[idx], color: res.user.color };
       }
+      renderLegend();
       syncGanttData();
       showToast(t('colorUpdated'), 'success');
     } catch (err) {
@@ -1463,9 +1606,7 @@ function bindEvents() {
         renderSnapshotBanner();
       } else if (state.legendFilter) {
         e.preventDefault();
-        state.legendFilter = null;
-        renderLegend();
-        gantt?.setLegendFilter(null);
+        clearLegendFilter();
       } else if (state.selectedTaskId) {
         e.preventDefault();
         state.selectedTaskId = null;
@@ -1488,6 +1629,14 @@ function bindEvents() {
         handleKeyboardSchedule('row_down');
       }
     }
+  });
+
+  // Sync filters when navigating browser history (back/forward)
+  window.addEventListener('popstate', () => {
+    if (!state.user) return;
+    state.legendFilter = parseFilterFromUrl(getEffectiveBoard());
+    renderLegend();
+    syncGanttData();
   });
 }
 

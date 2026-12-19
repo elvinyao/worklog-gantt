@@ -865,8 +865,8 @@ body.is-col-resizing {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px 18px;
-  padding: 5px 14px;
+  gap: 6px 14px;
+  padding: 4px 12px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
   font-size: 11.5px;
@@ -877,8 +877,13 @@ body.is-col-resizing {
 .legend-group {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   flex-wrap: wrap;
+}
+
+.legend-group + .legend-group {
+  padding-left: 10px;
+  border-left: 1px solid var(--border);
 }
 
 .legend-item {

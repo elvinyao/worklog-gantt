@@ -1885,22 +1885,30 @@ export class GanttView {
   _isTaskMatchingFilter(task, childrenByParent) {
     const f = this.legendFilter;
     if (!f) return true;
-    if (f.kind === 'type') {
-      if (task.kind === 'group') {
-        const kids = childrenByParent.get(task.id) || [];
-        return kids.some((k) => k.type_id === f.id);
+    const hasType = f.typeId !== null && f.typeId !== undefined;
+    const hasStatus = Boolean(f.status);
+    const hasOwner = f.ownerId !== null && f.ownerId !== undefined;
+    if (!hasType && !hasStatus && !hasOwner) return true;
+
+    const matchesLeaf = (item) => {
+      if (hasType && item.type_id !== f.typeId) return false;
+      if (hasStatus && item.status !== f.status) return false;
+      if (hasOwner && item.owner_id !== f.ownerId) return false;
+      return true;
+    };
+
+    if (task.kind === 'group') {
+      const kids = childrenByParent.get(task.id) || [];
+      if (kids.some(matchesLeaf)) return true;
+      if (!hasType) {
+        if (hasStatus && task.status !== f.status) return false;
+        if (hasOwner && task.owner_id !== f.ownerId) return false;
+        return true;
       }
-      return task.type_id === f.id;
+      return false;
     }
-    if (f.kind === 'status') {
-      if (task.kind === 'group') {
-        if (task.status === f.value) return true;
-        const kids = childrenByParent.get(task.id) || [];
-        return kids.some((k) => k.status === f.value);
-      }
-      return task.status === f.value;
-    }
-    return true;
+
+    return matchesLeaf(task);
   }
 
   _attachStatusCycle(statusEl, task) {
