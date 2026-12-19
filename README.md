@@ -1,6 +1,6 @@
 # Worklog Gantt
 
-Self-hosted WBS Gantt & Kanban board built with FastAPI, SQLite, and vanilla ES modules (Japanese / Chinese bilingual UI, Light / Dark themes).
+Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, and vanilla ES modules (Japanese / Chinese bilingual UI, Light / Dark themes).
 
 ## Features
 
@@ -9,7 +9,7 @@ Self-hosted WBS Gantt & Kanban board built with FastAPI, SQLite, and vanilla ES 
 - **Snapshots & RBAC**: Immutable Push snapshots viewable by version list or date picker, admin full editing vs. read-only member access (members can customize their own color and password).
 - **Persistence & Backups**: SQLite (WAL), live-reloaded `holidays.json`, automatic daily rolling backups, and UI `.db` / `.json` backup & restore.
 
-## Quick Start
+## Quick Start (Docker Compose)
 
 ```bash
 cp .env.example .env   # optional: customize port, timezone, admin password
@@ -64,10 +64,12 @@ See [`.env.example`](.env.example) for a ready-to-copy template:
 | `ADMIN_PASSWORD` | `admin123` | Initial admin password seeded on fresh DB |
 | `SEED_DEMO_DATA` | `true` | Seed demo members, task types, sample tasks, and initial snapshot on fresh DB |
 
-## Development & Testing
+## Development & Testing (`uv` + Python 3.13)
+
+Requires Python 3.13 and [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/pytest -v
+uv sync
+uv run uvicorn backend.main:app --reload
+uv run pytest
 ```
