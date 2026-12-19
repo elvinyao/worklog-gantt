@@ -19,6 +19,7 @@ from backend.config import (
     now_iso_in_tz,
     today_in_tz,
 )
+from backend.errors import AppError
 from backend.holidays import ensure_holidays_file, load_holidays
 from backend.scheduler import compact_board, prev_working_day, shift_working_days, validate_board
 
@@ -26,6 +27,11 @@ DB_LOCK = threading.RLock()
 _INITIALIZED_PATHS: set[Path] = set()
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
@@ -66,6 +72,10 @@ CREATE TABLE IF NOT EXISTS tasks (
     row_index INTEGER NOT NULL DEFAULT 0,
     lane_index INTEGER NOT NULL DEFAULT 0,
     lanes INTEGER NOT NULL DEFAULT 1,
+    archived_at TEXT NULL,
+    archive_batch_id TEXT NULL,
+    recurring_rule_id TEXT NULL,
+    occurrence_date TEXT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE,
@@ -80,14 +90,75 @@ CREATE TABLE IF NOT EXISTS snapshots (
     created_by INTEGER NULL,
     created_by_name TEXT NOT NULL,
     memo TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL DEFAULT 'manual',
     payload_json TEXT NOT NULL,
     FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS recurring_rules (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    parent_id TEXT NULL,
+    type_id INTEGER NULL,
+    owner_id INTEGER NOT NULL,
+    duration_days INTEGER NOT NULL CHECK (duration_days >= 1),
+    note TEXT NOT NULL DEFAULT '',
+    cron_expr TEXT NOT NULL,
+    horizon_days INTEGER NOT NULL DEFAULT 90,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE SET NULL,
+    FOREIGN KEY (type_id) REFERENCES task_types(id) ON DELETE SET NULL,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS task_templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    group_name TEXT NOT NULL,
+    group_duration_days INTEGER NOT NULL CHECK (group_duration_days >= 1),
+    default_owner_id INTEGER NULL,
+    note TEXT NOT NULL DEFAULT '',
+    children_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (default_owner_id) REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_date ON snapshots(snapshot_date DESC, id DESC);
 """
+
+
+def run_migrations(conn: sqlite3.Connection) -> None:
+    """Non-destructive schema upgrades for existing databases."""
+    conn.executescript(SCHEMA_SQL)
+
+    task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    for col_name, col_def in (
+        ("archived_at", "TEXT NULL"),
+        ("archive_batch_id", "TEXT NULL"),
+        ("recurring_rule_id", "TEXT NULL"),
+        ("occurrence_date", "TEXT NULL"),
+    ):
+        if col_name not in task_cols:
+            conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
+
+    snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
+    if "kind" not in snap_cols:
+        conn.execute("ALTER TABLE snapshots ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'")
+
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_recurring_occ
+        ON tasks(recurring_rule_id, occurrence_date)
+        WHERE recurring_rule_id IS NOT NULL
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(archived_at)")
+    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
 
 
 def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
@@ -119,6 +190,7 @@ def row_to_task_type(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "kind": row["kind"],
@@ -133,11 +205,21 @@ def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
         "row_index": int(row["row_index"]),
         "lane_index": int(row["lane_index"]),
         "lanes": int(row["lanes"]),
+        "recurring_rule_id": row["recurring_rule_id"] if "recurring_rule_id" in keys else None,
+        "occurrence_date": row["occurrence_date"] if "occurrence_date" in keys else None,
     }
+
+
+def row_to_archived_task(row: sqlite3.Row) -> dict[str, Any]:
+    item = row_to_task(row)
+    item["archived_at"] = row["archived_at"]
+    item["archive_batch_id"] = row["archive_batch_id"]
+    return item
 
 
 def row_to_snapshot_meta(row: sqlite3.Row) -> dict[str, Any]:
     sid = int(row["id"])
+    keys = row.keys()
     return {
         "id": sid,
         "version": sid,
@@ -145,6 +227,7 @@ def row_to_snapshot_meta(row: sqlite3.Row) -> dict[str, Any]:
         "snapshot_date": row["snapshot_date"],
         "created_by_name": row["created_by_name"],
         "memo": row["memo"],
+        "kind": row["kind"] if "kind" in keys and row["kind"] else "manual",
     }
 
 
@@ -152,6 +235,37 @@ def row_to_snapshot_full(row: sqlite3.Row) -> dict[str, Any]:
     meta = row_to_snapshot_meta(row)
     meta["payload"] = json.loads(row["payload_json"])
     return meta
+
+
+def row_to_template(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "group_name": row["group_name"],
+        "group_duration_days": int(row["group_duration_days"]),
+        "default_owner_id": int(row["default_owner_id"]) if row["default_owner_id"] is not None else None,
+        "note": row["note"],
+        "children": json.loads(row["children_json"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def row_to_recurring_rule(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "parent_id": row["parent_id"],
+        "type_id": int(row["type_id"]) if row["type_id"] is not None else None,
+        "owner_id": int(row["owner_id"]),
+        "duration_days": int(row["duration_days"]),
+        "note": row["note"],
+        "cron_expr": row["cron_expr"],
+        "horizon_days": int(row["horizon_days"]),
+        "enabled": bool(row["enabled"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
 
 
 def fetch_all_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -169,16 +283,111 @@ def fetch_all_task_types(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Fetch all active (non-archived) tasks ordered deterministically."""
     rows = conn.execute(
         """
         SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
-               start_date, duration_days, row_index, lane_index, lanes
+               start_date, duration_days, row_index, lane_index, lanes,
+               recurring_rule_id, occurrence_date
         FROM tasks
+        WHERE archived_at IS NULL
         ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END,
                  row_index ASC, lane_index ASC, start_date ASC, id ASC
         """
     ).fetchall()
     return [row_to_task(r) for r in rows]
+
+
+def fetch_archived_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
+               start_date, duration_days, row_index, lane_index, lanes,
+               recurring_rule_id, occurrence_date, archived_at, archive_batch_id
+        FROM tasks
+        WHERE archived_at IS NOT NULL
+        ORDER BY archived_at DESC, id ASC
+        """
+    ).fetchall()
+    return [row_to_archived_task(r) for r in rows]
+
+
+def get_board_rev(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT value FROM meta WHERE key = 'board_rev'").fetchone()
+    if row is None:
+        conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
+        return 1
+    try:
+        return int(row[0])
+    except ValueError:
+        return 1
+
+
+def bump_board_rev(conn: sqlite3.Connection) -> int:
+    new_rev = get_board_rev(conn) + 1
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', ?)",
+        (str(new_rev),),
+    )
+    return new_rev
+
+
+def check_expected_rev(conn: sqlite3.Connection, expected_rev: int | None) -> int:
+    current_rev = get_board_rev(conn)
+    if expected_rev is not None and expected_rev != current_rev:
+        raise AppError(
+            409,
+            "BOARD_CONFLICT",
+            "Board was modified by another session",
+            extra={"board_rev": current_rev, "tasks": fetch_all_tasks(conn)},
+        )
+    return current_rev
+
+
+def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
+    """Create today's automatic daily snapshot if none exists yet and active tasks changed."""
+    today = today_in_tz().isoformat()
+    exists = conn.execute(
+        "SELECT 1 FROM snapshots WHERE kind = 'daily' AND snapshot_date = ? LIMIT 1",
+        (today,),
+    ).fetchone()
+    if exists is not None:
+        return None
+
+    active_tasks = fetch_all_tasks(conn)
+    if not active_tasks:
+        return None
+
+    latest = conn.execute(
+        "SELECT payload_json FROM snapshots ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if latest is not None:
+        try:
+            prev_tasks = json.loads(latest["payload_json"]).get("tasks", [])
+            if prev_tasks == active_tasks:
+                return None
+        except (ValueError, TypeError):
+            pass
+
+    payload = {
+        "tasks": active_tasks,
+        "users": fetch_all_users(conn),
+        "task_types": fetch_all_task_types(conn),
+        "holidays": load_holidays(),
+    }
+    cur = conn.execute(
+        """
+        INSERT INTO snapshots (created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json)
+        VALUES (?, ?, NULL, 'System', ?, 'daily', ?)
+        """,
+        (
+            now_iso_in_tz(),
+            today,
+            f"daily-{today}",
+            json.dumps(payload, ensure_ascii=False),
+        ),
+    )
+    return int(cur.lastrowid)
 
 
 def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], updated_at: str) -> None:
@@ -521,8 +730,8 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
     }
     conn.execute(
         """
-        INSERT INTO snapshots (created_at, snapshot_date, created_by, created_by_name, memo, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO snapshots (created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json)
+        VALUES (?, ?, ?, ?, ?, 'manual', ?)
         """,
         (
             snap_created_at,
@@ -546,7 +755,7 @@ def init_db() -> None:
         conn = _open_raw_connection(db_path)
         try:
             conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(SCHEMA_SQL)
+            run_migrations(conn)
             user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
             if user_count == 0:
                 _seed_initial_data(conn)

@@ -15,15 +15,27 @@ from backend.config import (
     get_backups_dir,
     get_data_dir,
     get_db_path,
-    get_holidays_path,
     get_session_ttl_days,
     get_tz,
     now_iso_in_tz,
     today_in_tz,
 )
-from backend.db import DB_LOCK, SCHEMA_SQL, ensure_db_ready, get_connection, mark_db_uninitialized
+from backend.db import (
+    DB_LOCK,
+    ensure_db_ready,
+    get_board_rev,
+    get_connection,
+    mark_db_uninitialized,
+    run_migrations,
+)
 from backend.errors import AppError
-from backend.holidays import ensure_holidays_file, load_holidays, save_holidays, validate_holidays
+from backend.holidays import (
+    ensure_holidays_file,
+    load_holidays_data,
+    parse_raw_holidays_file,
+    save_holidays,
+    save_holidays_structured,
+)
 from backend.scheduler import parse_date, validate_duration
 
 _ROLLING_DB_RE = re.compile(r"^wbs-(\d{4}-\d{2}-\d{2})\.db$")
@@ -220,8 +232,9 @@ def create_temp_db_snapshot() -> Path:
 
 def export_full_json() -> dict[str, Any]:
     ensure_db_ready()
-    holidays = load_holidays()
+    hol_data = load_holidays_data()
     with get_connection() as conn:
+        board_rev = get_board_rev(conn)
         users = [
             {
                 "id": int(r["id"]),
@@ -263,13 +276,19 @@ def export_full_json() -> dict[str, Any]:
                 "row_index": int(r["row_index"]),
                 "lane_index": int(r["lane_index"]),
                 "lanes": int(r["lanes"]),
+                "archived_at": r["archived_at"],
+                "archive_batch_id": r["archive_batch_id"],
+                "recurring_rule_id": r["recurring_rule_id"],
+                "occurrence_date": r["occurrence_date"],
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
             for r in conn.execute(
                 """
                 SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
-                       start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
+                       start_date, duration_days, row_index, lane_index, lanes,
+                       archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
+                       created_at, updated_at
                 FROM tasks
                 ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END, row_index ASC, lane_index ASC, id ASC
                 """
@@ -283,21 +302,64 @@ def export_full_json() -> dict[str, Any]:
                 "created_by": int(r["created_by"]) if r["created_by"] is not None else None,
                 "created_by_name": r["created_by_name"],
                 "memo": r["memo"],
+                "kind": r["kind"] or "manual",
                 "payload": json.loads(r["payload_json"]),
             }
             for r in conn.execute(
-                "SELECT id, created_at, snapshot_date, created_by, created_by_name, memo, payload_json FROM snapshots ORDER BY id ASC"
+                """
+                SELECT id, created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
+                FROM snapshots
+                ORDER BY id ASC
+                """
             ).fetchall()
+        ]
+        recurring_rules = [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "parent_id": r["parent_id"],
+                "type_id": int(r["type_id"]) if r["type_id"] is not None else None,
+                "owner_id": int(r["owner_id"]),
+                "duration_days": int(r["duration_days"]),
+                "note": r["note"],
+                "cron_expr": r["cron_expr"],
+                "horizon_days": int(r["horizon_days"]),
+                "enabled": bool(r["enabled"]),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in conn.execute("SELECT * FROM recurring_rules ORDER BY created_at ASC, id ASC").fetchall()
+        ]
+        task_templates = [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "group_name": r["group_name"],
+                "group_duration_days": int(r["group_duration_days"]),
+                "default_owner_id": int(r["default_owner_id"]) if r["default_owner_id"] is not None else None,
+                "note": r["note"],
+                "children": json.loads(r["children_json"]),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in conn.execute("SELECT * FROM task_templates ORDER BY created_at ASC, id ASC").fetchall()
         ]
 
     return {
-        "format_version": 1,
+        "format_version": 2,
         "exported_at": now_iso_in_tz(),
+        "meta": {"board_rev": board_rev},
         "users": users,
         "task_types": task_types,
         "tasks": tasks,
         "snapshots": snapshots,
-        "holidays": holidays,
+        "recurring_rules": recurring_rules,
+        "task_templates": task_templates,
+        "holidays": hol_data["holidays"],
+        "holidays_structured": {
+            "statutory": hol_data["statutory"],
+            "company": hol_data["company"],
+        },
     }
 
 
@@ -385,7 +447,7 @@ def restore_db_bytes(
                     src_conn.backup(dst_conn)
                     dst_conn.execute("PRAGMA journal_mode = WAL")
                     dst_conn.execute("PRAGMA foreign_keys = ON")
-                    dst_conn.executescript(SCHEMA_SQL)
+                    run_migrations(dst_conn)
                     _preserve_admin_session(dst_conn, session_token, current_user)
                     dst_conn.commit()
                     dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -402,15 +464,21 @@ def restore_db_bytes(
             pass
 
 
-def _validate_json_backup(payload: Any) -> tuple[list[dict], list[dict], list[dict], list[dict], list[str]]:
+def _validate_json_backup(
+    payload: Any,
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict], list[dict], dict[str, Any], int]:
     if not isinstance(payload, dict):
         raise AppError(400, "INVALID_BACKUP", "Backup JSON must be an object")
-    if payload.get("format_version") != 1:
+    fmt_ver = payload.get("format_version")
+    if fmt_ver not in (1, 2):
         raise AppError(400, "INVALID_BACKUP", "Unsupported or missing format_version")
 
-    for key in ("users", "task_types", "tasks", "snapshots", "holidays"):
+    for key in ("users", "task_types", "tasks", "snapshots"):
         if not isinstance(payload.get(key), list):
             raise AppError(400, "INVALID_BACKUP", f"Missing or invalid list field: {key}")
+
+    if "holidays" not in payload and "holidays_structured" not in payload:
+        raise AppError(400, "INVALID_BACKUP", "Missing holidays field in backup")
 
     users = payload["users"]
     if not users:
@@ -465,12 +533,41 @@ def _validate_json_backup(payload: Any) -> tuple[list[dict], list[dict], list[di
         if "payload" not in s and "payload_json" not in s:
             raise AppError(400, "INVALID_BACKUP", "Snapshot missing payload")
 
+    recurring_rules = payload.get("recurring_rules", [])
+    if not isinstance(recurring_rules, list):
+        raise AppError(400, "INVALID_BACKUP", "Invalid recurring_rules field")
+    for rr in recurring_rules:
+        if not isinstance(rr, dict):
+            raise AppError(400, "INVALID_BACKUP", "Invalid recurring_rule entry")
+        for req in ("id", "name", "owner_id", "duration_days", "cron_expr"):
+            if req not in rr or rr[req] is None:
+                raise AppError(400, "INVALID_BACKUP", f"Recurring rule missing field: {req}")
+
+    task_templates = payload.get("task_templates", [])
+    if not isinstance(task_templates, list):
+        raise AppError(400, "INVALID_BACKUP", "Invalid task_templates field")
+    for tpl in task_templates:
+        if not isinstance(tpl, dict):
+            raise AppError(400, "INVALID_BACKUP", "Invalid task_template entry")
+        for req in ("id", "name", "group_name", "group_duration_days"):
+            if req not in tpl or tpl[req] is None:
+                raise AppError(400, "INVALID_BACKUP", f"Task template missing field: {req}")
+
+    raw_hol = payload.get("holidays_structured") if payload.get("holidays_structured") is not None else payload.get("holidays")
     try:
-        holidays = validate_holidays(payload["holidays"])
+        hol_parsed = parse_raw_holidays_file(raw_hol)
     except AppError as exc:
         raise AppError(400, "INVALID_BACKUP", exc.detail) from exc
 
-    return users, task_types, tasks, snapshots, holidays
+    board_rev = 1
+    meta = payload.get("meta")
+    if isinstance(meta, dict) and meta.get("board_rev") is not None:
+        try:
+            board_rev = max(1, int(meta["board_rev"]))
+        except (TypeError, ValueError):
+            board_rev = 1
+
+    return users, task_types, tasks, snapshots, recurring_rules, task_templates, hol_parsed, board_rev
 
 
 def restore_json_payload(
@@ -479,7 +576,9 @@ def restore_json_payload(
     session_token: str | None = None,
     current_user: dict[str, Any] | None = None,
 ) -> None:
-    users, task_types, tasks, snapshots, holidays = _validate_json_backup(payload)
+    users, task_types, tasks, snapshots, recurring_rules, task_templates, hol_parsed, board_rev = _validate_json_backup(
+        payload
+    )
     ensure_db_ready()
     now_iso = now_iso_in_tz()
 
@@ -489,6 +588,8 @@ def restore_json_payload(
             conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM task_templates")
+                conn.execute("DELETE FROM recurring_rules")
                 conn.execute("DELETE FROM snapshots")
                 conn.execute("DELETE FROM tasks")
                 conn.execute("DELETE FROM task_types")
@@ -533,8 +634,10 @@ def restore_json_payload(
                         """
                         INSERT INTO tasks (
                             id, kind, parent_id, name, type_id, owner_id, status, note,
-                            start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            start_date, duration_days, row_index, lane_index, lanes,
+                            archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(t["id"]),
@@ -550,6 +653,10 @@ def restore_json_payload(
                             int(t.get("row_index", 0)),
                             int(t.get("lane_index", 0)),
                             int(t.get("lanes", 1)),
+                            t.get("archived_at"),
+                            t.get("archive_batch_id"),
+                            t.get("recurring_rule_id"),
+                            t.get("occurrence_date"),
                             str(t.get("created_at") or now_iso),
                             str(t.get("updated_at") or now_iso),
                         ),
@@ -563,8 +670,8 @@ def restore_json_payload(
                     )
                     conn.execute(
                         """
-                        INSERT INTO snapshots (id, created_at, snapshot_date, created_by, created_by_name, memo, payload_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO snapshots (id, created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             int(s["id"]),
@@ -573,9 +680,65 @@ def restore_json_payload(
                             int(s["created_by"]) if s.get("created_by") is not None else None,
                             str(s["created_by_name"]),
                             str(s["memo"]),
+                            str(s.get("kind") or "manual"),
                             pjson,
                         ),
                     )
+
+                for rr in recurring_rules:
+                    conn.execute(
+                        """
+                        INSERT INTO recurring_rules (
+                            id, name, parent_id, type_id, owner_id, duration_days, note,
+                            cron_expr, horizon_days, enabled, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(rr["id"]),
+                            str(rr["name"]),
+                            rr.get("parent_id"),
+                            int(rr["type_id"]) if rr.get("type_id") is not None else None,
+                            int(rr["owner_id"]),
+                            int(rr["duration_days"]),
+                            str(rr.get("note") or ""),
+                            str(rr["cron_expr"]),
+                            int(rr.get("horizon_days", 90)),
+                            1 if rr.get("enabled", True) else 0,
+                            str(rr.get("created_at") or now_iso),
+                            str(rr.get("updated_at") or now_iso),
+                        ),
+                    )
+
+                for tpl in task_templates:
+                    cjson = (
+                        tpl["children_json"]
+                        if isinstance(tpl.get("children_json"), str)
+                        else json.dumps(tpl.get("children", []), ensure_ascii=False)
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO task_templates (
+                            id, name, group_name, group_duration_days, default_owner_id,
+                            note, children_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(tpl["id"]),
+                            str(tpl["name"]),
+                            str(tpl["group_name"]),
+                            int(tpl["group_duration_days"]),
+                            int(tpl["default_owner_id"]) if tpl.get("default_owner_id") is not None else None,
+                            str(tpl.get("note") or ""),
+                            cjson,
+                            str(tpl.get("created_at") or now_iso),
+                            str(tpl.get("updated_at") or now_iso),
+                        ),
+                    )
+
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', ?)",
+                    (str(board_rev),),
+                )
 
                 _preserve_admin_session(conn, session_token, current_user)
 
@@ -591,4 +754,11 @@ def restore_json_payload(
             finally:
                 conn.execute("PRAGMA foreign_keys = ON")
 
-        save_holidays(holidays)
+        # Preserve flat list format on disk when backup only contains unnamed legacy holidays
+        has_structured_meta = bool(hol_parsed["statutory"]) or any(
+            bool(c.get("name")) for c in hol_parsed["company"]
+        )
+        if has_structured_meta:
+            save_holidays_structured(hol_parsed["statutory"], hol_parsed["company"])
+        else:
+            save_holidays(hol_parsed["holidays"])

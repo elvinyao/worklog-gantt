@@ -12,36 +12,58 @@ from fastapi.staticfiles import StaticFiles
 
 from backend.backup import run_rolling_backup
 from backend.config import get_backups_dir, today_in_tz
-from backend.db import init_db
+from backend.db import DB_LOCK, ensure_daily_snapshot, get_connection, init_db
 from backend.errors import AppError
+from backend.recurring import materialize_recurring_rules
 from backend.routes_admin import router as admin_router
 from backend.routes_auth import router as auth_router
 from backend.routes_backup import router as backup_router
 from backend.routes_board import router as board_router
+from backend.routes_recurring import router as recurring_router
+from backend.routes_templates import router as templates_router
 
 logger = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
+def _run_daily_maintenance() -> None:
+    today_file = get_backups_dir() / f"wbs-{today_in_tz().isoformat()}.db"
+    if not today_file.exists():
+        run_rolling_backup()
+    with DB_LOCK:
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            materialize_recurring_rules(conn)
+            ensure_daily_snapshot(conn)
+            conn.commit()
+
+
+def _materialize_on_startup() -> None:
+    with DB_LOCK:
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            materialize_recurring_rules(conn)
+            conn.commit()
+
+
 async def _daily_backup_loop() -> None:
     # Delay first check so fast test runs don't race with background backups, while
-    # long-running deployments reliably produce daily rolling backups.
+    # long-running deployments reliably produce daily rolling backups & recurring tasks.
     await asyncio.sleep(300)
     while True:
         try:
-            today_file = get_backups_dir() / f"wbs-{today_in_tz().isoformat()}.db"
-            if not today_file.exists():
-                await asyncio.to_thread(run_rolling_backup)
+            await asyncio.to_thread(_run_daily_maintenance)
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception("Daily rolling backup check failed")
+            logger.exception("Daily maintenance loop failed")
         await asyncio.sleep(3600)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_db()
+    _materialize_on_startup()
     task = asyncio.create_task(_daily_backup_loop())
     try:
         yield
@@ -58,10 +80,10 @@ app = FastAPI(title="WBS Gantt Kanban", lifespan=lifespan)
 
 @app.exception_handler(AppError)
 async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"detail": exc.detail, "error_code": exc.error_code},
-    )
+    content = {"detail": exc.detail, "error_code": exc.error_code}
+    if exc.extra:
+        content.update(exc.extra)
+    return JSONResponse(status_code=exc.status_code, content=content)
 
 
 @app.get("/api/health")
@@ -73,6 +95,8 @@ app.include_router(auth_router)
 app.include_router(board_router)
 app.include_router(admin_router)
 app.include_router(backup_router)
+app.include_router(recurring_router)
+app.include_router(templates_router)
 
 
 @app.get("/")

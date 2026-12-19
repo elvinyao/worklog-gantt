@@ -1,7 +1,9 @@
 // Application state orchestration, auth lifecycle, history snapshot mode,
-// bilingual/theme switching, quick-add bar, and Gantt coordination.
+// multi-scale view prefs, bilingual/theme switching, searchable quick-add combobox,
+// arrow-key scheduling, and Gantt coordination.
 
-import { api } from './api.js';
+import { api, setBoardRev } from './api.js';
+import { computeKeyboardMove } from './calendar.js';
 import { GanttView } from './gantt.js';
 import {
   getLang,
@@ -15,12 +17,34 @@ import {
   closeAllModals,
   hasOpenModal,
   openAdminModal,
-  openConfirmModal,
   openPasswordModal,
+  openRecurringModal,
   openTaskModal,
+  openTemplatesModal,
 } from './modals.js';
 
 const THEME_STORAGE_KEY = 'wbs_theme';
+const VIEW_PREFS_STORAGE_KEY = 'wbs_view_prefs';
+
+function loadViewPrefs() {
+  try {
+    const raw = localStorage.getItem(VIEW_PREFS_STORAGE_KEY);
+    if (raw) return JSON.parse(raw);
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveViewPrefs(prefs) {
+  try {
+    localStorage.setItem(VIEW_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore
+  }
+}
+
+const savedPrefs = loadViewPrefs();
 
 const state = {
   user: null,
@@ -29,18 +53,43 @@ const state = {
     users: [],
     task_types: [],
     holidays: [],
+    holiday_names: {},
+    conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
+    board_rev: null,
     timezone: 'Asia/Tokyo',
   },
   snapshots: [],
   activeSnapshot: null, // null = live editing; object = read-only snapshot with payload
   selectedTaskId: null,
   legendFilter: null, // null | { kind: 'type', id: number } | { kind: 'status', value: string }
-  hideWeekends: true,
-  hideHolidays: true,
+  scale:
+    savedPrefs?.scale && ['day', 'week', 'month', 'quarter'].includes(savedPrefs.scale)
+      ? savedPrefs.scale
+      : 'day',
+  hasSavedDayWidth: Number.isFinite(savedPrefs?.dayWidth),
+  hideWeekends:
+    typeof savedPrefs?.hideWeekends === 'boolean' ? savedPrefs.hideWeekends : true,
+  hideHolidays:
+    typeof savedPrefs?.hideHolidays === 'boolean' ? savedPrefs.hideHolidays : true,
+  // A6: Separate explicit manual choice from selection-derived suggestion
+  chosenTarget: 'temp',
+  suggestedTarget: null,
+  // 2-click inline confirmations
+  armedArchiveTaskId: null,
+  armedRestoreSnapshotId: null,
 };
 
 let gantt = null;
 const pendingStatusUpdates = new Set();
+let keyboardMovePending = false;
+
+// Combobox transient state
+const combo = {
+  open: false,
+  options: [],
+  filtered: [],
+  highlightIdx: 0,
+};
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -64,6 +113,8 @@ function getEffectiveBoard() {
       users: state.activeSnapshot.payload.users || [],
       task_types: state.activeSnapshot.payload.task_types || [],
       holidays: state.activeSnapshot.payload.holidays || [],
+      holiday_names: state.activeSnapshot.payload.holiday_names || {},
+      conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
       timezone: state.board.timezone || 'Asia/Tokyo',
     };
   }
@@ -71,7 +122,8 @@ function getEffectiveBoard() {
 }
 
 function formatVersion(version, id) {
-  const raw = version !== undefined && version !== null ? String(version) : String(id ?? '');
+  const raw =
+    version !== undefined && version !== null ? String(version) : String(id ?? '');
   return raw.startsWith('v') ? raw : `v${raw}`;
 }
 
@@ -80,18 +132,41 @@ function formatTimestamp(ts, fallbackDate) {
   return String(ts).replace('T', ' ').slice(0, 16);
 }
 
-function showToast(message, type = 'info') {
+function showToast(message, type = 'info', action = null) {
   const root = $('toast-root');
   if (!root) return;
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
-  toast.textContent = message;
-  toast.addEventListener('click', () => toast.remove());
-  root.appendChild(toast);
-  setTimeout(() => {
+
+  const msgSpan = document.createElement('span');
+  msgSpan.className = 'toast-msg';
+  msgSpan.textContent = message;
+  toast.appendChild(msgSpan);
+
+  let dismissed = false;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
     toast.classList.add('is-leaving');
     setTimeout(() => toast.remove(), 220);
-  }, 4200);
+  };
+
+  if (action && action.label && action.onClick) {
+    const actBtn = document.createElement('button');
+    actBtn.type = 'button';
+    actBtn.className = 'toast-action-btn';
+    actBtn.textContent = action.label;
+    actBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      dismiss();
+      action.onClick();
+    });
+    toast.appendChild(actBtn);
+  }
+
+  toast.addEventListener('click', dismiss);
+  root.appendChild(toast);
+  setTimeout(dismiss, action ? 8000 : 4200);
 }
 
 function handleApiError(err, fallbackShowToast = true) {
@@ -99,13 +174,41 @@ function handleApiError(err, fallbackShowToast = true) {
     enterLoginScreen();
     return;
   }
+  if (err?.error_code === 'BOARD_CONFLICT') {
+    if (Array.isArray(err.data?.tasks)) {
+      state.board.tasks = err.data.tasks;
+    }
+    if (Number.isInteger(err.data?.board_rev)) {
+      state.board.board_rev = err.data.board_rev;
+      setBoardRev(err.data.board_rev);
+    }
+    renderAll();
+    loadBoardAndSnapshots({ fitToToday: false });
+    if (fallbackShowToast) {
+      showToast(translateError(err), 'error');
+    }
+    return;
+  }
   if (fallbackShowToast) {
     showToast(translateError(err), 'error');
   }
 }
 
+function normalizeQaDays(writeBack = true) {
+  const inp = $('qa-days');
+  if (!inp) return 3;
+  const raw = inp.value.trim();
+  let val = parseInt(raw, 10);
+  if (!Number.isFinite(val) || Number.isNaN(val)) {
+    val = 3;
+  }
+  val = Math.max(1, Math.min(250, val));
+  if (writeBack) inp.value = String(val);
+  return val;
+}
+
 // ---------------------------------------------------------------------------
-// Theme & Language
+// Theme, Language & Scale UI
 // ---------------------------------------------------------------------------
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -143,6 +246,20 @@ function toggleTheme() {
   applyTheme(cur === 'dark' ? 'light' : 'dark');
 }
 
+function renderScaleControls() {
+  document.querySelectorAll('.scale-btn').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.scale === state.scale);
+  });
+  const offdayFilters = $('offday-filters');
+  if (offdayFilters) {
+    offdayFilters.hidden = state.scale !== 'day';
+  }
+  const chkW = $('chk-hide-weekends');
+  const chkH = $('chk-hide-holidays');
+  if (chkW) chkW.checked = state.hideWeekends;
+  if (chkH) chkH.checked = state.hideHolidays;
+}
+
 function applyI18nToStaticDom() {
   const lang = getLang();
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'ja';
@@ -165,7 +282,6 @@ function applyI18nToStaticDom() {
     btn.classList.toggle('is-active', btn.dataset.lang === lang);
   });
 
-  // Update theme toggle tooltips
   const curTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   applyTheme(curTheme);
 }
@@ -184,14 +300,187 @@ function switchLanguage(lang) {
 }
 
 // ---------------------------------------------------------------------------
+// Searchable Target Combobox (A6)
+// ---------------------------------------------------------------------------
+function buildTargetOptions() {
+  const opts = [
+    { value: 'temp', label: t('targetTemp'), searchText: t('targetTemp'), group: 'base' },
+    { value: 'group', label: t('targetNewGroup'), searchText: t('targetNewGroup'), group: 'base' },
+  ];
+  const groups = (state.board.tasks || [])
+    .filter((item) => item.kind === 'group')
+    .sort((a, b) => a.row_index - b.row_index || a.start_date.localeCompare(b.start_date));
+
+  for (const g of groups) {
+    const label = t('targetChildOf', { name: g.name });
+    opts.push({
+      value: `child:${g.id}`,
+      label,
+      searchText: `${g.name} ${label}`.toLowerCase(),
+      group: 'children',
+    });
+  }
+  return opts;
+}
+
+function isTargetValid(val, opts) {
+  return Boolean(val && opts.some((o) => o.value === val));
+}
+
+function getEffectiveTarget() {
+  const opts = combo.options.length ? combo.options : buildTargetOptions();
+  if (isTargetValid(state.suggestedTarget, opts)) return state.suggestedTarget;
+  if (isTargetValid(state.chosenTarget, opts)) return state.chosenTarget;
+  return 'temp';
+}
+
+function updateTargetTriggerUI() {
+  const opts = (combo.options = buildTargetOptions());
+  const eff = getEffectiveTarget();
+  const matched = opts.find((o) => o.value === eff) || opts[0];
+  const labelEl = $('qa-target-label');
+  const btnEl = $('qa-target-btn');
+  if (labelEl) labelEl.textContent = matched.label;
+  if (btnEl) {
+    btnEl.title = matched.label;
+    btnEl.disabled = !canEditBoard();
+  }
+  const typeSel = $('qa-type');
+  if (typeSel) {
+    typeSel.disabled = !canEditBoard() || eff === 'group';
+  }
+}
+
+function renderComboList() {
+  const listEl = $('qa-target-list');
+  const searchEl = $('qa-target-search');
+  if (!listEl) return;
+
+  const q = (searchEl?.value || '').trim().toLowerCase();
+  const opts = combo.options;
+  combo.filtered = q
+    ? opts.filter(
+        (o) =>
+          o.label.toLowerCase().includes(q) ||
+          o.searchText.toLowerCase().includes(q)
+      )
+    : [...opts];
+
+  if (combo.highlightIdx >= combo.filtered.length) {
+    combo.highlightIdx = Math.max(0, combo.filtered.length - 1);
+  }
+
+  const eff = getEffectiveTarget();
+  listEl.innerHTML = '';
+
+  if (combo.filtered.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'combo-empty';
+    empty.textContent = t('targetNoMatch');
+    listEl.appendChild(empty);
+    return;
+  }
+
+  let prevGroup = null;
+  combo.filtered.forEach((opt, idx) => {
+    if (prevGroup === 'base' && opt.group === 'children') {
+      const sep = document.createElement('div');
+      sep.className = 'combo-sep';
+      listEl.appendChild(sep);
+    }
+    prevGroup = opt.group;
+
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.role = 'option';
+    item.className = 'combo-option';
+    if (opt.value === eff) item.classList.add('is-selected');
+    if (idx === combo.highlightIdx) item.classList.add('is-highlighted');
+    item.textContent = opt.label;
+    item.title = opt.label;
+    item.addEventListener('pointerenter', () => {
+      combo.highlightIdx = idx;
+      listEl.querySelectorAll('.combo-option').forEach((n, i) => {
+        n.classList.toggle('is-highlighted', i === idx);
+      });
+    });
+    item.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectComboOption(opt.value);
+    });
+    listEl.appendChild(item);
+  });
+}
+
+function openComboMenu() {
+  if (!canEditBoard()) return;
+  combo.options = buildTargetOptions();
+  const eff = getEffectiveTarget();
+  combo.open = true;
+  const menu = $('qa-target-menu');
+  const btn = $('qa-target-btn');
+  const search = $('qa-target-search');
+  if (search) search.value = '';
+  combo.highlightIdx = Math.max(
+    0,
+    combo.options.findIndex((o) => o.value === eff)
+  );
+  renderComboList();
+  if (menu) menu.hidden = false;
+  if (btn) btn.setAttribute('aria-expanded', 'true');
+  search?.focus();
+}
+
+function closeComboMenu(restoreFocus = false) {
+  if (!combo.open) return;
+  combo.open = false;
+  const menu = $('qa-target-menu');
+  const btn = $('qa-target-btn');
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) btn?.focus();
+}
+
+function selectComboOption(val) {
+  state.chosenTarget = val;
+  state.suggestedTarget = null;
+  closeComboMenu(false);
+  updateTargetTriggerUI();
+}
+
+function syncQuickAddTargetForSelection(taskId) {
+  if (!isAdmin()) return;
+  if (!taskId) {
+    // Deselect -> clear suggestion and fall back to user's last explicit chosenTarget!
+    state.suggestedTarget = null;
+    updateTargetTriggerUI();
+    return;
+  }
+  const task = (state.board.tasks || []).find((item) => item.id === taskId);
+  if (!task) {
+    state.suggestedTarget = null;
+  } else if (task.kind === 'group') {
+    state.suggestedTarget = `child:${task.id}`;
+  } else if (task.parent_id) {
+    state.suggestedTarget = `child:${task.parent_id}`;
+  } else {
+    state.suggestedTarget = 'temp';
+  }
+  updateTargetTriggerUI();
+}
+
+// ---------------------------------------------------------------------------
 // Screen Switching & Initial Data Load
 // ---------------------------------------------------------------------------
 function enterLoginScreen() {
   closeAllModals();
+  closeComboMenu(false);
   state.user = null;
   state.activeSnapshot = null;
   state.selectedTaskId = null;
   state.legendFilter = null;
+  state.suggestedTarget = null;
   $('app-shell').hidden = true;
   $('login-screen').hidden = false;
   $('login-error').hidden = true;
@@ -204,10 +493,12 @@ async function enterAppShell(user) {
   state.activeSnapshot = null;
   state.selectedTaskId = null;
   state.legendFilter = null;
+  state.suggestedTarget = null;
   $('login-screen').hidden = true;
   $('app-shell').hidden = false;
 
   renderHeader();
+  renderScaleControls();
   await loadBoardAndSnapshots({ fitToToday: true });
 }
 
@@ -222,27 +513,38 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
       users: boardRes.users || [],
       task_types: boardRes.task_types || [],
       holidays: boardRes.holidays || [],
+      holiday_names: boardRes.holiday_names || {},
+      conflicts: boardRes.conflicts || {
+        out_of_bounds: [],
+        overflowing_groups: [],
+        overlaps: [],
+      },
+      board_rev: boardRes.board_rev ?? null,
       timezone: boardRes.timezone || 'Asia/Tokyo',
     };
+    if (Number.isInteger(boardRes.board_rev)) {
+      setBoardRev(boardRes.board_rev);
+    }
     state.snapshots = snapRes.snapshots || [];
 
-    // Refresh current user display/color from live users list if present
     const freshMe = state.board.users.find((u) => u.id === state.user?.id);
     if (freshMe) {
       state.user = { ...state.user, ...freshMe };
     }
 
-    // Clear selection if selected task no longer exists
     if (
       state.selectedTaskId &&
       !getEffectiveBoard().tasks.some((item) => item.id === state.selectedTaskId)
     ) {
       state.selectedTaskId = null;
+      state.suggestedTarget = null;
     }
 
     renderAll();
     if (fitToToday) {
-      requestAnimationFrame(() => gantt.fitToday());
+      requestAnimationFrame(() =>
+        gantt.fitToday({ preserveSavedDayWidth: state.hasSavedDayWidth })
+      );
     }
   } catch (err) {
     handleApiError(err);
@@ -255,6 +557,7 @@ async function refreshAfterRestore() {
     state.user = meRes.user;
     state.activeSnapshot = null;
     state.selectedTaskId = null;
+    state.suggestedTarget = null;
     $('inp-snapshot-date').value = '';
     await loadBoardAndSnapshots({ fitToToday: true });
   } catch (err) {
@@ -271,11 +574,55 @@ async function refreshAfterRestore() {
 // ---------------------------------------------------------------------------
 function renderAll() {
   renderHeader();
+  renderScaleControls();
   renderSnapshotControls();
+  renderRepairButton();
   renderQuickAddControls();
   renderSnapshotBanner();
   renderLegend();
   syncGanttData();
+}
+
+function renderRepairButton() {
+  const btn = $('btn-repair');
+  if (!btn) return;
+  const c = state.board.conflicts || {};
+  const totalConflicts = new Set([
+    ...(c.out_of_bounds || []),
+    ...(c.overlaps || []),
+  ]).size;
+  const show = canEditBoard() && totalConflicts > 0;
+  btn.hidden = !show;
+  if (show) {
+    btn.textContent = t('repairBtn', { count: totalConflicts });
+  }
+}
+
+function computeSnapshotChangedCount(snapshot) {
+  const snapTasks = snapshot?.payload?.tasks || [];
+  const curTasks = state.board.tasks || [];
+  const norm = (x) =>
+    JSON.stringify([
+      x.kind,
+      x.parent_id ?? null,
+      x.name,
+      x.type_id ?? null,
+      x.owner_id,
+      x.status || 'todo',
+      x.note || '',
+      x.start_date,
+      Number(x.duration_days),
+      Number(x.row_index ?? 0),
+      Number(x.lane_index ?? 0),
+    ]);
+  const curMap = new Map(curTasks.map((x) => [x.id, norm(x)]));
+  const snapMap = new Map(snapTasks.map((x) => [x.id, norm(x)]));
+  const ids = new Set([...curMap.keys(), ...snapMap.keys()]);
+  let diff = 0;
+  for (const id of ids) {
+    if (curMap.get(id) !== snapMap.get(id)) diff += 1;
+  }
+  return diff;
 }
 
 function renderHeader() {
@@ -304,8 +651,11 @@ function renderSnapshotControls() {
     opt.value = String(s.id);
     const v = formatVersion(s.version, s.id);
     const ts = formatTimestamp(s.created_at, s.snapshot_date);
+    let kindTag = '';
+    if (s.kind === 'daily') kindTag = `[${t('snapKindDaily')}] `;
+    else if (s.kind === 'pre_restore') kindTag = `[${t('snapKindPreRestore')}] `;
     const memo = s.memo ? ` ${s.memo}` : '';
-    opt.textContent = `${v} ${ts}${memo}`;
+    opt.textContent = `${v} ${kindTag}${ts}${memo}`;
     sel.appendChild(opt);
   }
   sel.value = currentVal;
@@ -315,6 +665,10 @@ function renderSnapshotControls() {
   const pushDisabled = !canEditBoard();
   $('inp-push-memo').disabled = pushDisabled;
   $('btn-push').disabled = pushDisabled;
+  const tplBtn = $('btn-templates');
+  const recBtn = $('btn-recurring');
+  if (tplBtn) tplBtn.disabled = pushDisabled;
+  if (recBtn) recBtn.disabled = pushDisabled;
 }
 
 function renderSnapshotBanner() {
@@ -322,6 +676,7 @@ function renderSnapshotBanner() {
   const snap = state.activeSnapshot;
   if (!snap) {
     banner.hidden = true;
+    state.armedRestoreSnapshotId = null;
     return;
   }
   banner.hidden = false;
@@ -331,6 +686,18 @@ function renderSnapshotBanner() {
   if (snap.memo) parts.push(snap.memo);
   if (snap.created_by_name) parts.push(snap.created_by_name);
   $('snapshot-banner-text').textContent = parts.join(' · ');
+
+  const restoreBtn = $('btn-restore-snapshot');
+  if (restoreBtn) {
+    restoreBtn.hidden = !isAdmin();
+    if (isAdmin()) {
+      const armed = state.armedRestoreSnapshotId === snap.id;
+      restoreBtn.textContent = armed
+        ? t('restoreSnapshotConfirm', { count: computeSnapshotChangedCount(snap) })
+        : t('restoreSnapshotBtn');
+      restoreBtn.classList.toggle('is-armed', armed);
+    }
+  }
 }
 
 function renderQuickAddControls() {
@@ -340,38 +707,9 @@ function renderQuickAddControls() {
 
   const editable = canEditBoard();
   bar.classList.toggle('is-disabled', !editable);
+  if (!editable) closeComboMenu(false);
 
   const board = state.board;
-  const targetSel = $('qa-target');
-  const prevTarget = targetSel.value || 'temp';
-  targetSel.innerHTML = '';
-
-  const optTemp = document.createElement('option');
-  optTemp.value = 'temp';
-  optTemp.textContent = t('targetTemp');
-  targetSel.appendChild(optTemp);
-
-  const optGroup = document.createElement('option');
-  optGroup.value = 'group';
-  optGroup.textContent = t('targetNewGroup');
-  targetSel.appendChild(optGroup);
-
-  const groups = (board.tasks || [])
-    .filter((item) => item.kind === 'group')
-    .sort((a, b) => a.row_index - b.row_index || a.start_date.localeCompare(b.start_date));
-
-  for (const g of groups) {
-    const opt = document.createElement('option');
-    opt.value = `child:${g.id}`;
-    opt.textContent = t('targetChildOf', { name: g.name });
-    targetSel.appendChild(opt);
-  }
-
-  if ([...targetSel.options].some((o) => o.value === prevTarget)) {
-    targetSel.value = prevTarget;
-  } else {
-    targetSel.value = 'temp';
-  }
 
   // Task Types select
   const typeSel = $('qa-type');
@@ -403,14 +741,13 @@ function renderQuickAddControls() {
     ownerSel.value = String(state.user.id);
   }
 
-  const isNewGroup = targetSel.value === 'group';
   $('qa-name').disabled = !editable;
-  targetSel.disabled = !editable;
-  typeSel.disabled = !editable || isNewGroup;
   $('qa-days').disabled = !editable;
   ownerSel.disabled = !editable;
   $('btn-qa-add').disabled = !editable;
 
+  updateTargetTriggerUI();
+  if (combo.open) renderComboList();
   updateSelectionButtons();
 }
 
@@ -419,37 +756,26 @@ function updateSelectionButtons() {
   const editable = canEditBoard();
   const editBtn = $('btn-qa-edit');
   const delBtn = $('btn-qa-delete');
+  if (state.armedArchiveTaskId !== state.selectedTaskId) {
+    state.armedArchiveTaskId = null;
+  }
   if (editBtn) editBtn.disabled = !hasSelection;
-  if (delBtn) delBtn.disabled = !hasSelection || !editable;
-}
-
-function syncQuickAddTargetForSelection(taskId) {
-  if (!isAdmin()) return;
-  const targetSel = $('qa-target');
-  const typeSel = $('qa-type');
-  if (!targetSel) return;
-
-  let desired = 'temp';
-  if (taskId) {
-    const task = (state.board.tasks || []).find((item) => item.id === taskId);
-    if (task) {
-      if (task.kind === 'group') {
-        desired = `child:${task.id}`;
-      } else if (task.parent_id) {
-        desired = `child:${task.parent_id}`;
-      } else {
-        desired = 'temp';
-      }
+  if (delBtn) {
+    delBtn.disabled = !hasSelection || !editable;
+    const armed =
+      editable &&
+      hasSelection &&
+      state.armedArchiveTaskId === state.selectedTaskId;
+    if (armed) {
+      const selTask = state.board.tasks.find((x) => x.id === state.selectedTaskId);
+      const rawName = selTask?.name || '';
+      const shortName = rawName.length > 12 ? `${rawName.slice(0, 12)}…` : rawName;
+      delBtn.textContent = t('confirmArchiveBtn', { name: shortName });
+    } else {
+      delBtn.textContent = t('archiveBtn');
     }
-  }
-
-  if ([...targetSel.options].some((o) => o.value === desired)) {
-    targetSel.value = desired;
-  } else {
-    targetSel.value = 'temp';
-  }
-  if (typeSel) {
-    typeSel.disabled = !canEditBoard() || targetSel.value === 'group';
+    delBtn.classList.toggle('btn-danger', armed);
+    delBtn.classList.toggle('btn-danger-outline', !armed);
   }
 }
 
@@ -469,7 +795,6 @@ function renderLegend() {
   bar.innerHTML = '';
 
   const board = getEffectiveBoard();
-  // Drop stale type filter if type no longer exists on this board/snapshot
   if (
     state.legendFilter?.kind === 'type' &&
     !(board.task_types || []).some((tp) => tp.id === state.legendFilter.id)
@@ -525,6 +850,7 @@ function syncGanttData() {
   if (!gantt) return;
   gantt.setData(getEffectiveBoard(), {
     canEdit: canEditBoard(),
+    canRestoreSingleTask: isAdmin() && state.activeSnapshot !== null,
     selectedTaskId: state.selectedTaskId,
     hideWeekends: state.hideWeekends,
     hideHolidays: state.hideHolidays,
@@ -533,8 +859,26 @@ function syncGanttData() {
 }
 
 // ---------------------------------------------------------------------------
-// Actions
+// Actions (Detail, Delete, Move, Status Cycle, Arrow-Key Scheduling, Snapshots)
 // ---------------------------------------------------------------------------
+function showArchiveUndoToast(archivedTask) {
+  showToast(t('taskArchived', { name: archivedTask.name }), 'info', {
+    label: t('undoBtn'),
+    onClick: async () => {
+      try {
+        const res = await api.unarchiveTask(archivedTask.id);
+        state.board.tasks = res.tasks;
+        state.selectedTaskId = archivedTask.id;
+        renderAll();
+        gantt?.ensureTaskVisibleX(archivedTask.id);
+        showToast(t('taskRestored'), 'success');
+      } catch (err) {
+        handleApiError(err);
+      }
+    },
+  });
+}
+
 function openDetailForTask(taskId) {
   const board = getEffectiveBoard();
   const task = board.tasks.find((item) => item.id === taskId);
@@ -549,43 +893,102 @@ function openDetailForTask(taskId) {
       renderQuickAddControls();
       syncGanttData();
     },
-    onDeleted: (updatedTasks) => {
+    onArchived: (updatedTasks, archivedTask) => {
       state.board.tasks = updatedTasks;
       state.selectedTaskId = null;
+      state.armedArchiveTaskId = null;
       renderQuickAddControls();
       syncQuickAddTargetForSelection(null);
       syncGanttData();
+      showArchiveUndoToast(archivedTask);
     },
     onToast: showToast,
   });
 }
 
-async function handleDeleteSelected() {
+async function handleArchiveSelected(immediate = false) {
   if (!canEditBoard() || !state.selectedTaskId) return;
   const task = state.board.tasks.find((item) => item.id === state.selectedTaskId);
   if (!task) return;
 
-  const kids =
-    task.kind === 'group'
-      ? state.board.tasks.filter((item) => item.parent_id === task.id)
-      : [];
+  if (!immediate && state.armedArchiveTaskId !== task.id) {
+    state.armedArchiveTaskId = task.id;
+    updateSelectionButtons();
+    return;
+  }
 
-  const msg =
-    task.kind === 'group' && kids.length > 0
-      ? t('confirmDeleteGroup', { name: task.name, count: kids.length })
-      : t('confirmDeleteTask', { name: task.name });
-
-  const ok = await openConfirmModal({ message: msg, danger: true });
-  if (!ok) return;
-
+  state.armedArchiveTaskId = null;
   try {
-    const res = await api.deleteTask(task.id);
+    const res = await api.archiveTask(task.id);
     state.board.tasks = res.tasks;
     state.selectedTaskId = null;
     renderQuickAddControls();
     syncQuickAddTargetForSelection(null);
     syncGanttData();
-    showToast(t('taskDeleted'), 'success');
+    showArchiveUndoToast(task);
+  } catch (err) {
+    updateSelectionButtons();
+    handleApiError(err);
+  }
+}
+
+async function handleRepairBoard() {
+  if (!canEditBoard()) return;
+  const btn = $('btn-repair');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await api.repairBoard();
+    state.board.tasks = res.tasks;
+    state.board.conflicts = res.conflicts || {
+      out_of_bounds: [],
+      overflowing_groups: [],
+      overlaps: [],
+    };
+    renderAll();
+    showToast(t('repairDone', { count: res.fixed_count ?? 0 }), 'success');
+  } catch (err) {
+    handleApiError(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleRestoreActiveSnapshot() {
+  const snap = state.activeSnapshot;
+  if (!isAdmin() || !snap) return;
+  if (state.armedRestoreSnapshotId !== snap.id) {
+    state.armedRestoreSnapshotId = snap.id;
+    renderSnapshotBanner();
+    return;
+  }
+
+  const btn = $('btn-restore-snapshot');
+  if (btn) btn.disabled = true;
+  try {
+    await api.restoreSnapshot(snap.id);
+    state.activeSnapshot = null;
+    state.armedRestoreSnapshotId = null;
+    state.selectedTaskId = null;
+    state.suggestedTarget = null;
+    $('inp-snapshot-date').value = '';
+    await loadBoardAndSnapshots({ fitToToday: false });
+    showToast(t('restoreSnapshotDone'), 'success');
+  } catch (err) {
+    state.armedRestoreSnapshotId = null;
+    renderSnapshotBanner();
+    handleApiError(err);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleRestoreSingleTaskFromSnapshot(task) {
+  const snap = state.activeSnapshot;
+  if (!isAdmin() || !snap || !task) return;
+  try {
+    const res = await api.restoreSnapshotTask(snap.id, task.id);
+    state.board.tasks = res.tasks;
+    showToast(t('restoreSingleTaskDone', { name: task.name }), 'success');
   } catch (err) {
     handleApiError(err);
   }
@@ -621,10 +1024,43 @@ async function handleCommitMove(movePayload, origTasks) {
     renderQuickAddControls();
     syncGanttData();
   } catch (err) {
-    // Revert to authoritative pre-drag tasks
     state.board.tasks = origTasks;
     syncGanttData();
     handleApiError(err);
+  }
+}
+
+async function handleKeyboardSchedule(action) {
+  if (!canEditBoard() || !state.selectedTaskId || keyboardMovePending) return;
+  const taskId = state.selectedTaskId;
+  const origTasks = state.board.tasks;
+  const holidaySet = new Set(state.board.holidays || []);
+
+  const res = computeKeyboardMove(origTasks, holidaySet, taskId, action);
+  if (!res.ok) {
+    gantt?.flashBlockingTasks(res.blockingIds || [taskId]);
+    return;
+  }
+
+  keyboardMovePending = true;
+  state.board.tasks = res.tasks;
+  syncGanttData();
+  gantt?.ensureTaskVisibleX(taskId);
+
+  try {
+    const apiRes = await api.moveTask(res.movePayload);
+    state.board.tasks = apiRes.tasks;
+    syncGanttData();
+  } catch (err) {
+    state.board.tasks = origTasks;
+    syncGanttData();
+    if (err?.status === 409) {
+      gantt?.flashBlockingTasks([taskId]);
+    } else {
+      handleApiError(err);
+    }
+  } finally {
+    keyboardMovePending = false;
   }
 }
 
@@ -637,6 +1073,7 @@ async function enterSnapshotById(snapshotId) {
     const res = await api.getSnapshot(snapshotId);
     state.activeSnapshot = res.snapshot;
     state.selectedTaskId = null;
+    state.suggestedTarget = null;
     $('inp-snapshot-date').value = res.snapshot?.snapshot_date || '';
     renderAll();
   } catch (err) {
@@ -651,6 +1088,7 @@ async function enterSnapshotByDate(dateStr) {
     const res = await api.getSnapshotByDate(dateStr);
     state.activeSnapshot = res.snapshot;
     state.selectedTaskId = null;
+    state.suggestedTarget = null;
     renderAll();
   } catch (err) {
     handleApiError(err);
@@ -660,6 +1098,7 @@ async function enterSnapshotByDate(dateStr) {
 function exitSnapshotMode() {
   state.activeSnapshot = null;
   state.selectedTaskId = null;
+  state.suggestedTarget = null;
   $('inp-snapshot-date').value = '';
   renderAll();
 }
@@ -668,12 +1107,23 @@ function exitSnapshotMode() {
 // DOM Event Wiring
 // ---------------------------------------------------------------------------
 function bindEvents() {
-  // Language & Theme buttons (shared between Login and App header)
+  // Language & Theme buttons
   document.querySelectorAll('.lang-btn').forEach((btn) => {
     btn.addEventListener('click', () => switchLanguage(btn.dataset.lang));
   });
   document.querySelectorAll('.theme-toggle-btn').forEach((btn) => {
     btn.addEventListener('click', toggleTheme);
+  });
+
+  // Scale switcher buttons (A5)
+  document.querySelectorAll('.scale-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextScale = btn.dataset.scale;
+      if (!nextScale || nextScale === state.scale) return;
+      state.scale = nextScale;
+      renderScaleControls();
+      gantt?.setScale(nextScale);
+    });
   });
 
   // Login Form
@@ -710,7 +1160,7 @@ function bindEvents() {
     enterLoginScreen();
   });
 
-  // Own color picker (available to ALL logged-in users)
+  // Own color picker
   $('hdr-my-color').addEventListener('change', async (e) => {
     const newColor = e.target.value;
     try {
@@ -738,13 +1188,20 @@ function bindEvents() {
     if (!isAdmin()) return;
     openAdminModal({
       currentUser: state.user,
+      board: state.board,
       onBoardChanged: () => loadBoardAndSnapshots({ fitToToday: false }),
+      onBoardTasksUpdated: (tasks) => {
+        if (Array.isArray(tasks)) {
+          state.board.tasks = tasks;
+          renderAll();
+        }
+      },
       onRestored: () => refreshAfterRestore(),
       onToast: showToast,
     });
   });
 
-  // Display filter checkboxes
+  // Display filter checkboxes (day scale only)
   $('chk-hide-weekends').addEventListener('change', (e) => {
     state.hideWeekends = e.target.checked;
     gantt.setFilters({ hideWeekends: state.hideWeekends });
@@ -757,7 +1214,10 @@ function bindEvents() {
   // Timeline navigation & zoom
   $('btn-nav-m3').addEventListener('click', () => gantt.shiftViewportMonths(-3));
   $('btn-nav-m1').addEventListener('click', () => gantt.shiftViewportMonths(-1));
-  $('btn-nav-today').addEventListener('click', () => gantt.fitToday());
+  $('btn-nav-today').addEventListener('click', () => {
+    state.hasSavedDayWidth = false;
+    gantt.fitToday({ preserveSavedDayWidth: false });
+  });
   $('btn-nav-p1').addEventListener('click', () => gantt.shiftViewportMonths(1));
   $('btn-nav-p3').addEventListener('click', () => gantt.shiftViewportMonths(3));
   $('btn-zoom-out').addEventListener('click', () => gantt.zoom(-1));
@@ -773,6 +1233,41 @@ function bindEvents() {
     }
   });
   $('btn-back-latest').addEventListener('click', exitSnapshotMode);
+  $('btn-restore-snapshot')?.addEventListener('click', handleRestoreActiveSnapshot);
+  $('btn-repair')?.addEventListener('click', handleRepairBoard);
+
+  // Templates & Recurring Cron modals
+  $('btn-templates')?.addEventListener('click', () => {
+    if (!canEditBoard()) return;
+    openTemplatesModal({
+      board: state.board,
+      currentUser: state.user,
+      onApplied: (updatedTasks, createdGroup) => {
+        state.board.tasks = updatedTasks;
+        state.selectedTaskId = createdGroup?.id || null;
+        renderAll();
+        if (createdGroup?.id) {
+          gantt?.ensureTaskVisibleX(createdGroup.id);
+        }
+      },
+      onToast: showToast,
+    });
+  });
+
+  $('btn-recurring')?.addEventListener('click', () => {
+    if (!canEditBoard()) return;
+    openRecurringModal({
+      board: state.board,
+      currentUser: state.user,
+      onBoardTasksUpdated: (updatedTasks) => {
+        if (Array.isArray(updatedTasks)) {
+          state.board.tasks = updatedTasks;
+          renderAll();
+        }
+      },
+      onToast: showToast,
+    });
+  });
 
   // Push Snapshot
   $('btn-push').addEventListener('click', async () => {
@@ -801,12 +1296,63 @@ function bindEvents() {
     }
   });
 
-  // Quick-add bar interactions
-  $('qa-target').addEventListener('change', () => {
-    const isNewGroup = $('qa-target').value === 'group';
-    $('qa-type').disabled = !canEditBoard() || isNewGroup;
+  // Searchable Target Combobox wiring (A6)
+  $('qa-target-btn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (combo.open) closeComboMenu(false);
+    else openComboMenu();
+  });
+  $('qa-target-btn').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openComboMenu();
+    }
+  });
+  $('qa-target-search').addEventListener('input', () => {
+    combo.highlightIdx = 0;
+    renderComboList();
+  });
+  $('qa-target-search').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (combo.filtered.length > 0) {
+        combo.highlightIdx = (combo.highlightIdx + 1) % combo.filtered.length;
+        renderComboList();
+        $('qa-target-list')
+          .querySelector('.is-highlighted')
+          ?.scrollIntoView({ block: 'nearest' });
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (combo.filtered.length > 0) {
+        combo.highlightIdx =
+          (combo.highlightIdx - 1 + combo.filtered.length) %
+          combo.filtered.length;
+        renderComboList();
+        $('qa-target-list')
+          .querySelector('.is-highlighted')
+          ?.scrollIntoView({ block: 'nearest' });
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const chosen = combo.filtered[combo.highlightIdx];
+      if (chosen) selectComboOption(chosen.value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeComboMenu(true);
+    }
+  });
+  document.addEventListener('pointerdown', (e) => {
+    if (combo.open && !e.target.closest('#qa-target-combo')) {
+      closeComboMenu(false);
+    }
   });
 
+  // Blur-normalized #qa-days (A6)
+  $('qa-days').addEventListener('blur', () => normalizeQaDays(true));
+
+  // Quick-add submission
   $('quick-add-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!canEditBoard()) return;
@@ -818,12 +1364,8 @@ function bindEvents() {
       return;
     }
 
-    const targetVal = $('qa-target').value;
-    const duration = parseInt($('qa-days').value, 10);
-    if (!Number.isInteger(duration) || duration < 1) {
-      showToast(translateError({ error_code: 'INVALID_DURATION' }), 'error');
-      return;
-    }
+    const targetVal = getEffectiveTarget();
+    const duration = normalizeQaDays(true);
 
     const ownerId = Number($('qa-owner').value);
     const payload = {
@@ -882,11 +1424,11 @@ function bindEvents() {
       openDetailForTask(state.selectedTaskId);
     }
   });
-  $('btn-qa-delete').addEventListener('click', handleDeleteSelected);
+  $('btn-qa-delete').addEventListener('click', () => handleArchiveSelected(false));
 
-  // Global keyboard shortcuts (when no modal open & focus not in a form control)
+  // Global keyboard shortcuts (Enter, Delete/Backspace, Escape, Arrow-key scheduling A2)
   window.addEventListener('keydown', (e) => {
-    if (!state.user || hasOpenModal()) return;
+    if (!state.user || hasOpenModal() || combo.open) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     const tag = e.target?.tagName?.toLowerCase();
@@ -894,7 +1436,8 @@ function bindEvents() {
       tag === 'input' ||
       tag === 'textarea' ||
       tag === 'select' ||
-      e.target?.isContentEditable
+      e.target?.isContentEditable ||
+      e.target?.id === 'WR-splitter'
     ) {
       return;
     }
@@ -908,9 +1451,17 @@ function bindEvents() {
       canEditBoard()
     ) {
       e.preventDefault();
-      handleDeleteSelected();
+      handleArchiveSelected(false);
     } else if (e.key === 'Escape') {
-      if (state.legendFilter) {
+      if (state.armedArchiveTaskId) {
+        e.preventDefault();
+        state.armedArchiveTaskId = null;
+        updateSelectionButtons();
+      } else if (state.armedRestoreSnapshotId) {
+        e.preventDefault();
+        state.armedRestoreSnapshotId = null;
+        renderSnapshotBanner();
+      } else if (state.legendFilter) {
         e.preventDefault();
         state.legendFilter = null;
         renderLegend();
@@ -921,6 +1472,20 @@ function bindEvents() {
         updateSelectionButtons();
         syncQuickAddTargetForSelection(null);
         gantt?.setSelectedTask(null);
+      }
+    } else if (state.selectedTaskId && canEditBoard()) {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleKeyboardSchedule(e.shiftKey ? 'resize_shorter' : 'move_left');
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleKeyboardSchedule(e.shiftKey ? 'resize_longer' : 'move_right');
+      } else if (e.key === 'ArrowUp' && !e.shiftKey) {
+        e.preventDefault();
+        handleKeyboardSchedule('row_up');
+      } else if (e.key === 'ArrowDown' && !e.shiftKey) {
+        e.preventDefault();
+        handleKeyboardSchedule('row_down');
       }
     }
   });
@@ -947,7 +1512,6 @@ async function bootstrap() {
       gridBody: $('G'),
       emptyState: $('gantt-empty'),
       dragDatePill: $('drag-date-pill'),
-      dragNotice: $('drag-notice'),
     },
     {
       onSelect: (taskId) => {
@@ -967,8 +1531,27 @@ async function bootstrap() {
       onCycleStatus: (taskId, nextStatus) => {
         handleCycleStatus(taskId, nextStatus);
       },
+      onRestoreSingleTask: (task) => {
+        handleRestoreSingleTaskFromSnapshot(task);
+      },
+      onViewPrefsChange: (prefs) => {
+        state.scale = prefs.scale;
+        state.hideWeekends = prefs.hideWeekends;
+        state.hideHolidays = prefs.hideHolidays;
+        state.hasSavedDayWidth = true;
+        saveViewPrefs(prefs);
+      },
+      onScaleChanged: (scale) => {
+        state.scale = scale;
+        renderScaleControls();
+      },
     }
   );
+
+  if (savedPrefs) {
+    gantt.applyViewPrefs(savedPrefs);
+  }
+  renderScaleControls();
 
   bindEvents();
 

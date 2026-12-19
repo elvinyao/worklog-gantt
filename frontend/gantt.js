@@ -1,15 +1,16 @@
-// Self-drawn WBS Gantt grid + strictly aligned resizable Left Table (#LT)
-// + group collapse/expand summary bars + smooth pointer drag/resize/reorder
-// + live date pill + synchronized task/row hover + wheel zoom/pan + legend filter.
+// Self-drawn multi-scale WBS Gantt grid + strictly aligned resizable Left Table (#LT)
+// + group collapse/expand summary bars + flush-stop boundary drag + silent amber flash
+// + live date pill + dual-column drop strip + left-column vertical drag grips
+// + externalized narrow handles + overdue outline + sticky headers + wheel zoom/pan.
 
 import {
   addMonthsDay,
-  applyDragPreview,
   buildVisibleDays,
   cloneTasks,
   endDay,
   findDayColumn,
   findNearestColumnAtOrAfter,
+  findNearestValidMove,
   formatIsoDay,
   getDayParts,
   getTodayInTz,
@@ -29,18 +30,26 @@ import {
   getTypeName,
   getWeekdays,
   t,
-  translateError,
 } from './i18n.js';
 
 const SINGLE_ROW_H = 38;
 const GROUP_HEADER_H = 36;
 const LANE_H = 34;
 const GROUP_BOTTOM_H = 8;
+const SPARE_ROW_H = 10;
 
 const ZOOM_STEPS = [18, 22, 26, 30, 36, 44, 54, 66, 84];
 const MIN_DAY_WIDTH = 16;
 const MAX_DAY_WIDTH = 84;
 const DRAG_THRESHOLD_PX = 4;
+
+const SCALE_ORDER = ['quarter', 'month', 'week', 'day'];
+const SCALE_PRESETS = {
+  day: { defaultWidth: 28, rangeBefore: -3, rangeAfter: 4, extendMonths: 3 },
+  week: { defaultWidth: 10, rangeBefore: -6, rangeAfter: 9, extendMonths: 6 },
+  month: { defaultWidth: 3.5, rangeBefore: -12, rangeAfter: 18, extendMonths: 12 },
+  quarter: { defaultWidth: 1.4, rangeBefore: -18, rangeAfter: 30, extendMonths: 18 },
+};
 
 const COLLAPSE_STORAGE_KEY = 'wbs_collapsed_groups';
 const COLS_STORAGE_KEY = 'wbs_lt_cols';
@@ -155,15 +164,25 @@ export class GanttView {
       users: [],
       task_types: [],
       holidays: [],
+      holiday_names: {},
+      conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
       timezone: 'Asia/Tokyo',
     };
     this.holidaySet = new Set();
+    this.holidayNames = {};
+    this.conflictOutOfBounds = new Set();
+    this.conflictOverflowGroups = new Set();
+    this.conflictOverlaps = new Set();
     this.userMap = new Map();
     this.typeMap = new Map();
 
+    this.scale = 'day';
+    this.dayScaleWidth = SCALE_PRESETS.day.defaultWidth;
+    this.dayWidth = SCALE_PRESETS.day.defaultWidth;
     this.hideWeekends = true;
     this.hideHolidays = true;
     this.canEdit = false;
+    this.canRestoreSingleTask = false;
     this.selectedTaskId = null;
     this.legendFilter = null;
 
@@ -176,7 +195,6 @@ export class GanttView {
     this.todayDay = today;
     this.rangeStart = addMonthsDay(today, -3);
     this.rangeEnd = addMonthsDay(today, 4);
-    this.dayWidth = 30;
     this.visibleDays = [];
     this.gapInfo = [];
     this.rowLayouts = [];
@@ -184,10 +202,12 @@ export class GanttView {
 
     this.hoveredTaskId = null;
     this.hoveredBandKey = null;
+    this.dropTargetBandKey = null;
+    this.flashExpiry = new Map();
+    this.flashTimers = new Map();
 
     this.isExtending = false;
     this.drag = null;
-    this.dragErrorTimer = null;
 
     this._applyColumnWidths();
     this._bindScrollAndSplitter();
@@ -276,7 +296,6 @@ export class GanttView {
     const selector = `.lt-col-${colKey}`;
     let maxNeeded = COL_MINS[colKey];
 
-    // Measure header label width
     const th = this.dom.ltHead.querySelector(`.lt-th${selector}`);
     if (th) {
       const cs = getComputedStyle(th);
@@ -291,7 +310,6 @@ export class GanttView {
       }
     }
 
-    // Measure every rendered body cell's full unclipped text width
     const cells = this.dom.ltBody.querySelectorAll(`.lt-td${selector}`);
     for (const td of cells) {
       const inner = td.querySelector('.lt-cell-inner');
@@ -367,7 +385,50 @@ export class GanttView {
   }
 
   // -------------------------------------------------------------------------
-  // Scroll, Splitter, Wheel Zoom/Pan & Synchronized Hover
+  // Silent Amber Boundary Flash (A1 / A2)
+  // -------------------------------------------------------------------------
+  flashBlockingTasks(blockingIds) {
+    if (!blockingIds || blockingIds.length === 0) return;
+    const now = Date.now();
+    for (const id of blockingIds) {
+      if (!id) continue;
+      const prevExpiry = this.flashExpiry.get(id) || 0;
+      // Avoid resetting animation every frame while cursor presses continuously
+      if (now < prevExpiry - 60) continue;
+
+      const expiry = now + 460;
+      this.flashExpiry.set(id, expiry);
+
+      const esc = CSS.escape ? CSS.escape(id) : id;
+      const nodes = this.dom.gridBody.querySelectorAll(`[data-task-id="${esc}"]`);
+      nodes.forEach((node) => {
+        node.classList.remove('is-hit-flash');
+        void node.offsetWidth;
+        node.classList.add('is-hit-flash');
+      });
+
+      clearTimeout(this.flashTimers.get(id));
+      this.flashTimers.set(
+        id,
+        setTimeout(() => {
+          if ((this.flashExpiry.get(id) || 0) <= Date.now()) {
+            this.flashExpiry.delete(id);
+            this.dom.gridBody
+              .querySelectorAll(`[data-task-id="${esc}"].is-hit-flash`)
+              .forEach((n) => n.classList.remove('is-hit-flash'));
+          }
+        }, 480)
+      );
+    }
+  }
+
+  _isFlashing(taskId) {
+    const exp = this.flashExpiry.get(taskId);
+    return Boolean(exp && exp > Date.now());
+  }
+
+  // -------------------------------------------------------------------------
+  // Scroll, Keyboard Splitter, Wheel Zoom/Pan & Synchronized Hover
   // -------------------------------------------------------------------------
   _bindScrollAndSplitter() {
     const { viewport, headWrap, ltHeadWrap, ltBodyWrap, splitter, workspace } =
@@ -381,14 +442,12 @@ export class GanttView {
       }
     });
 
-    // Keep left-table horizontal scroll synced between header and body
     ltBodyWrap.addEventListener('scroll', () => {
       if (ltHeadWrap) {
         ltHeadWrap.scrollLeft = ltBodyWrap.scrollLeft;
       }
     });
 
-    // Forward vertical wheel scrolling from left table to right viewport
     ltBodyWrap.addEventListener(
       'wheel',
       (e) => {
@@ -407,7 +466,7 @@ export class GanttView {
       { passive: false }
     );
 
-    // Full-height splitter between Left Table panel and Right Gantt
+    // Full-height splitter (pointer + keyboard ArrowLeft/ArrowRight ±20px)
     if (splitter && workspace) {
       let resizing = false;
       let startX = 0;
@@ -440,6 +499,20 @@ export class GanttView {
       };
       splitter.addEventListener('pointerup', endResize);
       splitter.addEventListener('pointercancel', endResize);
+
+      splitter.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          const delta = e.key === 'ArrowRight' ? 20 : -20;
+          this.ltPanelWidth = clamp(
+            this.ltPanelWidth + delta,
+            160,
+            this._getMaxPanelWidth()
+          );
+          this._applyColumnWidths();
+        }
+      });
     }
   }
 
@@ -453,6 +526,13 @@ export class GanttView {
         if (e.ctrlKey || e.metaKey) {
           if (!this.visibleDays.length) return;
           e.preventDefault();
+
+          if (this.scale !== 'day') {
+            if (e.deltaY !== 0) {
+              this.zoom(e.deltaY < 0 ? 1 : -1);
+            }
+            return;
+          }
 
           const rect = viewport.getBoundingClientRect();
           const cursorRelX = clamp(e.clientX - rect.left, 0, viewport.clientWidth);
@@ -474,6 +554,8 @@ export class GanttView {
           if (nextW === this.dayWidth) return;
 
           this.dayWidth = nextW;
+          this.dayScaleWidth = nextW;
+          this.cb.onViewPrefsChange?.(this.getViewPrefs());
           this.render();
 
           let newIdx = findDayColumn(anchorDay, this.visibleDays);
@@ -556,7 +638,6 @@ export class GanttView {
       const barEl = e.target.closest('[data-task-id]');
       const taskId = barEl?.dataset.taskId || null;
 
-      // Resolve bandKey by Y coordinate (works even while hovering bars/groups)
       const rect = gridBody.getBoundingClientRect();
       const relY = e.clientY - rect.top;
       let bandKey = null;
@@ -577,7 +658,7 @@ export class GanttView {
   }
 
   // -------------------------------------------------------------------------
-  // Pointer Events (Selection, Drag, Resize, Vertical Reorder, Double-Click)
+  // Pointer Events (Selection, Drag, Resize, Left-Grip Reorder, Double-Click)
   // -------------------------------------------------------------------------
   _blurActiveControl() {
     const ae = document.activeElement;
@@ -586,12 +667,61 @@ export class GanttView {
     }
   }
 
+  _startLeftGripDrag(task, e) {
+    if (!this.canEdit || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    this._blurActiveControl();
+
+    if (this.selectedTaskId !== task.id) {
+      this.selectedTaskId = task.id;
+      this.cb.onSelect?.(task.id);
+      this._updateSelectionClasses();
+    }
+
+    const origStartDay = parseIsoDay(task.start_date);
+    if (origStartDay === null) return;
+    const origEndDay = endDay(origStartDay, task.duration_days, this.holidaySet);
+
+    const initialSpec = {
+      taskId: task.id,
+      mode: 'move',
+      startDay: origStartDay,
+      durationDays: task.duration_days,
+      rowIndex: task.parent_id ? undefined : task.row_index,
+      laneIndex: task.parent_id ? task.lane_index : undefined,
+    };
+
+    this.drag = {
+      pointerId: e.pointerId,
+      taskId: task.id,
+      mode: 'move',
+      verticalOnly: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      startScrollLeft: this.dom.viewport.scrollLeft,
+      startScrollTop: this.dom.viewport.scrollTop,
+      active: false,
+      origTasks: cloneTasks(this.board.tasks),
+      origTask: { ...task },
+      origStartDay,
+      origEndDay,
+      origStartCol: 0,
+      origEndCol: 0,
+      baseRowLayouts: null,
+      childSpareVisible: false,
+      lastValidSpec: initialSpec,
+      lastValidPayload: null,
+      lastValidTasks: null,
+    };
+  }
+
   _bindPointerEvents() {
     const { gridBody, ltBody } = this.dom;
 
     // Clicking empty space in left table also deselects cleanly
     ltBody.addEventListener('click', (e) => {
-      if (e.target.closest('[data-task-id], button')) return;
+      if (e.target.closest('[data-task-id], button, .lt-drag-grip')) return;
       this._blurActiveControl();
       if (this.selectedTaskId !== null) {
         this.selectedTaskId = null;
@@ -621,7 +751,6 @@ export class GanttView {
       const task = this.board.tasks.find((item) => item.id === taskId);
       if (!task) return;
 
-      // Always select on click
       if (this.selectedTaskId !== taskId) {
         this.selectedTaskId = taskId;
         this.cb.onSelect?.(taskId);
@@ -634,8 +763,6 @@ export class GanttView {
       if (handleEl?.classList.contains('g-handle-l')) mode = 'resize_left';
       else if (handleEl?.classList.contains('g-handle-r')) mode = 'resize_right';
 
-      // For an expanded group, only drag move from group header or resize handle;
-      // for a collapsed group, dragging anywhere on .g-group-collapsed moves it!
       if (
         task.kind === 'group' &&
         mode === 'move' &&
@@ -650,10 +777,20 @@ export class GanttView {
       const span = mapSpanToColumns(origStartDay, origEndDay, this.visibleDays);
       if (!span) return;
 
+      const initialSpec = {
+        taskId,
+        mode,
+        startDay: origStartDay,
+        durationDays: task.duration_days,
+        rowIndex: task.parent_id ? undefined : task.row_index,
+        laneIndex: task.parent_id ? task.lane_index : undefined,
+      };
+
       this.drag = {
         pointerId: e.pointerId,
         taskId,
         mode,
+        verticalOnly: false,
         startX: e.clientX,
         startY: e.clientY,
         startScrollLeft: this.dom.viewport.scrollLeft,
@@ -666,12 +803,10 @@ export class GanttView {
         origStartCol: span.startCol,
         origEndCol: span.endCol,
         baseRowLayouts: null,
-        renderDragOpts: null,
+        childSpareVisible: false,
+        lastValidSpec: initialSpec,
         lastValidPayload: null,
         lastValidTasks: null,
-        lastValidStartDay: origStartDay,
-        lastValidDuration: task.duration_days,
-        lastBlockedCode: null,
       };
     });
 
@@ -687,7 +822,6 @@ export class GanttView {
     window.addEventListener('pointerup', onEnd);
     window.addEventListener('pointercancel', onEnd);
 
-    // Double-click opens Task Detail Modal
     gridBody.addEventListener('dblclick', (e) => {
       if (e.target.closest('.g-expand-btn, .status-icon.is-clickable')) return;
       const target = e.target.closest('[data-task-id]');
@@ -706,6 +840,22 @@ export class GanttView {
     });
   }
 
+  _resolveDropTargetBandKey(rows, task, rowIndex, laneIndex) {
+    if (!task.parent_id) {
+      const r = rows.find((item) => item.rowIndex === rowIndex);
+      if (!r) return null;
+      return r.bands[0]?.bandKey || null;
+    }
+    const parentRow = rows.find((r) =>
+      r.groups.some((g) => g.id === task.parent_id)
+    );
+    if (!parentRow) return null;
+    const laneBand = parentRow.bands.find(
+      (b) => (b.kind === 'lane' || b.kind === 'drop-lane') && b.laneIndex === laneIndex
+    );
+    return laneBand?.bandKey || `r:${parentRow.rowIndex}:l:${laneIndex}`;
+  }
+
   _onDragMove(e) {
     const drag = this.drag;
     const dx = e.clientX - drag.startX;
@@ -720,32 +870,17 @@ export class GanttView {
         document.body.classList.add('is-resizing-bar');
       }
 
-      const isTopMove = drag.mode === 'move' && !drag.origTask.parent_id;
-      const isChildMove = drag.mode === 'move' && Boolean(drag.origTask.parent_id);
-
-      const baseLayout = this._computeRowLayout(drag.origTasks, {
-        extraTopRow: isTopMove,
-        extraLaneForGroupId: isChildMove ? drag.origTask.parent_id : null,
-      });
+      // Freeze base layout WITHOUT adding extra vertical bands (zero jump!)
+      const baseLayout = this._computeRowLayout(drag.origTasks);
       drag.baseRowLayouts = baseLayout.rows;
-      drag.renderDragOpts = {
-        minRowCount: isTopMove ? baseLayout.rows.length : 0,
-        minLanesForGroup: isChildMove
-          ? {
-              id: drag.origTask.parent_id,
-              count:
-                baseLayout.rows.find((r) =>
-                  r.groups.some((g) => g.id === drag.origTask.parent_id)
-                )?.lanesCount || 1,
-            }
-          : null,
-      };
-      this._renderBody(drag.origTasks, drag.renderDragOpts);
-      this._updateDragDatePill(
-        drag.taskId,
-        drag.origStartDay,
-        drag.origTask.duration_days
-      );
+      drag.baseTopRowCount = baseLayout.rows.filter((r) => !r.isSpareRow).length;
+      if (!drag.verticalOnly) {
+        this._updateDragDatePill(
+          drag.taskId,
+          drag.origStartDay,
+          drag.origTask.duration_days
+        );
+      }
     }
 
     const scrollDx = this.dom.viewport.scrollLeft - drag.startScrollLeft;
@@ -758,17 +893,20 @@ export class GanttView {
     let newLaneIndex = drag.origTask.lane_index;
 
     const maxCol = Math.max(0, this.visibleDays.length - 1);
+    let renderDragOpts = {};
 
     if (drag.mode === 'move') {
-      const targetCol = clamp(drag.origStartCol + dCol, 0, maxCol);
-      let candidateDay = this.visibleDays[targetCol].dayNum;
-      if (!isWorkingDay(candidateDay, this.holidaySet)) {
-        candidateDay =
-          dCol >= 0
-            ? nextWorkingDay(candidateDay, this.holidaySet)
-            : prevWorkingDay(candidateDay, this.holidaySet);
+      if (!drag.verticalOnly) {
+        const targetCol = clamp(drag.origStartCol + dCol, 0, maxCol);
+        let candidateDay = this.visibleDays[targetCol].dayNum;
+        if (!isWorkingDay(candidateDay, this.holidaySet)) {
+          candidateDay =
+            dCol >= 0
+              ? nextWorkingDay(candidateDay, this.holidaySet)
+              : prevWorkingDay(candidateDay, this.holidaySet);
+        }
+        newStartDay = candidateDay;
       }
-      newStartDay = candidateDay;
 
       const rect = this.dom.gridBody.getBoundingClientRect();
       const relY = e.clientY - rect.top;
@@ -794,14 +932,42 @@ export class GanttView {
           }
         }
         newRowIndex = hitRow;
+        renderDragOpts = { minRowCount: drag.baseTopRowCount };
       } else {
         const parentRow = drag.baseRowLayouts.find((r) =>
           r.groups.some((g) => g.id === drag.origTask.parent_id)
         );
         if (parentRow && parentRow.lanesCount > 0) {
           const lanesTopY = parentRow.y + GROUP_HEADER_H;
+          const baseLanesBottomY = lanesTopY + parentRow.lanesCount * LANE_H;
           const rawLane = Math.floor((relY - lanesTopY) / LANE_H);
-          newLaneIndex = clamp(rawLane, 0, parentRow.lanesCount - 1);
+
+          // Open spare child lane ONLY when pointer enters the bottom of this parent
+          const pointerInsideParentBottom =
+            relY >= baseLanesBottomY - LANE_H * 0.3 &&
+            relY <= parentRow.y + parentRow.height + LANE_H;
+
+          const siblings = drag.origTasks.filter(
+            (item) => item.parent_id === drag.origTask.parent_id
+          );
+          const soleInBottomLane =
+            drag.origTask.lane_index === parentRow.lanesCount - 1 &&
+            siblings.filter((s) => s.lane_index === drag.origTask.lane_index)
+              .length === 1;
+
+          const allowSpare = pointerInsideParentBottom && !soleInBottomLane;
+          drag.childSpareVisible = allowSpare;
+          const maxAllowedLane = allowSpare
+            ? parentRow.lanesCount
+            : parentRow.lanesCount - 1;
+          newLaneIndex = clamp(rawLane, 0, maxAllowedLane);
+
+          renderDragOpts = {
+            minLanesForGroup: {
+              id: drag.origTask.parent_id,
+              count: allowSpare ? parentRow.lanesCount + 1 : parentRow.lanesCount,
+            },
+          };
         }
       }
     } else if (drag.mode === 'resize_right') {
@@ -834,42 +1000,56 @@ export class GanttView {
       );
     }
 
-    const preview = applyDragPreview(drag.origTasks, this.holidaySet, {
+    const targetSpec = {
       taskId: drag.taskId,
       mode: drag.mode,
       startDay: newStartDay,
       durationDays: newDuration,
-      rowIndex: newRowIndex,
-      laneIndex: newLaneIndex,
-    });
+      rowIndex: drag.origTask.parent_id ? undefined : newRowIndex,
+      laneIndex: drag.origTask.parent_id ? newLaneIndex : undefined,
+    };
 
-    if (preview.ok) {
-      drag.lastValidPayload = preview.movePayload;
-      drag.lastValidTasks = preview.tasks;
-      drag.lastValidStartDay = newStartDay;
-      drag.lastValidDuration = newDuration;
-      drag.lastBlockedCode = null;
-      this._hideDragNotice();
-      this._renderBody(preview.tasks, drag.renderDragOpts || {});
-      this._updateDragDatePill(drag.taskId, newStartDay, newDuration);
-    } else {
-      if (drag.lastBlockedCode !== preview.error_code) {
-        drag.lastBlockedCode = preview.error_code;
-        this._showDragNotice(translateError({ error_code: preview.error_code }));
+    const solved = findNearestValidMove(
+      drag.origTasks,
+      this.holidaySet,
+      drag.lastValidSpec,
+      targetSpec
+    );
+
+    if (solved.result) {
+      drag.lastValidSpec = solved.result.spec;
+      drag.lastValidPayload = solved.result.movePayload;
+      drag.lastValidTasks = solved.result.tasks;
+
+      if (drag.mode === 'move') {
+        this.dropTargetBandKey = this._resolveDropTargetBandKey(
+          drag.baseRowLayouts,
+          drag.origTask,
+          solved.result.spec.rowIndex,
+          solved.result.spec.laneIndex
+        );
       }
-      this._updateDragDatePill(
-        drag.taskId,
-        drag.lastValidStartDay,
-        drag.lastValidDuration
-      );
+
+      this._renderBody(solved.result.tasks, renderDragOpts);
+      if (!drag.verticalOnly) {
+        this._updateDragDatePill(
+          drag.taskId,
+          solved.result.spec.startDay,
+          solved.result.spec.durationDays
+        );
+      }
+    }
+
+    if (solved.blocked && solved.blockingIds?.length) {
+      this.flashBlockingTasks(solved.blockingIds);
     }
   }
 
   _onDragEnd(cancelled) {
     const drag = this.drag;
     this.drag = null;
+    this.dropTargetBandKey = null;
     document.body.classList.remove('is-dragging', 'is-resizing-bar');
-    this._hideDragNotice();
     this._hideDragDatePill();
 
     if (!drag || !drag.active) return;
@@ -931,39 +1111,95 @@ export class GanttView {
     pill.classList.remove('is-visible');
   }
 
-  _showDragNotice(msg) {
-    const notice = this.dom.dragNotice;
-    if (!notice) return;
-    notice.textContent = msg;
-    notice.classList.add('is-visible');
-    clearTimeout(this.dragErrorTimer);
-    this.dragErrorTimer = setTimeout(() => this._hideDragNotice(), 2200);
+  // -------------------------------------------------------------------------
+  // Public State Setters, Scales & Navigation (A5)
+  // -------------------------------------------------------------------------
+  getViewPrefs() {
+    return {
+      scale: this.scale,
+      dayWidth: this.dayScaleWidth,
+      hideWeekends: this.hideWeekends,
+      hideHolidays: this.hideHolidays,
+    };
   }
 
-  _hideDragNotice() {
-    const notice = this.dom.dragNotice;
-    if (!notice) return;
-    clearTimeout(this.dragErrorTimer);
-    notice.classList.remove('is-visible');
+  applyViewPrefs(prefs = {}) {
+    if (prefs.scale && SCALE_PRESETS[prefs.scale]) {
+      this.scale = prefs.scale;
+    }
+    if (Number.isFinite(prefs.dayWidth)) {
+      this.dayScaleWidth = clamp(
+        Math.round(prefs.dayWidth),
+        MIN_DAY_WIDTH,
+        MAX_DAY_WIDTH
+      );
+    }
+    if (typeof prefs.hideWeekends === 'boolean') {
+      this.hideWeekends = prefs.hideWeekends;
+    }
+    if (typeof prefs.hideHolidays === 'boolean') {
+      this.hideHolidays = prefs.hideHolidays;
+    }
+    this.dayWidth =
+      this.scale === 'day'
+        ? this.dayScaleWidth
+        : SCALE_PRESETS[this.scale].defaultWidth;
+    const preset = SCALE_PRESETS[this.scale];
+    this.rangeStart = addMonthsDay(this.todayDay, preset.rangeBefore);
+    this.rangeEnd = addMonthsDay(this.todayDay, preset.rangeAfter);
   }
 
-  // -------------------------------------------------------------------------
-  // Public State Setters & Navigation
-  // -------------------------------------------------------------------------
+  setScale(nextScale) {
+    if (!SCALE_PRESETS[nextScale] || nextScale === this.scale) return;
+    const centerDay = this.getViewportCenterDay() ?? this.todayDay;
+    this.scale = nextScale;
+    const preset = SCALE_PRESETS[nextScale];
+    this.dayWidth =
+      nextScale === 'day' ? this.dayScaleWidth : preset.defaultWidth;
+
+    const needStart = addMonthsDay(centerDay, preset.rangeBefore);
+    const needEnd = addMonthsDay(centerDay, preset.rangeAfter);
+    this.rangeStart = Math.min(this.rangeStart, needStart);
+    this.rangeEnd = Math.max(this.rangeEnd, needEnd);
+    if (nextScale === 'day') {
+      // Keep day-scale range tidy around centerDay for crisp rendering
+      this.rangeStart = needStart;
+      this.rangeEnd = needEnd;
+    }
+
+    this.cb.onViewPrefsChange?.(this.getViewPrefs());
+    this.render();
+    this.scrollToCenterDay(centerDay);
+  }
+
   setData(board, options = {}) {
     this.board = {
       tasks: board.tasks || [],
       users: board.users || [],
       task_types: board.task_types || [],
       holidays: board.holidays || [],
+      holiday_names: board.holiday_names || {},
+      conflicts: board.conflicts || {
+        out_of_bounds: [],
+        overflowing_groups: [],
+        overlaps: [],
+      },
       timezone: board.timezone || this.board.timezone || 'Asia/Tokyo',
     };
     this.holidaySet = new Set(this.board.holidays);
+    this.holidayNames = this.board.holiday_names || {};
+    this.conflictOutOfBounds = new Set(this.board.conflicts.out_of_bounds || []);
+    this.conflictOverflowGroups = new Set(
+      this.board.conflicts.overflowing_groups || []
+    );
+    this.conflictOverlaps = new Set(this.board.conflicts.overlaps || []);
     this.userMap = new Map(this.board.users.map((u) => [u.id, u]));
     this.typeMap = new Map(this.board.task_types.map((tp) => [tp.id, tp]));
     this.todayDay = getTodayInTz(this.board.timezone);
 
     if (options.canEdit !== undefined) this.canEdit = options.canEdit;
+    if (options.canRestoreSingleTask !== undefined)
+      this.canRestoreSingleTask = options.canRestoreSingleTask;
     if (options.selectedTaskId !== undefined)
       this.selectedTaskId = options.selectedTaskId;
     if (options.hideWeekends !== undefined)
@@ -980,6 +1216,7 @@ export class GanttView {
     const centerDay = this.getViewportCenterDay();
     if (hideWeekends !== undefined) this.hideWeekends = hideWeekends;
     if (hideHolidays !== undefined) this.hideHolidays = hideHolidays;
+    this.cb.onViewPrefsChange?.(this.getViewPrefs());
     this.render();
     if (centerDay !== null) {
       this.scrollToCenterDay(centerDay);
@@ -996,22 +1233,32 @@ export class GanttView {
     this._updateSelectionClasses();
   }
 
-  fitToday() {
+  fitToday({ preserveSavedDayWidth = false } = {}) {
     this.todayDay = getTodayInTz(this.board.timezone);
-    const fitStart = addMonthsDay(this.todayDay, -1);
-    const fitEnd = addMonthsDay(this.todayDay, 1);
+    const preset = SCALE_PRESETS[this.scale];
+    this.rangeStart = addMonthsDay(this.todayDay, preset.rangeBefore);
+    this.rangeEnd = addMonthsDay(this.todayDay, preset.rangeAfter);
 
-    this.rangeStart = addMonthsDay(this.todayDay, -3);
-    this.rangeEnd = addMonthsDay(this.todayDay, 4);
-
-    const fitDays = buildVisibleDays(fitStart, fitEnd, {
-      hideWeekends: this.hideWeekends,
-      hideHolidays: this.hideHolidays,
-      holidaySet: this.holidaySet,
-    });
-    const vpW = this.dom.viewport.clientWidth || 960;
-    const cols = Math.max(10, fitDays.length);
-    this.dayWidth = clamp(Math.floor(vpW / cols), 20, 58);
+    if (this.scale === 'day') {
+      if (preserveSavedDayWidth) {
+        this.dayWidth = this.dayScaleWidth;
+      } else {
+        const fitStart = addMonthsDay(this.todayDay, -1);
+        const fitEnd = addMonthsDay(this.todayDay, 1);
+        const fitDays = buildVisibleDays(fitStart, fitEnd, {
+          hideWeekends: this.hideWeekends,
+          hideHolidays: this.hideHolidays,
+          holidaySet: this.holidaySet,
+        });
+        const vpW = this.dom.viewport.clientWidth || 960;
+        const cols = Math.max(10, fitDays.length);
+        this.dayWidth = clamp(Math.floor(vpW / cols), 20, 58);
+        this.dayScaleWidth = this.dayWidth;
+        this.cb.onViewPrefsChange?.(this.getViewPrefs());
+      }
+    } else {
+      this.dayWidth = preset.defaultWidth;
+    }
 
     this.render();
     this.scrollToCenterDay(this.todayDay);
@@ -1020,9 +1267,10 @@ export class GanttView {
   shiftViewportMonths(deltaMonths) {
     const curCenter = this.getViewportCenterDay() ?? this.todayDay;
     const targetCenter = addMonthsDay(curCenter, deltaMonths);
+    const preset = SCALE_PRESETS[this.scale];
 
-    const needStart = addMonthsDay(targetCenter, -3);
-    const needEnd = addMonthsDay(targetCenter, 3);
+    const needStart = addMonthsDay(targetCenter, preset.rangeBefore);
+    const needEnd = addMonthsDay(targetCenter, preset.rangeAfter);
     let rangeChanged = false;
     if (needStart < this.rangeStart) {
       this.rangeStart = needStart;
@@ -1039,6 +1287,16 @@ export class GanttView {
   }
 
   zoom(direction) {
+    if (this.scale !== 'day') {
+      const curIdx = SCALE_ORDER.indexOf(this.scale);
+      const nextIdx = clamp(curIdx + (direction > 0 ? 1 : -1), 0, SCALE_ORDER.length - 1);
+      if (nextIdx !== curIdx) {
+        this.setScale(SCALE_ORDER[nextIdx]);
+        this.cb.onScaleChanged?.(this.scale);
+      }
+      return;
+    }
+
     const centerDay = this.getViewportCenterDay() ?? this.todayDay;
     let idx = ZOOM_STEPS.findIndex((w) => w >= this.dayWidth);
     if (idx === -1) idx = ZOOM_STEPS.length - 1;
@@ -1059,6 +1317,8 @@ export class GanttView {
     } else {
       this.dayWidth = nextW;
     }
+    this.dayScaleWidth = this.dayWidth;
+    this.cb.onViewPrefsChange?.(this.getViewPrefs());
     this.render();
     this.scrollToCenterDay(centerDay);
   }
@@ -1078,7 +1338,6 @@ export class GanttView {
     this.scrollToCenterDay(mid);
   }
 
-  // Smoothly scroll horizontally ONLY if bar is outside or clipped by #W
   ensureTaskVisibleX(taskId) {
     const task = this.board.tasks.find((item) => item.id === taskId);
     if (!task) return;
@@ -1102,7 +1361,7 @@ export class GanttView {
     const viewRight = vp.scrollLeft + vp.clientWidth;
 
     if (barLeft >= viewLeft + 6 && barRight <= viewRight - 6) {
-      return; // Already fully visible — do not jolt
+      return;
     }
 
     const barMid = (barLeft + barRight) / 2;
@@ -1139,37 +1398,44 @@ export class GanttView {
     if (this.isExtending || !this.visibleDays.length) return;
     const vp = this.dom.viewport;
     const edgeThreshold = Math.max(180, this.dayWidth * 10);
+    const extM = SCALE_PRESETS[this.scale].extendMonths;
 
     if (vp.scrollLeft < edgeThreshold) {
       this.isExtending = true;
       const oldFirstDay = this.visibleDays[0].dayNum;
       const oldScrollLeft = vp.scrollLeft;
-      this.rangeStart = addMonthsDay(this.rangeStart, -3);
+      this.rangeStart = addMonthsDay(this.rangeStart, -extM);
       this.render();
       const newIdx = findDayColumn(oldFirstDay, this.visibleDays);
       if (newIdx > 0) {
-        vp.scrollLeft = oldScrollLeft + newIdx * this.dayWidth;
+        vp.scrollLeft = Math.round(oldScrollLeft + newIdx * this.dayWidth);
         this.dom.headWrap.scrollLeft = vp.scrollLeft;
       }
       this.isExtending = false;
     } else if (vp.scrollWidth - (vp.scrollLeft + vp.clientWidth) < edgeThreshold) {
       this.isExtending = true;
-      this.rangeEnd = addMonthsDay(this.rangeEnd, 3);
+      this.rangeEnd = addMonthsDay(this.rangeEnd, extM);
       this.render();
       this.isExtending = false;
     }
   }
 
   // -------------------------------------------------------------------------
-  // Rendering
+  // Rendering (Multi-Scale Headers, Sticky Labels, Columns & Tasks)
   // -------------------------------------------------------------------------
   render() {
+    const effHideWeekends = this.scale === 'day' && this.hideWeekends;
+    const effHideHolidays = this.scale === 'day' && this.hideHolidays;
+
     this.visibleDays = buildVisibleDays(this.rangeStart, this.rangeEnd, {
-      hideWeekends: this.hideWeekends,
-      hideHolidays: this.hideHolidays,
+      hideWeekends: effHideWeekends,
+      hideHolidays: effHideHolidays,
       holidaySet: this.holidaySet,
     });
-    this.gapInfo = this._computeGapInfo(this.visibleDays);
+    this.gapInfo =
+      this.scale === 'day'
+        ? this._computeGapInfo(this.visibleDays)
+        : [];
     this._applyColumnWidths();
     this._renderHeader();
     this._renderBody(this.board.tasks);
@@ -1205,9 +1471,56 @@ export class GanttView {
     return info;
   }
 
+  _groupSpans(keyFn, labelFn) {
+    const spans = [];
+    let i = 0;
+    const n = this.visibleDays.length;
+    while (i < n) {
+      const k = keyFn(this.visibleDays[i]);
+      let j = i + 1;
+      while (j < n && keyFn(this.visibleDays[j]) === k) {
+        j += 1;
+      }
+      spans.push({
+        startIdx: i,
+        count: j - i,
+        firstDay: this.visibleDays[i],
+        label: labelFn(this.visibleDays[i]),
+      });
+      i = j;
+    }
+    return spans;
+  }
+
+  _groupWeekSpans() {
+    const spans = [];
+    const n = this.visibleDays.length;
+    let i = 0;
+    while (i < n) {
+      const first = this.visibleDays[i];
+      let j = i + 1;
+      // Split at every Monday (weekday === 1)
+      while (j < n && this.visibleDays[j].weekday !== 1) {
+        j += 1;
+      }
+      const hasToday =
+        this.todayDay >= first.dayNum &&
+        this.todayDay <= this.visibleDays[j - 1].dayNum;
+      spans.push({
+        startIdx: i,
+        count: j - i,
+        firstDay: first,
+        hasToday,
+        label: `${first.month}/${first.day}`,
+      });
+      i = j;
+    }
+    return spans;
+  }
+
   _renderHeader() {
     const { gridHead, ltHead } = this.dom;
-    const totalW = this.visibleDays.length * this.dayWidth;
+    const totalW = Math.round(this.visibleDays.length * this.dayWidth);
 
     // Left corner table header with collapse-all button & column resize handles
     ltHead.innerHTML = '';
@@ -1256,57 +1569,119 @@ export class GanttView {
       makeTh('days', t('colDays'))
     );
 
-    // Right month + day header
+    // Right adaptive 2-row timeline header with sticky top labels
     gridHead.innerHTML = '';
     gridHead.style.width = `${totalW}px`;
 
-    const monthRow = el('div', 'g-month-row');
-    monthRow.style.width = `${totalW}px`;
+    const topRow = el('div', 'g-month-row');
+    topRow.style.width = `${totalW}px`;
 
-    const dayRow = el('div', 'g-day-row');
-    dayRow.style.width = `${totalW}px`;
+    const bottomRow = el('div', 'g-day-row');
+    bottomRow.style.width = `${totalW}px`;
 
-    const weekdays = getWeekdays();
-    let i = 0;
-    while (i < this.visibleDays.length) {
-      const { year, month } = this.visibleDays[i];
-      let j = i + 1;
-      while (
-        j < this.visibleDays.length &&
-        this.visibleDays[j].year === year &&
-        this.visibleDays[j].month === month
-      ) {
-        j += 1;
+    const appendStickyTopCell = (widthPx, label) => {
+      const cell = el('div', 'g-month-cell');
+      cell.style.width = `${widthPx}px`;
+      cell.appendChild(el('span', 'g-sticky-label', label));
+      topRow.appendChild(cell);
+    };
+
+    if (this.scale === 'day') {
+      const monthSpans = this._groupSpans(
+        (d) => `${d.year}-${d.month}`,
+        (d) => formatMonthHeader(d.year, d.month)
+      );
+      for (const sp of monthSpans) {
+        appendStickyTopCell(sp.count * this.dayWidth, sp.label);
       }
-      const spanCols = j - i;
-      const cell = el('div', 'g-month-cell', formatMonthHeader(year, month));
-      cell.style.width = `${spanCols * this.dayWidth}px`;
-      monthRow.appendChild(cell);
-      i = j;
+
+      const weekdays = getWeekdays();
+      const showWeekday = this.dayWidth >= 16;
+      for (let idx = 0; idx < this.visibleDays.length; idx++) {
+        const d = this.visibleDays[idx];
+        const gap = this.gapInfo[idx];
+        const cls = ['g-day-cell'];
+        if (d.isWeekend) cls.push('is-weekend');
+        if (d.isHoliday) cls.push('is-holiday');
+        if (d.dayNum === this.todayDay) cls.push('is-today');
+        if (gap?.isGap) cls.push('is-gap-before');
+        if (gap?.isHolidayGap) cls.push('is-gap-holiday');
+
+        const cell = el('div', cls.join(' '));
+        cell.style.width = `${this.dayWidth}px`;
+        const hName = this.holidayNames[d.iso];
+        cell.title = hName ? `${d.iso} (${hName})` : d.iso;
+
+        const numEl = el('span', 'g-day-num', String(d.day));
+        const wdEl = el('span', 'g-day-wd', showWeekday ? weekdays[d.weekday] : '');
+        cell.append(numEl, wdEl);
+        bottomRow.appendChild(cell);
+      }
+    } else if (this.scale === 'week') {
+      const monthSpans = this._groupSpans(
+        (d) => `${d.year}-${d.month}`,
+        (d) => formatMonthHeader(d.year, d.month)
+      );
+      for (const sp of monthSpans) {
+        appendStickyTopCell(sp.count * this.dayWidth, sp.label);
+      }
+
+      const weekSpans = this._groupWeekSpans();
+      for (const sp of weekSpans) {
+        const cell = el('div', `g-day-cell g-scale-tick${sp.hasToday ? ' is-today' : ''}`);
+        cell.style.width = `${sp.count * this.dayWidth}px`;
+        cell.title = sp.firstDay.iso;
+        cell.appendChild(el('span', 'g-day-num', sp.label));
+        bottomRow.appendChild(cell);
+      }
+    } else if (this.scale === 'month') {
+      const yearSpans = this._groupSpans(
+        (d) => String(d.year),
+        (d) => `${d.year}年`
+      );
+      for (const sp of yearSpans) {
+        appendStickyTopCell(sp.count * this.dayWidth, sp.label);
+      }
+
+      const monthSpans = this._groupSpans(
+        (d) => `${d.year}-${d.month}`,
+        (d) => `${d.month}月`
+      );
+      for (const sp of monthSpans) {
+        const lastDay = this.visibleDays[sp.startIdx + sp.count - 1].dayNum;
+        const hasToday =
+          this.todayDay >= sp.firstDay.dayNum && this.todayDay <= lastDay;
+        const cell = el('div', `g-day-cell g-scale-tick${hasToday ? ' is-today' : ''}`);
+        cell.style.width = `${sp.count * this.dayWidth}px`;
+        cell.appendChild(el('span', 'g-day-num', sp.label));
+        bottomRow.appendChild(cell);
+      }
+    } else {
+      // quarter
+      const yearSpans = this._groupSpans(
+        (d) => String(d.year),
+        (d) => `${d.year}年`
+      );
+      for (const sp of yearSpans) {
+        appendStickyTopCell(sp.count * this.dayWidth, sp.label);
+      }
+
+      const qSpans = this._groupSpans(
+        (d) => `${d.year}-Q${Math.floor((d.month - 1) / 3) + 1}`,
+        (d) => `Q${Math.floor((d.month - 1) / 3) + 1}`
+      );
+      for (const sp of qSpans) {
+        const lastDay = this.visibleDays[sp.startIdx + sp.count - 1].dayNum;
+        const hasToday =
+          this.todayDay >= sp.firstDay.dayNum && this.todayDay <= lastDay;
+        const cell = el('div', `g-day-cell g-scale-tick${hasToday ? ' is-today' : ''}`);
+        cell.style.width = `${sp.count * this.dayWidth}px`;
+        cell.appendChild(el('span', 'g-day-num', sp.label));
+        bottomRow.appendChild(cell);
+      }
     }
 
-    const showWeekday = this.dayWidth >= 16;
-    for (let idx = 0; idx < this.visibleDays.length; idx++) {
-      const d = this.visibleDays[idx];
-      const gap = this.gapInfo[idx];
-      const cls = ['g-day-cell'];
-      if (d.isWeekend) cls.push('is-weekend');
-      if (d.isHoliday) cls.push('is-holiday');
-      if (d.dayNum === this.todayDay) cls.push('is-today');
-      if (gap?.isGap) cls.push('is-gap-before');
-      if (gap?.isHolidayGap) cls.push('is-gap-holiday');
-
-      const cell = el('div', cls.join(' '));
-      cell.style.width = `${this.dayWidth}px`;
-      cell.title = d.iso;
-
-      const numEl = el('span', 'g-day-num', String(d.day));
-      const wdEl = el('span', 'g-day-wd', showWeekday ? weekdays[d.weekday] : '');
-      cell.append(numEl, wdEl);
-      dayRow.appendChild(cell);
-    }
-
-    gridHead.append(monthRow, dayRow);
+    gridHead.append(topRow, bottomRow);
   }
 
   _computeRowLayout(tasks, opts = {}) {
@@ -1322,10 +1697,6 @@ export class GanttView {
     }
 
     const rowSet = new Set(topLevel.map((item) => item.row_index));
-    const maxExistingRow = rowSet.size > 0 ? Math.max(...rowSet) : -1;
-    if (opts.extraTopRow) {
-      rowSet.add(maxExistingRow + 1);
-    }
     if (opts.minRowCount && opts.minRowCount > 0) {
       for (let idx = 0; idx < opts.minRowCount; idx++) {
         rowSet.add(idx);
@@ -1348,14 +1719,11 @@ export class GanttView {
         this.collapsedGroups.has(g.id)
       );
       const tempTasks = itemsOnRow.filter((item) => item.kind !== 'group');
-      const isExtraDropRow =
-        (opts.extraTopRow || (opts.minRowCount && opts.minRowCount > 0)) &&
-        itemsOnRow.length === 0;
 
       if (groups.length === 0) {
         const band = {
-          kind: isExtraDropRow ? 'drop-row' : 'temp',
-          bandKey: isExtraDropRow ? null : `r:${r}`,
+          kind: 'temp',
+          bandKey: `r:${r}`,
           y: currentY,
           height: SINGLE_ROW_H,
           rowIndex: r,
@@ -1367,7 +1735,7 @@ export class GanttView {
           height: SINGLE_ROW_H,
           hasGroup: false,
           hasExpandedGroup: false,
-          isExtraDropRow,
+          isSpareRow: false,
           groups: [],
           expandedGroups: [],
           collapsedGroups: [],
@@ -1377,7 +1745,6 @@ export class GanttView {
         });
         currentY += SINGLE_ROW_H;
       } else if (expandedGroups.length === 0) {
-        // ALL groups on this row are collapsed -> compact single-row height!
         const band = {
           kind: 'group-collapsed',
           bandKey: `r:${r}`,
@@ -1393,7 +1760,7 @@ export class GanttView {
           height: SINGLE_ROW_H,
           hasGroup: true,
           hasExpandedGroup: false,
-          isExtraDropRow: false,
+          isSpareRow: false,
           groups,
           expandedGroups: [],
           collapsedGroups: collapsedGroupsOnRow,
@@ -1403,7 +1770,6 @@ export class GanttView {
         });
         currentY += SINGLE_ROW_H;
       } else {
-        // At least one group on this row is expanded; size lanes only from expandedGroups
         let maxLanes = 1;
         for (const g of expandedGroups) {
           const kids = childrenByParent.get(g.id) || [];
@@ -1412,9 +1778,6 @@ export class GanttView {
             0
           );
           let gLanes = Math.max(1, g.lanes || 1, highestKidLane);
-          if (opts.extraLaneForGroupId === g.id) {
-            gLanes = Math.max(gLanes, highestKidLane + 1);
-          }
           if (opts.minLanesForGroup && opts.minLanesForGroup.id === g.id) {
             gLanes = Math.max(gLanes, opts.minLanesForGroup.count);
           }
@@ -1442,18 +1805,15 @@ export class GanttView {
             }
           }
           laneKids.sort((a, b) => a.start_date.localeCompare(b.start_date));
-          const isExtraDropLane =
-            (Boolean(opts.extraLaneForGroupId) || Boolean(opts.minLanesForGroup)) &&
-            expandedGroups.some(
-              (g) =>
-                g.id === opts.extraLaneForGroupId ||
-                g.id === opts.minLanesForGroup?.id
-            ) &&
+          const isDropLane =
+            Boolean(opts.minLanesForGroup) &&
+            expandedGroups.some((g) => g.id === opts.minLanesForGroup.id) &&
+            l === maxLanes - 1 &&
             laneKids.length === 0;
 
           bands.push({
-            kind: isExtraDropLane ? 'drop-lane' : 'lane',
-            bandKey: isExtraDropLane ? null : `r:${r}:l:${l}`,
+            kind: isDropLane ? 'drop-lane' : 'lane',
+            bandKey: `r:${r}:l:${l}`,
             y: laneY,
             height: LANE_H,
             rowIndex: r,
@@ -1479,7 +1839,7 @@ export class GanttView {
           height: totalH,
           hasGroup: true,
           hasExpandedGroup: true,
-          isExtraDropRow: false,
+          isSpareRow: false,
           groups,
           expandedGroups,
           collapsedGroups: collapsedGroupsOnRow,
@@ -1489,6 +1849,34 @@ export class GanttView {
         });
         currentY += totalH;
       }
+    }
+
+    // Persistent slim 10px spare bottom strip (zero-jump top-level drop target)
+    if (this.canEdit && sortedRows.length > 0) {
+      const nextRow = sortedRows[sortedRows.length - 1] + 1;
+      const spareBand = {
+        kind: 'spare-row',
+        bandKey: 'spare:top',
+        y: currentY,
+        height: SPARE_ROW_H,
+        rowIndex: nextRow,
+        tasks: [],
+      };
+      rows.push({
+        rowIndex: nextRow,
+        y: currentY,
+        height: SPARE_ROW_H,
+        hasGroup: false,
+        hasExpandedGroup: false,
+        isSpareRow: true,
+        groups: [],
+        expandedGroups: [],
+        collapsedGroups: [],
+        tempTasks: [],
+        lanesCount: 0,
+        bands: [spareBand],
+      });
+      currentY += SPARE_ROW_H;
     }
 
     return { rows, totalHeight: currentY, childrenByParent };
@@ -1529,7 +1917,7 @@ export class GanttView {
 
   _renderBody(tasks, opts = {}) {
     const { ltBody, gridBody, emptyState } = this.dom;
-    const totalW = this.visibleDays.length * this.dayWidth;
+    const totalW = Math.round(this.visibleDays.length * this.dayWidth);
 
     const { rows, totalHeight, childrenByParent } = this._computeRowLayout(
       tasks,
@@ -1555,16 +1943,12 @@ export class GanttView {
           if (band.bandKey === this.hoveredBandKey) {
             tr.classList.add('is-band-hovered');
           }
+          if (band.bandKey === this.dropTargetBandKey) {
+            tr.classList.add('is-drop-target');
+          }
         }
 
-        if (band.kind === 'group-bottom') {
-          ltFrag.appendChild(tr);
-          continue;
-        }
-
-        if (band.kind === 'drop-row') {
-          const hint = el('div', 'lt-drop-hint', t('newRowDropHint'));
-          tr.appendChild(hint);
+        if (band.kind === 'group-bottom' || band.kind === 'spare-row') {
           ltFrag.appendChild(tr);
           continue;
         }
@@ -1596,6 +1980,19 @@ export class GanttView {
         }
         if (rowItems.length > 1) {
           cDays.classList.add('is-multi');
+        }
+
+        // Hover-revealed vertical drag grip on #LT rows (admin live mode)
+        if (this.canEdit && rowItems.length > 0) {
+          const grip = el('span', 'lt-drag-grip', '⋮⋮');
+          grip.setAttribute('aria-hidden', 'true');
+          grip.addEventListener('pointerdown', (e) => {
+            const dragTarget =
+              rowItems.find((it) => it.id === this.selectedTaskId) ||
+              rowItems[0];
+            this._startLeftGripDrag(dragTarget, e);
+          });
+          cTask.appendChild(grip);
         }
 
         if (rowItems.length === 0) {
@@ -1656,7 +2053,13 @@ export class GanttView {
 
             const stSpan = el('span', `status-icon status-${status.key}`, status.icon);
             this._attachStatusCycle(stSpan, item);
-            nameBtn.append(stSpan, document.createTextNode(item.name));
+            nameBtn.appendChild(stSpan);
+            if (item.recurring_rule_id) {
+              const rb = el('span', 'rec-badge', '↻');
+              if (item.occurrence_date) rb.title = item.occurrence_date;
+              nameBtn.appendChild(rb);
+            }
+            nameBtn.appendChild(document.createTextNode(item.name));
 
             nameBtn.addEventListener('click', (e) => {
               e.stopPropagation();
@@ -1671,6 +2074,21 @@ export class GanttView {
               this.cb.onOpenDetail?.(item.id);
             });
             cTaskInner.appendChild(nameBtn);
+
+            // In snapshot mode (admin): per-item 1-click restore icon
+            if (this.canRestoreSingleTask) {
+              const rBtn = el('button', 'lt-restore-btn', '↺');
+              rBtn.type = 'button';
+              rBtn.title = t('restoreSingleTaskTooltip');
+              rBtn.setAttribute('aria-label', t('restoreSingleTaskTooltip'));
+              rBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+              rBtn.addEventListener('dblclick', (ev) => ev.stopPropagation());
+              rBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                this.cb.onRestoreSingleTask?.(item);
+              });
+              cTaskInner.appendChild(rBtn);
+            }
 
             const ownerChip = el('span', 'lt-owner-chip');
             ownerChip.dataset.taskId = item.id;
@@ -1706,28 +2124,62 @@ export class GanttView {
 
     const gFrag = document.createDocumentFragment();
 
-    // Background columns layer (gridlines + off-day shading + hidden gap dividers)
+    // Background columns layer (scale-adaptive so week/month/quarter stay fast)
     const colsLayer = el('div', 'g-cols-layer');
     colsLayer.style.width = `${totalW}px`;
     colsLayer.style.height = `${this.totalBodyHeight}px`;
 
-    for (let colIdx = 0; colIdx < this.visibleDays.length; colIdx++) {
-      const d = this.visibleDays[colIdx];
-      const gap = this.gapInfo[colIdx];
-      const cls = ['g-col'];
-      if (d.isWeekend) cls.push('is-weekend');
-      if (d.isHoliday) cls.push('is-holiday');
-      if (d.day === 1) cls.push('is-month-start');
-      if (gap?.isGap) cls.push('is-gap-before');
-      if (gap?.isHolidayGap) cls.push('is-gap-holiday');
-      const colEl = el('div', cls.join(' '));
-      colEl.style.left = `${colIdx * this.dayWidth}px`;
-      colEl.style.width = `${this.dayWidth}px`;
-      colsLayer.appendChild(colEl);
+    if (this.scale === 'day') {
+      for (let colIdx = 0; colIdx < this.visibleDays.length; colIdx++) {
+        const d = this.visibleDays[colIdx];
+        const gap = this.gapInfo[colIdx];
+        const cls = ['g-col'];
+        if (d.isWeekend) cls.push('is-weekend');
+        if (d.isHoliday) cls.push('is-holiday');
+        if (d.day === 1) cls.push('is-month-start');
+        if (gap?.isGap) cls.push('is-gap-before');
+        if (gap?.isHolidayGap) cls.push('is-gap-holiday');
+        const colEl = el('div', cls.join(' '));
+        colEl.style.left = `${colIdx * this.dayWidth}px`;
+        colEl.style.width = `${this.dayWidth}px`;
+        colsLayer.appendChild(colEl);
+      }
+    } else if (this.scale === 'week') {
+      const weekSpans = this._groupWeekSpans();
+      for (const sp of weekSpans) {
+        const colEl = el('div', 'g-col');
+        colEl.style.left = `${sp.startIdx * this.dayWidth}px`;
+        colEl.style.width = `${sp.count * this.dayWidth}px`;
+        colsLayer.appendChild(colEl);
+      }
+    } else if (this.scale === 'month') {
+      const monthSpans = this._groupSpans(
+        (d) => `${d.year}-${d.month}`,
+        () => ''
+      );
+      for (const sp of monthSpans) {
+        const cls = sp.firstDay.month === 1 ? 'g-col is-month-start' : 'g-col';
+        const colEl = el('div', cls);
+        colEl.style.left = `${sp.startIdx * this.dayWidth}px`;
+        colEl.style.width = `${sp.count * this.dayWidth}px`;
+        colsLayer.appendChild(colEl);
+      }
+    } else {
+      const qSpans = this._groupSpans(
+        (d) => `${d.year}-Q${Math.floor((d.month - 1) / 3) + 1}`,
+        () => ''
+      );
+      for (const sp of qSpans) {
+        const cls = sp.firstDay.month === 1 ? 'g-col is-month-start' : 'g-col';
+        const colEl = el('div', cls);
+        colEl.style.left = `${sp.startIdx * this.dayWidth}px`;
+        colEl.style.width = `${sp.count * this.dayWidth}px`;
+        colsLayer.appendChild(colEl);
+      }
     }
     gFrag.appendChild(colsLayer);
 
-    // Horizontal row dividers + synchronized row hover bands
+    // Horizontal row dividers + synchronized hover & drop-target bands
     const rowsLayer = el('div', 'g-rows-layer');
     rowsLayer.style.width = `${totalW}px`;
     rowsLayer.style.height = `${this.totalBodyHeight}px`;
@@ -1742,6 +2194,9 @@ export class GanttView {
           bandEl.dataset.bandKey = band.bandKey;
           if (band.bandKey === this.hoveredBandKey) {
             bandEl.classList.add('is-band-hovered');
+          }
+          if (band.bandKey === this.dropTargetBandKey) {
+            bandEl.classList.add('is-drop-target');
           }
         }
         rowsLayer.appendChild(bandEl);
@@ -1764,7 +2219,7 @@ export class GanttView {
     tasksLayer.style.height = `${this.totalBodyHeight}px`;
 
     for (const row of rows) {
-      // Expanded groups -> dashed frame + visible child bars
+      // Expanded groups
       for (const group of row.expandedGroups) {
         const gStart = parseIsoDay(group.start_date);
         if (gStart === null) continue;
@@ -1776,19 +2231,29 @@ export class GanttView {
         const ownerColor = owner?.color || '#64748b';
         const status = getStatusInfo(group.status);
         const dimmed = !this._isTaskMatchingFilter(group, childrenByParent);
+        const isOverdue = group.status !== 'done' && gEnd < this.todayDay;
+        const isConflict =
+          this.conflictOverflowGroups.has(group.id) ||
+          this.conflictOverlaps.has(group.id);
 
         const frame = el('div', 'g-group-frame');
         frame.dataset.taskId = group.id;
         if (group.id === this.selectedTaskId) frame.classList.add('is-selected');
         if (group.id === this.hoveredTaskId) frame.classList.add('is-hovered');
         if (group.status === 'done') frame.classList.add('is-done');
+        if (isOverdue) frame.classList.add('is-overdue');
+        if (isConflict) frame.classList.add('is-conflict');
         if (dimmed) frame.classList.add('is-dimmed');
+        if (this._isFlashing(group.id)) frame.classList.add('is-hit-flash');
         if (span.clippedLeft) frame.classList.add('is-clipped-left');
         if (span.clippedRight) frame.classList.add('is-clipped-right');
         if (this.canEdit) frame.classList.add('is-editable');
 
-        const leftPx = span.startCol * this.dayWidth + 2;
-        const widthPx = Math.max(20, span.colSpan * this.dayWidth - 4);
+        const leftPx = Math.round(span.startCol * this.dayWidth) + 1;
+        const widthPx = Math.max(
+          16,
+          Math.round(span.colSpan * this.dayWidth) - 2
+        );
         const topPx = row.y + 4;
         const heightPx = Math.max(54, row.height - GROUP_BOTTOM_H - 2);
 
@@ -1820,7 +2285,6 @@ export class GanttView {
 
         tasksLayer.appendChild(frame);
 
-        // Child task bars for this expanded group
         const kids = childrenByParent.get(group.id) || [];
         for (const child of kids) {
           const barY = row.y + GROUP_HEADER_H + child.lane_index * LANE_H + 4;
@@ -1829,7 +2293,7 @@ export class GanttView {
         }
       }
 
-      // Collapsed groups -> compact summary bar with progress indicator
+      // Collapsed groups
       for (const group of row.collapsedGroups) {
         const barEl = this._createCollapsedGroupBar(
           group,
@@ -1840,7 +2304,7 @@ export class GanttView {
         if (barEl) tasksLayer.appendChild(barEl);
       }
 
-      // Temporary top-level tasks on this row
+      // Temporary top-level tasks
       for (const temp of row.tempTasks) {
         const barY = row.y + 5;
         const barEl = this._createTaskBar(temp, barY, 28, childrenByParent);
@@ -1866,24 +2330,36 @@ export class GanttView {
     const totalKids = kids.length;
     const doneKids = kids.filter((k) => k.status === 'done').length;
     const dimmed = !this._isTaskMatchingFilter(group, childrenByParent);
+    const isOverdue = group.status !== 'done' && e < this.todayDay;
+    const isConflict =
+      this.conflictOverflowGroups.has(group.id) ||
+      this.conflictOverlaps.has(group.id);
 
     const bar = el('div', 'g-bar g-group-collapsed');
     bar.dataset.taskId = group.id;
     if (group.id === this.selectedTaskId) bar.classList.add('is-selected');
     if (group.id === this.hoveredTaskId) bar.classList.add('is-hovered');
     if (group.status === 'done') bar.classList.add('is-done');
+    if (isOverdue) bar.classList.add('is-overdue');
+    if (isConflict) bar.classList.add('is-conflict');
     if (dimmed) bar.classList.add('is-dimmed');
+    if (this._isFlashing(group.id)) bar.classList.add('is-hit-flash');
     if (span.clippedLeft) bar.classList.add('is-clipped-left');
     if (span.clippedRight) bar.classList.add('is-clipped-right');
     if (this.canEdit) bar.classList.add('is-editable');
 
-    const leftPx = span.startCol * this.dayWidth + 2;
-    const widthPx = Math.max(20, span.colSpan * this.dayWidth - 4);
+    const padX = this.scale === 'day' ? 2 : 1;
+    const leftPx = Math.round(span.startCol * this.dayWidth) + padX;
+    const widthPx = Math.max(
+      14,
+      Math.round(span.colSpan * this.dayWidth) - padX * 2
+    );
 
     const isTiny = widthPx < 42;
     const isNarrow = !isTiny && widthPx < 84;
     if (isTiny) bar.classList.add('is-tiny');
     else if (isNarrow) bar.classList.add('is-narrow');
+    if (widthPx < 28) bar.classList.add('is-narrow-handles');
 
     bar.style.left = `${leftPx}px`;
     bar.style.top = `${topPx}px`;
@@ -1932,7 +2408,6 @@ export class GanttView {
     }
     bar.appendChild(content);
 
-    // Bottom 3px progress track & fill bar (when children exist)
     if (totalKids > 0) {
       const pct = Math.round((doneKids / totalKids) * 100);
       const track = el('div', 'g-progress-track');
@@ -1964,25 +2439,35 @@ export class GanttView {
     const fgColor = getContrastTextColor(bgColor);
     const status = getStatusInfo(task.status);
     const dimmed = !this._isTaskMatchingFilter(task, childrenByParent);
+    const isOverdue = task.status !== 'done' && e < this.todayDay;
+    const isConflict =
+      this.conflictOutOfBounds.has(task.id) || this.conflictOverlaps.has(task.id);
 
     const bar = el('div', 'g-bar');
     bar.dataset.taskId = task.id;
     if (task.id === this.selectedTaskId) bar.classList.add('is-selected');
     if (task.id === this.hoveredTaskId) bar.classList.add('is-hovered');
     if (task.status === 'done') bar.classList.add('is-done');
+    if (isOverdue) bar.classList.add('is-overdue');
+    if (isConflict) bar.classList.add('is-conflict');
     if (dimmed) bar.classList.add('is-dimmed');
+    if (this._isFlashing(task.id)) bar.classList.add('is-hit-flash');
     if (span.clippedLeft) bar.classList.add('is-clipped-left');
     if (span.clippedRight) bar.classList.add('is-clipped-right');
     if (this.canEdit) bar.classList.add('is-editable');
 
-    const padX = task.parent_id ? 3 : 2;
-    const leftPx = span.startCol * this.dayWidth + padX;
-    const widthPx = Math.max(18, span.colSpan * this.dayWidth - padX * 2);
+    const padX = this.scale === 'day' ? (task.parent_id ? 3 : 2) : 1;
+    const leftPx = Math.round(span.startCol * this.dayWidth) + padX;
+    const widthPx = Math.max(
+      12,
+      Math.round(span.colSpan * this.dayWidth) - padX * 2
+    );
 
     const isTiny = widthPx < 36;
     const isNarrow = !isTiny && widthPx < 78;
     if (isTiny) bar.classList.add('is-tiny');
     else if (isNarrow) bar.classList.add('is-narrow');
+    if (widthPx < 28) bar.classList.add('is-narrow-handles');
 
     bar.style.left = `${leftPx}px`;
     bar.style.top = `${topPx}px`;
@@ -2002,14 +2487,26 @@ export class GanttView {
     this._attachStatusCycle(stSpan, task);
 
     if (isTiny) {
-      content.appendChild(stSpan);
+      if (widthPx >= 18) content.appendChild(stSpan);
     } else if (isNarrow) {
       const nameSpan = el('span', 'g-bar-name', task.name);
-      content.append(stSpan, nameSpan);
+      content.append(stSpan);
+      if (task.recurring_rule_id) {
+        const rb = el('span', 'rec-badge', '↻');
+        if (task.occurrence_date) rb.title = task.occurrence_date;
+        content.appendChild(rb);
+      }
+      content.appendChild(nameSpan);
     } else {
       const nameSpan = el('span', 'g-bar-name', task.name);
       const durSpan = el('span', 'g-bar-dur', formatDays(task.duration_days));
-      content.append(stSpan, nameSpan, durSpan);
+      content.append(stSpan);
+      if (task.recurring_rule_id) {
+        const rb = el('span', 'rec-badge', '↻');
+        if (task.occurrence_date) rb.title = task.occurrence_date;
+        content.appendChild(rb);
+      }
+      content.append(nameSpan, durSpan);
     }
     bar.appendChild(content);
 
@@ -2048,10 +2545,10 @@ export class GanttView {
 
     const exactCol = findDayColumn(this.todayDay, this.visibleDays);
     if (exactCol !== -1) {
-      return exactCol * this.dayWidth + Math.floor(this.dayWidth / 2);
+      return Math.round(exactCol * this.dayWidth + this.dayWidth / 2);
     }
     const nextCol = findNearestColumnAtOrAfter(this.todayDay, this.visibleDays);
-    return nextCol * this.dayWidth;
+    return Math.round(nextCol * this.dayWidth);
   }
 
   _updateSelectionClasses() {

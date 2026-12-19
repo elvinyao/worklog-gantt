@@ -1,13 +1,28 @@
-// Fetch API client wrapper matching the backend FastAPI contract
+// Fetch API client wrapper matching the backend FastAPI contract (Stage 1 + 2)
 
 export class ApiError extends Error {
-  constructor(status, errorCode, detail) {
+  constructor(status, errorCode, detail, extra = null) {
     super(detail || errorCode || `HTTP ${status}`);
     this.name = 'ApiError';
     this.status = status;
     this.error_code = errorCode || null;
     this.detail = detail || null;
+    this.data = extra;
   }
+}
+
+let currentBoardRev = null;
+
+export function setBoardRev(rev) {
+  if (Number.isInteger(rev)) {
+    currentBoardRev = rev;
+  } else if (rev === null) {
+    currentBoardRev = null;
+  }
+}
+
+export function getBoardRev() {
+  return currentBoardRev;
 }
 
 async function request(path, options = {}) {
@@ -16,6 +31,10 @@ async function request(path, options = {}) {
     credentials: 'same-origin',
     headers: { ...(options.headers || {}) },
   };
+
+  if (options.sendRev && currentBoardRev !== null) {
+    opts.headers['X-Board-Rev'] = String(currentBoardRev);
+  }
 
   if (options.body !== undefined) {
     if (options.body instanceof FormData) {
@@ -53,7 +72,6 @@ async function request(path, options = {}) {
   }
 
   if (!res.ok) {
-    // Handle FastAPI standard detail string OR structured {detail, error_code} OR detail object
     let errorCode = data?.error_code || null;
     let detail = null;
     if (typeof data?.detail === 'string') {
@@ -67,7 +85,14 @@ async function request(path, options = {}) {
     if (!errorCode && res.status === 401) errorCode = 'AUTH_REQUIRED';
     if (!errorCode && res.status === 403) errorCode = 'FORBIDDEN';
     if (!errorCode && res.status === 404) errorCode = 'NOT_FOUND';
-    throw new ApiError(res.status, errorCode, detail || res.statusText);
+    if (errorCode === 'BOARD_CONFLICT' && Number.isInteger(data?.board_rev)) {
+      currentBoardRev = data.board_rev;
+    }
+    throw new ApiError(res.status, errorCode, detail || res.statusText, data);
+  }
+
+  if (data && Number.isInteger(data.board_rev)) {
+    currentBoardRev = data.board_rev;
   }
 
   return data;
@@ -89,21 +114,38 @@ export const api = {
       body: { current_password, new_password },
     }),
 
-  // Board & Tasks
+  // Board & Tasks (send X-Board-Rev on board mutations for optimistic concurrency)
   getBoard: () => request('/api/board'),
   createTask: (payload) =>
-    request('/api/tasks', { method: 'POST', body: payload }),
+    request('/api/tasks', { method: 'POST', body: payload, sendRev: true }),
   updateTask: (taskId, payload) =>
     request(`/api/tasks/${encodeURIComponent(taskId)}`, {
       method: 'PATCH',
       body: payload,
+      sendRev: true,
     }),
   moveTask: (payload) =>
-    request('/api/board/tasks/move', { method: 'PUT', body: payload }),
+    request('/api/board/tasks/move', { method: 'PUT', body: payload, sendRev: true }),
+  archiveTask: (taskId) =>
+    request(`/api/tasks/${encodeURIComponent(taskId)}/archive`, {
+      method: 'POST',
+      sendRev: true,
+    }),
+  unarchiveTask: (taskId) =>
+    request(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, {
+      method: 'POST',
+      sendRev: true,
+    }),
+  listArchivedTasks: () => request('/api/tasks/archived'),
   deleteTask: (taskId) =>
-    request(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
+    request(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      sendRev: true,
+    }),
+  repairBoard: () =>
+    request('/api/board/repair', { method: 'POST', sendRev: true }),
 
-  // Snapshots
+  // Snapshots & Restore
   listSnapshots: () => request('/api/snapshots'),
   createSnapshot: (memo) =>
     request('/api/snapshots', { method: 'POST', body: { memo } }),
@@ -111,6 +153,16 @@ export const api = {
     request(`/api/snapshots/${encodeURIComponent(snapshotId)}`),
   getSnapshotByDate: (dateStr) =>
     request(`/api/snapshots/by-date?date=${encodeURIComponent(dateStr)}`),
+  restoreSnapshot: (snapshotId) =>
+    request(`/api/snapshots/${encodeURIComponent(snapshotId)}/restore`, {
+      method: 'POST',
+      sendRev: true,
+    }),
+  restoreSnapshotTask: (snapshotId, taskId) =>
+    request(
+      `/api/snapshots/${encodeURIComponent(snapshotId)}/restore-task/${encodeURIComponent(taskId)}`,
+      { method: 'POST', sendRev: true }
+    ),
 
   // Users (Admin)
   listUsers: () => request('/api/users'),
@@ -136,10 +188,64 @@ export const api = {
   deleteTaskType: (typeId) =>
     request(`/api/task-types/${encodeURIComponent(typeId)}`, { method: 'DELETE' }),
 
-  // Holidays
+  // Holidays (Structured + CSV + Google Sync)
   getHolidays: () => request('/api/holidays'),
+  saveHolidaysStructured: (statutory, company) =>
+    request('/api/holidays', { method: 'PUT', body: { statutory, company } }),
   saveHolidays: (holidays) =>
     request('/api/holidays', { method: 'PUT', body: { holidays } }),
+  importHolidaysCsv: (file, target = 'auto') => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('target', target);
+    return request('/api/holidays/import-csv', { method: 'POST', body: fd });
+  },
+  syncGoogleHolidays: () =>
+    request('/api/holidays/sync-google', { method: 'POST' }),
+
+  // Recurring Cron Rules
+  listRecurring: () => request('/api/recurring'),
+  previewRecurring: (payload) =>
+    request('/api/recurring/preview', { method: 'POST', body: payload }),
+  createRecurring: (payload) =>
+    request('/api/recurring', { method: 'POST', body: payload }),
+  updateRecurring: (ruleId, payload) =>
+    request(`/api/recurring/${encodeURIComponent(ruleId)}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+  deleteRecurring: (ruleId, archiveFuture = false) =>
+    request(
+      `/api/recurring/${encodeURIComponent(ruleId)}?archive_future=${archiveFuture ? 'true' : 'false'}`,
+      { method: 'DELETE' }
+    ),
+  materializeRecurring: () =>
+    request('/api/recurring/materialize', { method: 'POST' }),
+
+  // Parent-Child Templates
+  listTemplates: () => request('/api/templates'),
+  createTemplate: (payload) =>
+    request('/api/templates', { method: 'POST', body: payload }),
+  createTemplateFromGroup: (groupId, name = null) =>
+    request(`/api/templates/from-group/${encodeURIComponent(groupId)}`, {
+      method: 'POST',
+      body: name ? { name } : {},
+    }),
+  updateTemplate: (templateId, payload) =>
+    request(`/api/templates/${encodeURIComponent(templateId)}`, {
+      method: 'PATCH',
+      body: payload,
+    }),
+  deleteTemplate: (templateId) =>
+    request(`/api/templates/${encodeURIComponent(templateId)}`, {
+      method: 'DELETE',
+    }),
+  applyTemplate: (templateId, payload = {}) =>
+    request(`/api/templates/${encodeURIComponent(templateId)}/apply`, {
+      method: 'POST',
+      body: payload,
+      sendRev: true,
+    }),
 
   // Backup & Restore (Admin)
   listBackups: () => request('/api/backup/list'),

@@ -107,6 +107,16 @@
     <!-- Primary Toolbar -->
     <section class="toolbar-main">
       <div class="tb-group">
+        <div class="scale-switch" role="group" aria-label="Scale">
+          <button type="button" class="scale-btn is-active" data-scale="day" data-i18n="scaleDay">日</button>
+          <button type="button" class="scale-btn" data-scale="week" data-i18n="scaleWeek">週</button>
+          <button type="button" class="scale-btn" data-scale="month" data-i18n="scaleMonth">月</button>
+          <button type="button" class="scale-btn" data-scale="quarter" data-i18n="scaleQuarter">四半期</button>
+        </div>
+      </div>
+
+      <div id="offday-filters" class="tb-group">
+        <div class="tb-divider"></div>
         <label class="tb-check">
           <input id="chk-hide-weekends" type="checkbox" checked />
           <span data-i18n="hideWeekends">土日を隠す</span>
@@ -149,6 +159,8 @@
         />
       </div>
 
+      <button id="btn-repair" type="button" class="btn btn-xs btn-danger" hidden></button>
+
       <div id="push-group" class="tb-group tb-push-group" hidden>
         <div class="tb-divider"></div>
         <input
@@ -172,7 +184,28 @@
           type="text"
           data-i18n-placeholder="taskNamePlaceholder"
         />
-        <select id="qa-target" class="form-select form-select-xs qa-target"></select>
+        <div id="qa-target-combo" class="combo qa-target">
+          <button
+            id="qa-target-btn"
+            type="button"
+            class="combo-trigger form-select form-select-xs"
+            aria-haspopup="listbox"
+            aria-expanded="false"
+          >
+            <span id="qa-target-label" class="combo-trigger-text"></span>
+            <span class="combo-caret" aria-hidden="true">▾</span>
+          </button>
+          <div id="qa-target-menu" class="combo-menu" hidden>
+            <input
+              id="qa-target-search"
+              class="form-input form-input-xs combo-search"
+              type="text"
+              autocomplete="off"
+              data-i18n-placeholder="targetSearchPlaceholder"
+            />
+            <div id="qa-target-list" class="combo-list" role="listbox"></div>
+          </div>
+        </div>
         <select id="qa-type" class="form-select form-select-xs qa-type"></select>
         <label class="qa-days-wrap">
           <input
@@ -180,6 +213,7 @@
             class="form-input form-input-xs qa-days"
             type="number"
             min="1"
+            max="250"
             step="1"
             value="3"
             data-i18n-title="workDaysLabel"
@@ -192,11 +226,18 @@
       </form>
 
       <div class="qa-sel-actions">
+        <button id="btn-templates" type="button" class="btn btn-xs btn-secondary" data-i18n="templatesBtn">
+          テンプレート
+        </button>
+        <button id="btn-recurring" type="button" class="btn btn-xs btn-secondary" data-i18n="recurringBtn">
+          定期
+        </button>
+        <div class="tb-divider"></div>
         <button id="btn-qa-edit" type="button" class="btn btn-xs btn-secondary" data-i18n="editBtn" disabled>
           編集
         </button>
-        <button id="btn-qa-delete" type="button" class="btn btn-xs btn-danger-outline" data-i18n="deleteBtn" disabled>
-          削除
+        <button id="btn-qa-delete" type="button" class="btn btn-xs btn-danger-outline" data-i18n="archiveBtn" disabled>
+          アーカイブ
         </button>
       </div>
     </section>
@@ -207,9 +248,14 @@
         <span class="snapshot-dot" aria-hidden="true"></span>
         <span id="snapshot-banner-text"></span>
       </div>
-      <button id="btn-back-latest" type="button" class="btn btn-xs btn-primary" data-i18n="backToLatest">
-        最新に戻る
-      </button>
+      <div class="snapshot-banner-actions">
+        <button id="btn-restore-snapshot" type="button" class="btn btn-xs btn-danger" data-i18n="restoreSnapshotBtn" hidden>
+          復元
+        </button>
+        <button id="btn-back-latest" type="button" class="btn btn-xs btn-primary" data-i18n="backToLatest">
+          最新に戻る
+        </button>
+      </div>
     </div>
 
     <!-- Legend Bar -->
@@ -231,7 +277,14 @@
         <div id="LT-body-wrap" class="lt-body-wrap">
           <div id="LT" class="lt-body"></div>
         </div>
-        <div id="WR-splitter" class="gantt-splitter" title="Resize"></div>
+        <div
+          id="WR-splitter"
+          class="gantt-splitter"
+          tabindex="0"
+          role="separator"
+          aria-orientation="vertical"
+          title="Resize"
+        ></div>
         <div id="W" class="g-viewport">
           <div id="G" class="g-body"></div>
           <div id="gantt-empty" class="gantt-empty" hidden>
@@ -239,7 +292,6 @@
           </div>
         </div>
         <div id="drag-date-pill" class="drag-date-pill" aria-hidden="true"></div>
-        <div id="drag-notice" class="drag-notice" role="status" aria-live="polite"></div>
       </div>
     </main>
   </div>

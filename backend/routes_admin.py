@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Request
 
 from backend.auth import get_current_user, hash_password, require_admin
 from backend.config import now_iso_in_tz
@@ -16,7 +17,13 @@ from backend.db import (
     row_to_user,
 )
 from backend.errors import AppError
-from backend.holidays import load_holidays, save_holidays
+from backend.holidays import (
+    import_holidays_csv,
+    load_holidays_data,
+    save_holidays,
+    save_holidays_structured,
+    sync_google_holidays,
+)
 from backend.schemas import (
     HolidaysUpdateRequest,
     TaskTypeCreateRequest,
@@ -149,7 +156,11 @@ def delete_user(
                 "SELECT COUNT(*) FROM tasks WHERE owner_id = ?",
                 (user_id,),
             ).fetchone()[0]
-            if task_count > 0:
+            rule_count = conn.execute(
+                "SELECT COUNT(*) FROM recurring_rules WHERE owner_id = ?",
+                (user_id,),
+            ).fetchone()[0]
+            if task_count > 0 or rule_count > 0:
                 raise AppError(409, "USER_HAS_TASKS", "Cannot delete user who still owns tasks")
 
             conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
@@ -266,13 +277,60 @@ def delete_task_type(
 
 
 @router.get("/holidays")
-def get_holidays(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, list[str]]:
-    return {"holidays": load_holidays()}
+def get_holidays(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return load_holidays_data()
 
 
 @router.put("/holidays")
 def update_holidays(
     body: HolidaysUpdateRequest,
     _admin: dict[str, Any] = Depends(require_admin),
-) -> dict[str, list[str]]:
-    return {"holidays": save_holidays(body.holidays)}
+) -> dict[str, Any]:
+    fields = body.model_fields_set
+    if "statutory" in fields or "company" in fields:
+        current = load_holidays_data()
+        statutory = body.statutory if "statutory" in fields else current["statutory"]
+        company = body.company if "company" in fields else current["company"]
+        return save_holidays_structured(statutory, company)
+    if "holidays" in fields:
+        save_holidays(body.holidays)
+        return load_holidays_data()
+    raise AppError(400, "INVALID_HOLIDAYS", "Provide either 'holidays' or 'statutory'/'company'")
+
+
+@router.post("/holidays/import-csv")
+async def import_holidays_from_csv(
+    request: Request,
+    target: str | None = Query(default=None),
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    content_type = (request.headers.get("content-type") or "").lower()
+    resolved_target = target or "auto"
+
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise AppError(400, "INVALID_CSV", "Missing CSV file in multipart form")
+        form_target = form.get("target")
+        if isinstance(form_target, str) and form_target.strip():
+            resolved_target = form_target.strip()
+        raw_bytes = await upload.read()
+        return import_holidays_csv(raw_bytes, target=resolved_target)
+
+    raw_body = await request.body()
+    try:
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AppError(400, "INVALID_CSV", f"Invalid JSON request body: {exc}") from exc
+
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("csv_text"), str):
+        raise AppError(400, "INVALID_CSV", "Request JSON must include string field 'csv_text'")
+    if isinstance(parsed.get("target"), str) and parsed["target"].strip():
+        resolved_target = parsed["target"].strip()
+    return import_holidays_csv(parsed["csv_text"], target=resolved_target)
+
+
+@router.post("/holidays/sync-google")
+def sync_holidays_google(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    return sync_google_holidays()

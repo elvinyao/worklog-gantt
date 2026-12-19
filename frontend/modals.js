@@ -125,7 +125,15 @@ export function openConfirmModal({ title, message, confirmLabel, danger = false 
 // ---------------------------------------------------------------------------
 // 2. Task Detail / Edit Modal
 // ---------------------------------------------------------------------------
-export function openTaskModal({ task, board, canEdit, onSaved, onDeleted, onToast }) {
+export function openTaskModal({
+  task,
+  board,
+  canEdit,
+  onSaved,
+  onArchived,
+  onTemplateSaved,
+  onToast,
+}) {
   const holidaySet = new Set(board.holidays || []);
   const isGroup = task.kind === 'group';
   const parentTask = task.parent_id
@@ -315,25 +323,52 @@ export function openTaskModal({ task, board, canEdit, onSaved, onDeleted, onToas
   const footerRight = el('div', 'modal-footer-group');
 
   if (canEdit) {
-    const delBtn = el('button', 'btn btn-danger-outline', t('deleteBtn'));
-    delBtn.type = 'button';
-    delBtn.addEventListener('click', async () => {
-      const msg =
-        isGroup && childTasks.length > 0
-          ? t('confirmDeleteGroup', { name: task.name, count: childTasks.length })
-          : t('confirmDeleteTask', { name: task.name });
-      const ok = await openConfirmModal({ message: msg, danger: true });
-      if (!ok) return;
+    const archiveBtn = el('button', 'btn btn-danger-outline', t('archiveBtn'));
+    archiveBtn.type = 'button';
+    let armed = false;
+    archiveBtn.addEventListener('click', async () => {
+      if (!armed) {
+        armed = true;
+        const shortName =
+          task.name.length > 14 ? `${task.name.slice(0, 14)}…` : task.name;
+        archiveBtn.textContent = t('confirmArchiveBtn', { name: shortName });
+        archiveBtn.classList.remove('btn-danger-outline');
+        archiveBtn.classList.add('btn-danger');
+        return;
+      }
+      archiveBtn.disabled = true;
       try {
-        const res = await api.deleteTask(task.id);
+        const res = await api.archiveTask(task.id);
         close();
-        onDeleted?.(res.tasks);
-        onToast?.(t('taskDeleted'), 'success');
+        onArchived?.(res.tasks, task);
       } catch (err) {
+        armed = false;
+        archiveBtn.textContent = t('archiveBtn');
+        archiveBtn.classList.remove('btn-danger');
+        archiveBtn.classList.add('btn-danger-outline');
+        archiveBtn.disabled = false;
         showErr(err);
       }
     });
-    footerLeft.appendChild(delBtn);
+    footerLeft.appendChild(archiveBtn);
+
+    if (isGroup) {
+      const tplBtn = el('button', 'btn btn-secondary', t('saveAsTemplateBtn'));
+      tplBtn.type = 'button';
+      tplBtn.addEventListener('click', async () => {
+        tplBtn.disabled = true;
+        try {
+          const res = await api.createTemplateFromGroup(task.id, nameInput.value.trim() || task.name);
+          onTemplateSaved?.(res.template);
+          onToast?.(t('templateSaved', { name: res.template?.name || task.name }), 'success');
+        } catch (err) {
+          showErr(err);
+        } finally {
+          tplBtn.disabled = false;
+        }
+      });
+      footerLeft.appendChild(tplBtn);
+    }
 
     const cancelBtn = el('button', 'btn btn-secondary', t('cancelBtn'));
     cancelBtn.type = 'button';
@@ -504,8 +539,10 @@ export function openPasswordModal({ onToast }) {
 // ---------------------------------------------------------------------------
 export function openAdminModal({
   currentUser,
+  board,
   initialTab = 'users',
   onBoardChanged,
+  onBoardTasksUpdated,
   onRestored,
   onToast,
 }) {
@@ -523,6 +560,9 @@ export function openAdminModal({
     { id: 'users', label: t('tabUsers') },
     { id: 'types', label: t('tabTaskTypes') },
     { id: 'holidays', label: t('tabHolidays') },
+    { id: 'templates', label: t('tabTemplates') },
+    { id: 'recurring', label: t('tabRecurring') },
+    { id: 'archive', label: t('tabArchive') },
     { id: 'backup', label: t('tabBackup') },
   ];
 
@@ -581,6 +621,27 @@ export function openAdminModal({
       await renderTypesTab();
     } else if (activeTab === 'holidays') {
       await renderHolidaysTab();
+    } else if (activeTab === 'templates') {
+      await renderTemplatesPanel(tabContent, {
+        board,
+        currentUser,
+        setErr,
+        onApplied: async () => {
+          close();
+          await onBoardChanged?.();
+        },
+        onToast,
+      });
+    } else if (activeTab === 'recurring') {
+      await renderRecurringPanel(tabContent, {
+        board,
+        currentUser,
+        setErr,
+        onBoardTasksUpdated: (tasks) => onBoardTasksUpdated?.(tasks),
+        onToast,
+      });
+    } else if (activeTab === 'archive') {
+      await renderArchiveTab();
     } else if (activeTab === 'backup') {
       await renderBackupTab();
     }
@@ -918,92 +979,324 @@ export function openAdminModal({
     tabContent.appendChild(wrap);
   }
 
-  // --- Tab 3: Holidays JSON ---
+  // --- Tab 3: Structured Holidays (Statutory / Company + CSV + Google Sync) ---
   async function renderHolidaysTab() {
-    let holidays = [];
+    let data = null;
     try {
-      const res = await api.getHolidays();
-      holidays = res.holidays || [];
+      data = await api.getHolidays();
+    } catch (err) {
+      setErr(err);
+      return;
+    }
+
+    let statutory = (data.statutory || []).map((x) => ({ ...x }));
+    let company = (data.company || []).map((x) => ({ ...x }));
+    let activeListKind = 'statutory';
+    let rawJsonMode = false;
+
+    const wrap = el('div', 'admin-section');
+
+    // Top bar: Statutory/Company segmented toggle + CSV upload + Google Sync + JSON toggle
+    const topBar = el('div', 'holidays-top-bar');
+    const subSwitch = el('div', 'scale-switch');
+    const btnStat = el('button', 'scale-btn is-active', `${t('holidaysStatutory')} (${statutory.length})`);
+    btnStat.type = 'button';
+    const btnComp = el('button', 'scale-btn', `${t('holidaysCompany')} (${company.length})`);
+    btnComp.type = 'button';
+    subSwitch.append(btnStat, btnComp);
+
+    const actions = el('div', 'holidays-top-actions');
+    const csvInput = el('input');
+    csvInput.type = 'file';
+    csvInput.accept = '.csv,text/csv';
+    csvInput.hidden = true;
+    const csvBtn = el('button', 'btn btn-sm btn-secondary', t('importCsvBtn'));
+    csvBtn.type = 'button';
+    csvBtn.addEventListener('click', () => csvInput.click());
+
+    csvInput.addEventListener('change', async () => {
+      const file = csvInput.files?.[0];
+      csvInput.value = '';
+      if (!file) return;
+      setErr(null);
+      csvBtn.disabled = true;
+      try {
+        const res = await api.importHolidaysCsv(file, 'auto');
+        statutory = (res.statutory || []).map((x) => ({ ...x }));
+        company = (res.company || []).map((x) => ({ ...x }));
+        onToast?.(t('csvImported', { count: res.imported_count ?? 0 }), 'success');
+        await onBoardChanged?.();
+        renderList();
+      } catch (err) {
+        setErr(err);
+      } finally {
+        csvBtn.disabled = false;
+      }
+    });
+
+    const syncBtn = el('button', 'btn btn-sm btn-secondary', t('syncGoogleBtn'));
+    syncBtn.type = 'button';
+    syncBtn.addEventListener('click', async () => {
+      setErr(null);
+      syncBtn.disabled = true;
+      try {
+        const res = await api.syncGoogleHolidays();
+        statutory = (res.statutory || []).map((x) => ({ ...x }));
+        company = (res.company || []).map((x) => ({ ...x }));
+        onToast?.(t('googleSynced', { count: res.synced_count ?? statutory.length }), 'success');
+        await onBoardChanged?.();
+        renderList();
+      } catch (err) {
+        setErr(err);
+      } finally {
+        syncBtn.disabled = false;
+      }
+    });
+
+    const rawToggleBtn = el('button', 'btn btn-sm btn-secondary', t('rawJsonBtn'));
+    rawToggleBtn.type = 'button';
+    rawToggleBtn.addEventListener('click', () => {
+      rawJsonMode = !rawJsonMode;
+      rawToggleBtn.classList.toggle('btn-primary-soft', rawJsonMode);
+      rawToggleBtn.classList.toggle('btn-secondary', !rawJsonMode);
+      renderList();
+    });
+
+    actions.append(csvInput, csvBtn, syncBtn, rawToggleBtn);
+    topBar.append(subSwitch, actions);
+    wrap.appendChild(topBar);
+
+    const listHost = el('div', 'holidays-list-host');
+    wrap.appendChild(listHost);
+
+    // Inline add row (shown in structured mode)
+    const addForm = el('form', 'admin-add-card');
+    const addGrid = el('div', 'holiday-add-grid');
+    const dateIn = el('input', 'form-input form-input-sm mono');
+    dateIn.type = 'date';
+    dateIn.required = true;
+    const nameIn = el('input', 'form-input form-input-sm');
+    nameIn.placeholder = t('holidayNamePlaceholder');
+    const addBtn = el('button', 'btn btn-sm btn-primary', t('addBtn'));
+    addBtn.type = 'submit';
+    addGrid.append(dateIn, nameIn, addBtn);
+    addForm.appendChild(addGrid);
+    wrap.appendChild(addForm);
+
+    const persistHolidays = async () => {
+      setErr(null);
+      try {
+        const res = await api.saveHolidaysStructured(statutory, company);
+        statutory = (res.statutory || []).map((x) => ({ ...x }));
+        company = (res.company || []).map((x) => ({ ...x }));
+        onToast?.(t('holidaysSaved'), 'success');
+        await onBoardChanged?.();
+        renderList();
+      } catch (err) {
+        setErr(err);
+      }
+    };
+
+    addForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const d = dateIn.value;
+      if (!d || parseIsoDay(d) === null) return;
+      const nm = nameIn.value.trim();
+      const list = activeListKind === 'statutory' ? statutory : company;
+      const existing = list.find((item) => item.date === d);
+      if (existing) existing.name = nm;
+      else list.push({ date: d, name: nm });
+      list.sort((a, b) => a.date.localeCompare(b.date));
+      dateIn.value = '';
+      nameIn.value = '';
+      await persistHolidays();
+    });
+
+    const renderList = () => {
+      btnStat.textContent = `${t('holidaysStatutory')} (${statutory.length})`;
+      btnComp.textContent = `${t('holidaysCompany')} (${company.length})`;
+      btnStat.classList.toggle('is-active', activeListKind === 'statutory');
+      btnComp.classList.toggle('is-active', activeListKind === 'company');
+      subSwitch.hidden = rawJsonMode;
+      addForm.hidden = rawJsonMode;
+
+      listHost.innerHTML = '';
+
+      if (rawJsonMode) {
+        const ta = el('textarea', 'form-textarea mono holidays-editor');
+        ta.rows = 12;
+        ta.spellcheck = false;
+        ta.value = JSON.stringify({ statutory, company }, null, 2);
+        const bar = el('div', 'holidays-actions');
+        const saveRawBtn = el('button', 'btn btn-sm btn-primary', t('saveBtn'));
+        saveRawBtn.type = 'button';
+        saveRawBtn.addEventListener('click', async () => {
+          setErr(null);
+          try {
+            const parsed = JSON.parse(ta.value);
+            if (Array.isArray(parsed)) {
+              const res = await api.saveHolidays(parsed);
+              statutory = (res.statutory || []).map((x) => ({ ...x }));
+              company = (res.company || []).map((x) => ({ ...x }));
+            } else if (parsed && typeof parsed === 'object') {
+              const res = await api.saveHolidaysStructured(
+                parsed.statutory || [],
+                parsed.company || []
+              );
+              statutory = (res.statutory || []).map((x) => ({ ...x }));
+              company = (res.company || []).map((x) => ({ ...x }));
+            } else {
+              throw { error_code: 'INVALID_HOLIDAYS' };
+            }
+            onToast?.(t('holidaysSaved'), 'success');
+            await onBoardChanged?.();
+            renderList();
+          } catch (err) {
+            setErr(err?.error_code ? err : { error_code: 'INVALID_HOLIDAYS' });
+          }
+        });
+        bar.append(el('div', 'flex-spacer'), saveRawBtn);
+        listHost.append(ta, bar);
+        return;
+      }
+
+      const list = activeListKind === 'statutory' ? statutory : company;
+      if (list.length === 0) {
+        listHost.appendChild(el('p', 'admin-help', t('noBackups')));
+        return;
+      }
+
+      const tableWrap = el('div', 'admin-table-wrap holiday-table-scroll');
+      const table = el('table', 'admin-table');
+      const tbody = el('tbody');
+      for (const item of list) {
+        const tr = el('tr');
+        tr.append(el('td', 'mono holiday-date-col', item.date), el('td', '', item.name || '—'));
+        const tdAct = el('td', 'actions-cell holiday-act-col');
+        const rmBtn = el('button', 'icon-btn icon-btn-sm', '×');
+        rmBtn.type = 'button';
+        rmBtn.title = t('deleteBtn');
+        rmBtn.setAttribute('aria-label', t('deleteBtn'));
+        rmBtn.addEventListener('click', async () => {
+          if (activeListKind === 'statutory') {
+            statutory = statutory.filter((x) => x.date !== item.date);
+          } else {
+            company = company.filter((x) => x.date !== item.date);
+          }
+          await persistHolidays();
+        });
+        tdAct.appendChild(rmBtn);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      listHost.appendChild(tableWrap);
+    };
+
+    btnStat.addEventListener('click', () => {
+      activeListKind = 'statutory';
+      renderList();
+    });
+    btnComp.addEventListener('click', () => {
+      activeListKind = 'company';
+      renderList();
+    });
+
+    renderList();
+    tabContent.appendChild(wrap);
+  }
+
+  // --- Tab 4: Archived Tasks ---
+  async function renderArchiveTab() {
+    let archived = [];
+    try {
+      const res = await api.listArchivedTasks();
+      archived = res.tasks || [];
     } catch (err) {
       setErr(err);
       return;
     }
 
     const wrap = el('div', 'admin-section');
+    if (archived.length === 0) {
+      wrap.appendChild(el('p', 'admin-help', t('archiveEmpty')));
+      tabContent.appendChild(wrap);
+      return;
+    }
 
-    const textarea = el('textarea', 'form-textarea mono holidays-editor');
-    textarea.rows = 12;
-    textarea.spellcheck = false;
-    textarea.value = JSON.stringify(holidays, null, 2);
+    const tableWrap = el('div', 'admin-table-wrap');
+    const table = el('table', 'admin-table');
+    table.innerHTML = `
+      <thead>
+        <tr>
+          <th>${t('colTask')}</th>
+          <th>${t('fieldStartDate')}</th>
+          <th>${t('colDays')}</th>
+          <th>${t('colArchivedAt')}</th>
+          <th>${t('colActions')}</th>
+        </tr>
+      </thead>
+    `;
+    const tbody = el('tbody');
+    for (const item of archived) {
+      const tr = el('tr');
+      const nameTd = el('td');
+      nameTd.append(
+        el('span', 'badge badge-neutral', getKindLabel(item.kind, item.parent_id)),
+        document.createTextNode(` ${item.name}`)
+      );
+      const archAt = (item.archived_at || '').replace('T', ' ').slice(0, 16);
+      tr.append(
+        nameTd,
+        el('td', 'mono', item.start_date),
+        el('td', 'mono', `${item.duration_days}${t('daysUnit')}`),
+        el('td', 'mono', archAt)
+      );
 
-    const validationBadge = el('div', 'validation-status');
-    const bar = el('div', 'holidays-actions');
-    const formatBtn = el('button', 'btn btn-sm btn-secondary', t('formatJsonBtn'));
-    formatBtn.type = 'button';
-    const saveBtn = el('button', 'btn btn-sm btn-primary', t('saveBtn'));
-    saveBtn.type = 'button';
-
-    const validateJson = () => {
-      try {
-        const parsed = JSON.parse(textarea.value);
-        if (!Array.isArray(parsed)) {
-          validationBadge.className = 'validation-status is-invalid';
-          validationBadge.textContent = t('holidaysInvalidFormat');
-          saveBtn.disabled = true;
-          return null;
+      const tdAct = el('td', 'actions-cell');
+      const unarchBtn = el('button', 'btn btn-xs btn-primary', t('archiveUnarchiveBtn'));
+      unarchBtn.type = 'button';
+      unarchBtn.addEventListener('click', async () => {
+        setErr(null);
+        unarchBtn.disabled = true;
+        try {
+          await api.unarchiveTask(item.id);
+          onToast?.(t('taskRestored'), 'success');
+          await onBoardChanged?.();
+          await renderActiveTab();
+        } catch (err) {
+          setErr(err);
+          unarchBtn.disabled = false;
         }
-        for (const item of parsed) {
-          if (typeof item !== 'string' || parseIsoDay(item) === null) {
-            validationBadge.className = 'validation-status is-invalid';
-            validationBadge.textContent = `${t('holidaysInvalidFormat')} (${String(item)})`;
-            saveBtn.disabled = true;
-            return null;
-          }
+      });
+
+      const purgeBtn = el('button', 'btn btn-xs btn-danger-outline', t('archivePurgeBtn'));
+      purgeBtn.type = 'button';
+      purgeBtn.addEventListener('click', async () => {
+        const ok = await openConfirmModal({
+          message: t('confirmPurgeTask', { name: item.name }),
+          danger: true,
+        });
+        if (!ok) return;
+        setErr(null);
+        try {
+          await api.deleteTask(item.id);
+          onToast?.(t('taskDeleted'), 'success');
+          await renderActiveTab();
+        } catch (err) {
+          setErr(err);
         }
-        validationBadge.className = 'validation-status is-valid';
-        validationBadge.textContent = t('holidaysValid', { count: parsed.length });
-        saveBtn.disabled = false;
-        return parsed;
-      } catch (err) {
-        validationBadge.className = 'validation-status is-invalid';
-        validationBadge.textContent = t('holidaysInvalidJson', { msg: err.message });
-        saveBtn.disabled = true;
-        return null;
-      }
-    };
+      });
 
-    textarea.addEventListener('input', validateJson);
-    validateJson();
+      tdAct.append(unarchBtn, purgeBtn);
+      tr.appendChild(tdAct);
+      tbody.appendChild(tr);
+    }
 
-    formatBtn.addEventListener('click', () => {
-      const parsed = validateJson();
-      if (parsed) {
-        const dedup = [...new Set(parsed)].sort();
-        textarea.value = JSON.stringify(dedup, null, 2);
-        validateJson();
-      }
-    });
-
-    saveBtn.addEventListener('click', async () => {
-      const parsed = validateJson();
-      if (!parsed) return;
-      setErr(null);
-      saveBtn.disabled = true;
-      try {
-        const res = await api.saveHolidays(parsed);
-        textarea.value = JSON.stringify(res.holidays || parsed, null, 2);
-        validateJson();
-        onToast?.(t('holidaysSaved'), 'success');
-        await onBoardChanged?.();
-      } catch (err) {
-        setErr(err);
-      } finally {
-        saveBtn.disabled = false;
-      }
-    });
-
-    bar.append(validationBadge, el('div', 'flex-spacer'), formatBtn, saveBtn);
-    wrap.append(textarea, bar);
+    table.appendChild(tbody);
+    tableWrap.appendChild(table);
+    wrap.appendChild(tableWrap);
     tabContent.appendChild(wrap);
   }
 
@@ -1183,4 +1476,785 @@ export function openAdminModal({
   }
 
   renderActiveTab();
+}
+
+// ---------------------------------------------------------------------------
+// 5. Shared Templates Panel + Standalone Modal
+// ---------------------------------------------------------------------------
+async function renderTemplatesPanel(
+  container,
+  { board, currentUser, setErr, onApplied, onToast }
+) {
+  let templates = [];
+  let editingTemplate = null;
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  const host = el('div', 'panel-host');
+  container.appendChild(host);
+
+  async function loadAndRender() {
+    setErr(null);
+    try {
+      const res = await api.listTemplates();
+      templates = res.templates || [];
+    } catch (err) {
+      setErr(err);
+    }
+    render();
+  }
+
+  function render() {
+    host.innerHTML = '';
+
+    if (editingTemplate) {
+      renderEditor(editingTemplate);
+      return;
+    }
+
+    const wrap = el('div', 'admin-section');
+    const topBar = el('div', 'holidays-top-bar');
+    topBar.appendChild(el('div', 'flex-spacer'));
+    const newBtn = el('button', 'btn btn-sm btn-primary', t('tplNewBtn'));
+    newBtn.type = 'button';
+    newBtn.addEventListener('click', () => {
+      editingTemplate = {
+        id: null,
+        name: '',
+        group_name: '',
+        group_duration_days: 10,
+        default_owner_id: currentUser?.id ?? null,
+        note: '',
+        children: [
+          {
+            name: '',
+            type_id: board.task_types?.[0]?.id ?? null,
+            owner_id: null,
+            offset_working_days: 0,
+            duration_days: 3,
+            lane_index: 0,
+            note: '',
+          },
+        ],
+      };
+      render();
+    });
+    topBar.appendChild(newBtn);
+    wrap.appendChild(topBar);
+
+    if (templates.length === 0) {
+      wrap.appendChild(el('p', 'admin-help', t('tplEmpty')));
+      host.appendChild(wrap);
+      return;
+    }
+
+    for (const tpl of templates) {
+      const card = el('div', 'admin-card tpl-card');
+
+      const rowTop = el('div', 'tpl-card-head');
+      const titleGroup = el('div', 'tpl-card-title-wrap');
+      titleGroup.append(
+        el('strong', 'tpl-card-name', tpl.name),
+        el('span', 'badge badge-neutral', `${tpl.group_duration_days}${t('daysUnit')}`),
+        el('span', 'badge badge-neutral', `${(tpl.children || []).length}`)
+      );
+
+      const actBtns = el('div', 'actions-cell');
+      const editBtn = el('button', 'btn btn-xs btn-secondary', t('editBtn'));
+      editBtn.type = 'button';
+      editBtn.addEventListener('click', () => {
+        editingTemplate = {
+          ...tpl,
+          children: (tpl.children || []).map((c) => ({ ...c })),
+        };
+        render();
+      });
+
+      const delBtn = el('button', 'btn btn-xs btn-danger-outline', t('deleteBtn'));
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', async () => {
+        setErr(null);
+        try {
+          await api.deleteTemplate(tpl.id);
+          onToast?.(t('templateDeleted'), 'success');
+          await loadAndRender();
+        } catch (err) {
+          setErr(err);
+        }
+      });
+      actBtns.append(editBtn, delBtn);
+      rowTop.append(titleGroup, actBtns);
+      card.appendChild(rowTop);
+
+      // Compact inline apply row: group name + start date + owner + Apply
+      const applyForm = el('form', 'tpl-apply-row');
+      const gNameIn = el('input', 'form-input form-input-sm');
+      gNameIn.value = tpl.group_name;
+      gNameIn.placeholder = t('tplGroupName');
+
+      const startIn = el('input', 'form-input form-input-sm mono');
+      startIn.type = 'date';
+      startIn.value = todayIso;
+      startIn.title = t('tplApplyStartDate');
+
+      const ownerSel = el('select', 'form-select form-select-sm');
+      for (const u of board.users || []) {
+        const opt = el('option', '', u.display_name || u.username);
+        opt.value = String(u.id);
+        if (u.id === (tpl.default_owner_id ?? currentUser?.id)) opt.selected = true;
+        ownerSel.appendChild(opt);
+      }
+
+      const applyBtn = el('button', 'btn btn-sm btn-primary', t('tplApplyBtn'));
+      applyBtn.type = 'submit';
+      applyForm.append(gNameIn, startIn, ownerSel, applyBtn);
+
+      applyForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        setErr(null);
+        applyBtn.disabled = true;
+        try {
+          const res = await api.applyTemplate(tpl.id, {
+            start_date: startIn.value || undefined,
+            group_name: gNameIn.value.trim() || tpl.group_name,
+            owner_id: Number(ownerSel.value) || undefined,
+          });
+          onToast?.(t('templateApplied', { name: tpl.name }), 'success');
+          await onApplied?.(res.tasks, res.group);
+        } catch (err) {
+          setErr(err);
+          applyBtn.disabled = false;
+        }
+      });
+
+      card.appendChild(applyForm);
+      wrap.appendChild(card);
+    }
+
+    host.appendChild(wrap);
+  }
+
+  function renderEditor(draft) {
+    const form = el('form', 'admin-section');
+
+    const topGrid = el('div', 'form-grid-3');
+
+    const nameRow = el('div', 'form-row');
+    nameRow.appendChild(el('label', 'form-label', t('tplName')));
+    const nameIn = el('input', 'form-input form-input-sm');
+    nameIn.value = draft.name;
+    nameIn.required = true;
+    nameRow.appendChild(nameIn);
+
+    const gNameRow = el('div', 'form-row');
+    gNameRow.appendChild(el('label', 'form-label', t('tplGroupName')));
+    const gNameIn = el('input', 'form-input form-input-sm');
+    gNameIn.value = draft.group_name;
+    gNameIn.required = true;
+    gNameRow.appendChild(gNameIn);
+
+    const gDurRow = el('div', 'form-row');
+    gDurRow.appendChild(el('label', 'form-label', t('tplGroupDays')));
+    const gDurIn = el('input', 'form-input form-input-sm');
+    gDurIn.type = 'number';
+    gDurIn.min = '1';
+    gDurIn.value = String(draft.group_duration_days || 10);
+    gDurIn.required = true;
+    gDurRow.appendChild(gDurIn);
+
+    topGrid.append(nameRow, gNameRow, gDurRow);
+    form.appendChild(topGrid);
+
+    const metaGrid = el('div', 'form-grid-2');
+    const defOwnerRow = el('div', 'form-row');
+    defOwnerRow.appendChild(el('label', 'form-label', t('fieldOwner')));
+    const defOwnerSel = el('select', 'form-select form-select-sm');
+    for (const u of board.users || []) {
+      const opt = el('option', '', u.display_name || u.username);
+      opt.value = String(u.id);
+      if (u.id === (draft.default_owner_id ?? currentUser?.id)) opt.selected = true;
+      defOwnerSel.appendChild(opt);
+    }
+    defOwnerRow.appendChild(defOwnerSel);
+
+    const noteRow = el('div', 'form-row');
+    noteRow.appendChild(el('label', 'form-label', t('fieldNote')));
+    const noteIn = el('input', 'form-input form-input-sm');
+    noteIn.value = draft.note || '';
+    noteRow.appendChild(noteIn);
+
+    metaGrid.append(defOwnerRow, noteRow);
+    form.appendChild(metaGrid);
+
+    const childList = el('div', 'tpl-children-list');
+    const renderChildrenRows = () => {
+      childList.innerHTML = '';
+      draft.children.forEach((c, idx) => {
+        const row = el('div', 'tpl-child-row');
+
+        const cName = el('input', 'form-input form-input-sm');
+        cName.placeholder = t('fieldName');
+        cName.value = c.name || '';
+        cName.required = true;
+        cName.addEventListener('input', () => {
+          c.name = cName.value;
+        });
+
+        const cType = el('select', 'form-select form-select-sm');
+        for (const tp of board.task_types || []) {
+          const opt = el('option', '', getTypeName(tp));
+          opt.value = String(tp.id);
+          if (tp.id === c.type_id) opt.selected = true;
+          cType.appendChild(opt);
+        }
+        c.type_id = Number(cType.value) || null;
+        cType.addEventListener('change', () => {
+          c.type_id = Number(cType.value) || null;
+        });
+
+        const cOwner = el('select', 'form-select form-select-sm');
+        const defOpt = el('option', '', '—');
+        defOpt.value = '';
+        cOwner.appendChild(defOpt);
+        for (const u of board.users || []) {
+          const opt = el('option', '', u.display_name || u.username);
+          opt.value = String(u.id);
+          if (u.id === c.owner_id) opt.selected = true;
+          cOwner.appendChild(opt);
+        }
+        cOwner.addEventListener('change', () => {
+          c.owner_id = cOwner.value ? Number(cOwner.value) : null;
+        });
+
+        const cOff = el('input', 'form-input form-input-sm input-num-xs');
+        cOff.type = 'number';
+        cOff.min = '0';
+        cOff.title = t('tplOffset');
+        cOff.placeholder = t('tplOffset');
+        cOff.value = String(c.offset_working_days ?? 0);
+        cOff.addEventListener('input', () => {
+          c.offset_working_days = parseInt(cOff.value, 10) || 0;
+        });
+
+        const cDur = el('input', 'form-input form-input-sm input-num-xs');
+        cDur.type = 'number';
+        cDur.min = '1';
+        cDur.title = t('colDays');
+        cDur.value = String(c.duration_days ?? 1);
+        cDur.addEventListener('input', () => {
+          c.duration_days = parseInt(cDur.value, 10) || 1;
+        });
+
+        const cLane = el('input', 'form-input form-input-sm input-num-xs');
+        cLane.type = 'number';
+        cLane.min = '0';
+        cLane.title = t('tplLane');
+        cLane.value = String(c.lane_index ?? 0);
+        cLane.addEventListener('input', () => {
+          c.lane_index = parseInt(cLane.value, 10) || 0;
+        });
+
+        const rmBtn = el('button', 'icon-btn icon-btn-sm', '×');
+        rmBtn.type = 'button';
+        rmBtn.addEventListener('click', () => {
+          draft.children.splice(idx, 1);
+          renderChildrenRows();
+        });
+
+        row.append(cName, cType, cOwner, cOff, cDur, cLane, rmBtn);
+        childList.appendChild(row);
+      });
+    };
+    renderChildrenRows();
+
+    const childBar = el('div', 'holidays-top-bar');
+    childBar.appendChild(el('span', 'form-label', t('tplChildren')));
+    const addChildBtn = el('button', 'btn btn-xs btn-secondary', t('tplAddChild'));
+    addChildBtn.type = 'button';
+    addChildBtn.addEventListener('click', () => {
+      draft.children.push({
+        name: '',
+        type_id: board.task_types?.[0]?.id ?? null,
+        owner_id: null,
+        offset_working_days: 0,
+        duration_days: 2,
+        lane_index: draft.children.length,
+        note: '',
+      });
+      renderChildrenRows();
+    });
+    childBar.appendChild(addChildBtn);
+
+    const btnRow = el('div', 'holidays-top-bar');
+    const backBtn = el('button', 'btn btn-sm btn-secondary', t('cancelBtn'));
+    backBtn.type = 'button';
+    backBtn.addEventListener('click', () => {
+      editingTemplate = null;
+      setErr(null);
+      render();
+    });
+    const saveBtn = el('button', 'btn btn-sm btn-primary', t('saveBtn'));
+    saveBtn.type = 'submit';
+    btnRow.append(backBtn, saveBtn);
+
+    form.append(childBar, childList, btnRow);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setErr(null);
+      const payload = {
+        name: nameIn.value.trim(),
+        group_name: gNameIn.value.trim(),
+        group_duration_days: parseInt(gDurIn.value, 10) || 1,
+        default_owner_id: Number(defOwnerSel.value) || null,
+        note: noteIn.value,
+        children: draft.children.map((c) => ({
+          name: (c.name || '').trim(),
+          type_id: c.type_id ?? null,
+          owner_id: c.owner_id ?? null,
+          offset_working_days: parseInt(c.offset_working_days, 10) || 0,
+          duration_days: parseInt(c.duration_days, 10) || 1,
+          lane_index: parseInt(c.lane_index, 10) || 0,
+          note: c.note || '',
+        })),
+      };
+      saveBtn.disabled = true;
+      try {
+        if (draft.id) {
+          await api.updateTemplate(draft.id, payload);
+        } else {
+          await api.createTemplate(payload);
+        }
+        editingTemplate = null;
+        onToast?.(t('templateSaved', { name: payload.name }), 'success');
+        await loadAndRender();
+      } catch (err) {
+        setErr(err);
+        saveBtn.disabled = false;
+      }
+    });
+
+    host.appendChild(form);
+  }
+
+  await loadAndRender();
+}
+
+export function openTemplatesModal({ board, currentUser, onApplied, onToast }) {
+  const overlay = el('div', 'modal-overlay');
+  const dialog = el('div', 'modal-dialog modal-lg');
+
+  const header = el('div', 'modal-header');
+  header.appendChild(el('h3', 'modal-title', t('templatesTitle')));
+  const closeX = el('button', 'icon-btn modal-close', '×');
+  closeX.type = 'button';
+  header.appendChild(closeX);
+
+  const body = el('div', 'modal-body');
+  const errBox = el('div', 'form-error');
+  errBox.hidden = true;
+  body.appendChild(errBox);
+  const setErr = (err) => {
+    if (!err) {
+      errBox.hidden = true;
+      errBox.textContent = '';
+    } else {
+      errBox.textContent = translateError(err);
+      errBox.hidden = false;
+    }
+  };
+
+  const footer = el('div', 'modal-footer');
+  const closeBtn = el('button', 'btn btn-secondary', t('closeBtn'));
+  closeBtn.type = 'button';
+  footer.appendChild(closeBtn);
+
+  dialog.append(header, body, footer);
+  overlay.appendChild(dialog);
+  const close = pushModal(overlay);
+  closeX.addEventListener('click', () => close());
+  closeBtn.addEventListener('click', () => close());
+
+  renderTemplatesPanel(body, {
+    board,
+    currentUser,
+    setErr,
+    onApplied: (tasks, group) => {
+      close();
+      onApplied?.(tasks, group);
+    },
+    onToast,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 6. Shared Recurring (Cron) Panel + Standalone Modal
+// ---------------------------------------------------------------------------
+async function renderRecurringPanel(
+  container,
+  { board, currentUser, setErr, onBoardTasksUpdated, onToast }
+) {
+  let rules = [];
+  let editingRule = null;
+  const host = el('div', 'panel-host');
+  container.appendChild(host);
+
+  const userMap = new Map((board.users || []).map((u) => [u.id, u]));
+
+  async function loadAndRender() {
+    setErr(null);
+    try {
+      const res = await api.listRecurring();
+      rules = res.rules || [];
+    } catch (err) {
+      setErr(err);
+    }
+    render();
+  }
+
+  function render() {
+    host.innerHTML = '';
+
+    const wrap = el('div', 'admin-section');
+
+    const topBar = el('div', 'holidays-top-bar');
+    const archiveFutureChk = el('input');
+    archiveFutureChk.type = 'checkbox';
+    archiveFutureChk.checked = true;
+    const archLbl = el('label', 'tb-check');
+    archLbl.append(archiveFutureChk, el('span', '', t('recArchiveFuture')));
+
+    const matBtn = el('button', 'btn btn-xs btn-secondary', t('recMaterializeBtn'));
+    matBtn.type = 'button';
+    matBtn.addEventListener('click', async () => {
+      setErr(null);
+      matBtn.disabled = true;
+      try {
+        const res = await api.materializeRecurring();
+        onBoardTasksUpdated?.(res.tasks);
+        onToast?.(t('recMaterialized', { count: res.created_count ?? 0 }), 'success');
+        await loadAndRender();
+      } catch (err) {
+        setErr(err);
+      } finally {
+        matBtn.disabled = false;
+      }
+    });
+    topBar.append(archLbl, el('div', 'flex-spacer'), matBtn);
+    wrap.appendChild(topBar);
+
+    if (rules.length === 0) {
+      wrap.appendChild(el('p', 'admin-help', t('recEmpty')));
+    } else {
+      const tableWrap = el('div', 'admin-table-wrap');
+      const table = el('table', 'admin-table');
+      table.innerHTML = `
+        <thead>
+          <tr>
+            <th>${t('recEnabled')}</th>
+            <th>${t('colTask')}</th>
+            <th>${t('colOwner')}</th>
+            <th>${t('recCron')}</th>
+            <th>${t('colDays')}</th>
+            <th>${t('recPreview')}</th>
+            <th>${t('colActions')}</th>
+          </tr>
+        </thead>
+      `;
+      const tbody = el('tbody');
+      for (const r of rules) {
+        const tr = el('tr');
+
+        const tdEn = el('td');
+        const chk = el('input');
+        chk.type = 'checkbox';
+        chk.checked = Boolean(r.enabled);
+        chk.addEventListener('change', async () => {
+          setErr(null);
+          try {
+            const res = await api.updateRecurring(r.id, { enabled: chk.checked });
+            onBoardTasksUpdated?.(res.tasks);
+            onToast?.(t('recUpdated'), 'success');
+            await loadAndRender();
+          } catch (err) {
+            chk.checked = !chk.checked;
+            setErr(err);
+          }
+        });
+        tdEn.appendChild(chk);
+
+        const ownerName = userMap.get(r.owner_id)?.display_name || '?';
+        const nextDates = (r.next_runs || [])
+          .slice(0, 3)
+          .map((o) => o.scheduled_start_date)
+          .join(', ');
+
+        tr.append(
+          tdEn,
+          el('td', '', r.name),
+          el('td', '', ownerName),
+          el('td', 'mono', r.cron_expr),
+          el('td', 'mono', `${r.duration_days}${t('daysUnit')}`),
+          el('td', 'mono rec-preview-cell', nextDates || t('recNoRuns'))
+        );
+
+        const tdAct = el('td', 'actions-cell');
+        const editBtn = el('button', 'btn btn-xs btn-secondary', t('editBtn'));
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => {
+          editingRule = { ...r };
+          render();
+        });
+
+        const delBtn = el('button', 'btn btn-xs btn-danger-outline', t('deleteBtn'));
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', async () => {
+          setErr(null);
+          delBtn.disabled = true;
+          try {
+            const res = await api.deleteRecurring(r.id, archiveFutureChk.checked);
+            if (editingRule?.id === r.id) editingRule = null;
+            onBoardTasksUpdated?.(res.tasks);
+            onToast?.(t('recDeleted'), 'success');
+            await loadAndRender();
+          } catch (err) {
+            setErr(err);
+            delBtn.disabled = false;
+          }
+        });
+        tdAct.append(editBtn, delBtn);
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      wrap.appendChild(tableWrap);
+    }
+
+    // Create / Edit recurring rule card with presets + live cron preview
+    const draft = editingRule || {
+      id: null,
+      name: '',
+      parent_id: null,
+      type_id: board.task_types?.[0]?.id ?? null,
+      owner_id: currentUser?.id ?? board.users?.[0]?.id,
+      duration_days: 1,
+      cron_expr: '0 9 * * 1',
+      horizon_days: 90,
+      enabled: true,
+    };
+
+    const form = el('form', 'admin-add-card rec-form');
+
+    const row1 = el('div', 'rec-form-grid');
+    const nameIn = el('input', 'form-input form-input-sm');
+    nameIn.placeholder = t('taskNamePlaceholder');
+    nameIn.value = draft.name;
+    nameIn.required = true;
+
+    const targetSel = el('select', 'form-select form-select-sm');
+    const optTop = el('option', '', t('recTargetTop'));
+    optTop.value = '';
+    targetSel.appendChild(optTop);
+    for (const g of (board.tasks || []).filter((x) => x.kind === 'group')) {
+      const opt = el('option', '', t('targetChildOf', { name: g.name }));
+      opt.value = g.id;
+      if (g.id === draft.parent_id) opt.selected = true;
+      targetSel.appendChild(opt);
+    }
+
+    const typeSel = el('select', 'form-select form-select-sm');
+    for (const tp of board.task_types || []) {
+      const opt = el('option', '', getTypeName(tp));
+      opt.value = String(tp.id);
+      if (tp.id === draft.type_id) opt.selected = true;
+      typeSel.appendChild(opt);
+    }
+
+    const ownerSel = el('select', 'form-select form-select-sm');
+    for (const u of board.users || []) {
+      const opt = el('option', '', u.display_name || u.username);
+      opt.value = String(u.id);
+      if (u.id === draft.owner_id) opt.selected = true;
+      ownerSel.appendChild(opt);
+    }
+
+    const durIn = el('input', 'form-input form-input-sm input-num-xs');
+    durIn.type = 'number';
+    durIn.min = '1';
+    durIn.value = String(draft.duration_days || 1);
+    durIn.title = t('colDays');
+
+    row1.append(nameIn, targetSel, typeSel, ownerSel, durIn);
+    form.appendChild(row1);
+
+    const presetsRow = el('div', 'rec-presets');
+    const presets = [
+      { label: t('recPresetWeeklyMon'), expr: '0 9 * * 1' },
+      { label: t('recPresetWeeklyFri'), expr: '0 9 * * 5' },
+      { label: t('recPresetMonthly1'), expr: '0 9 1 * *' },
+      { label: t('recPresetQuarterly'), expr: '0 9 1 1,4,7,10 *' },
+    ];
+
+    const row2 = el('div', 'rec-cron-row');
+    const cronIn = el('input', 'form-input form-input-sm mono');
+    cronIn.value = draft.cron_expr || '0 9 * * 1';
+    cronIn.placeholder = t('recCron');
+    cronIn.required = true;
+
+    const horizonIn = el('input', 'form-input form-input-sm input-num-xs');
+    horizonIn.type = 'number';
+    horizonIn.min = '7';
+    horizonIn.max = '365';
+    horizonIn.value = String(draft.horizon_days || 90);
+    horizonIn.title = t('recHorizon');
+
+    const submitBtn = el(
+      'button',
+      'btn btn-sm btn-primary',
+      draft.id ? t('saveBtn') : t('addBtn')
+    );
+    submitBtn.type = 'submit';
+    row2.append(cronIn, horizonIn, submitBtn);
+
+    if (draft.id) {
+      const cancelEditBtn = el('button', 'btn btn-sm btn-secondary', t('cancelBtn'));
+      cancelEditBtn.type = 'button';
+      cancelEditBtn.addEventListener('click', () => {
+        editingRule = null;
+        render();
+      });
+      row2.appendChild(cancelEditBtn);
+    }
+
+    const previewLine = el('div', 'rec-live-preview mono');
+
+    let previewTimer = null;
+    const triggerPreview = () => {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(async () => {
+        const expr = cronIn.value.trim();
+        if (!expr) {
+          previewLine.textContent = '';
+          return;
+        }
+        try {
+          const res = await api.previewRecurring({
+            cron_expr: expr,
+            duration_days: Math.max(1, parseInt(durIn.value, 10) || 1),
+            horizon_days: Math.max(7, parseInt(horizonIn.value, 10) || 90),
+          });
+          const occ = (res.occurrences || []).slice(0, 5);
+          previewLine.classList.remove('is-invalid');
+          previewLine.textContent =
+            occ.length > 0
+              ? `${t('recPreview')}: ${occ.map((o) => o.scheduled_start_date).join(' · ')}`
+              : t('recNoRuns');
+        } catch (err) {
+          previewLine.classList.add('is-invalid');
+          previewLine.textContent = translateError(err);
+        }
+      }, 220);
+    };
+
+    for (const p of presets) {
+      const chip = el('button', 'btn btn-xs btn-secondary', p.label);
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        cronIn.value = p.expr;
+        triggerPreview();
+      });
+      presetsRow.appendChild(chip);
+    }
+
+    cronIn.addEventListener('input', triggerPreview);
+    durIn.addEventListener('input', triggerPreview);
+    horizonIn.addEventListener('input', triggerPreview);
+
+    form.append(presetsRow, row2, previewLine);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setErr(null);
+      submitBtn.disabled = true;
+      const payload = {
+        name: nameIn.value.trim(),
+        parent_id: targetSel.value || null,
+        type_id: Number(typeSel.value) || null,
+        owner_id: Number(ownerSel.value),
+        duration_days: Math.max(1, parseInt(durIn.value, 10) || 1),
+        cron_expr: cronIn.value.trim(),
+        horizon_days: Math.max(7, parseInt(horizonIn.value, 10) || 90),
+        enabled: draft.enabled ?? true,
+      };
+      try {
+        if (draft.id) {
+          const res = await api.updateRecurring(draft.id, payload);
+          editingRule = null;
+          onBoardTasksUpdated?.(res.tasks);
+          onToast?.(t('recUpdated'), 'success');
+        } else {
+          const res = await api.createRecurring(payload);
+          onBoardTasksUpdated?.(res.tasks);
+          onToast?.(
+            t('recCreated', { count: (res.created_tasks || []).length }),
+            'success'
+          );
+        }
+        await loadAndRender();
+      } catch (err) {
+        setErr(err);
+        submitBtn.disabled = false;
+      }
+    });
+
+    wrap.appendChild(form);
+    host.appendChild(wrap);
+    triggerPreview();
+  }
+
+  await loadAndRender();
+}
+
+export function openRecurringModal({ board, currentUser, onBoardTasksUpdated, onToast }) {
+  const overlay = el('div', 'modal-overlay');
+  const dialog = el('div', 'modal-dialog modal-lg');
+
+  const header = el('div', 'modal-header');
+  header.appendChild(el('h3', 'modal-title', t('recurringTitle')));
+  const closeX = el('button', 'icon-btn modal-close', '×');
+  closeX.type = 'button';
+  header.appendChild(closeX);
+
+  const body = el('div', 'modal-body');
+  const errBox = el('div', 'form-error');
+  errBox.hidden = true;
+  body.appendChild(errBox);
+  const setErr = (err) => {
+    if (!err) {
+      errBox.hidden = true;
+      errBox.textContent = '';
+    } else {
+      errBox.textContent = translateError(err);
+      errBox.hidden = false;
+    }
+  };
+
+  const footer = el('div', 'modal-footer');
+  const closeBtn = el('button', 'btn btn-secondary', t('closeBtn'));
+  closeBtn.type = 'button';
+  footer.appendChild(closeBtn);
+
+  dialog.append(header, body, footer);
+  overlay.appendChild(dialog);
+  const close = pushModal(overlay);
+  closeX.addEventListener('click', () => close());
+  closeBtn.addEventListener('click', () => close());
+
+  renderRecurringPanel(body, {
+    board,
+    currentUser,
+    setErr,
+    onBoardTasksUpdated,
+    onToast,
+  });
 }

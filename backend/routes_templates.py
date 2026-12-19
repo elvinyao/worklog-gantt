@@ -1,0 +1,507 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, Request
+
+from backend.auth import get_current_user, require_admin
+from backend.config import now_iso_in_tz, today_in_tz
+from backend.db import (
+    DB_LOCK,
+    bump_board_rev,
+    check_expected_rev,
+    ensure_daily_snapshot,
+    fetch_all_tasks,
+    get_connection,
+    persist_task_layout,
+    row_to_template,
+)
+from backend.errors import AppError
+from backend.holidays import load_holidays
+from backend.scheduler import (
+    MAX_DURATION_DAYS,
+    compact_board,
+    is_working_day,
+    next_working_day,
+    parse_date,
+    place_top,
+    shift_working_days,
+    validate_tasks_scoped,
+    working_day_diff,
+)
+from backend.schemas import (
+    TemplateApplyRequest,
+    TemplateCreateRequest,
+    TemplateFromGroupRequest,
+    TemplatePatchRequest,
+)
+
+router = APIRouter(prefix="/api/templates", tags=["templates"])
+
+
+def _resolve_expected_rev(request: Request, body_expected_rev: int | None = None) -> int | None:
+    if body_expected_rev is not None:
+        return int(body_expected_rev)
+    hdr = request.headers.get("X-Board-Rev")
+    if hdr is not None and hdr.strip() != "":
+        try:
+            return int(hdr.strip())
+        except ValueError as exc:
+            raise AppError(400, "INVALID_INPUT", f"Invalid X-Board-Rev header: {hdr!r}") from exc
+    return None
+
+
+def _validate_group_duration(val: Any) -> int:
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1 or val > MAX_DURATION_DAYS:
+        raise AppError(400, "TEMPLATE_INVALID", f"group_duration_days must be between 1 and {MAX_DURATION_DAYS}")
+    return val
+
+
+def _validate_template_children(
+    conn: sqlite3.Connection,
+    group_duration_days: int,
+    raw_children: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_children, list):
+        raise AppError(400, "TEMPLATE_INVALID", "Template children must be a list")
+
+    valid_user_ids = {r[0] for r in conn.execute("SELECT id FROM users").fetchall()}
+    valid_type_ids = {r[0] for r in conn.execute("SELECT id FROM task_types").fetchall()}
+
+    normalized: list[dict[str, Any]] = []
+    by_lane: dict[int, list[tuple[int, int]]] = {}
+
+    for idx, item in enumerate(raw_children):
+        if not isinstance(item, dict):
+            raise AppError(400, "TEMPLATE_INVALID", f"Invalid child item at index {idx}")
+        cname = str(item.get("name") or "").strip()
+        if not cname:
+            raise AppError(400, "TEMPLATE_INVALID", f"Child #{idx + 1} name is required")
+
+        off = item.get("offset_working_days", 0)
+        if isinstance(off, bool) or not isinstance(off, int) or off < 0:
+            raise AppError(400, "TEMPLATE_INVALID", f"Child '{cname}' offset_working_days must be an integer >= 0")
+
+        dur = item.get("duration_days")
+        if isinstance(dur, bool) or not isinstance(dur, int) or dur < 1 or dur > MAX_DURATION_DAYS:
+            raise AppError(400, "TEMPLATE_INVALID", f"Child '{cname}' duration_days must be an integer >= 1")
+
+        if off + dur > group_duration_days:
+            raise AppError(
+                400,
+                "TEMPLATE_INVALID",
+                f"Child '{cname}' ({off} + {dur}) exceeds group_duration_days ({group_duration_days})",
+            )
+
+        lane = item.get("lane_index", 0)
+        if isinstance(lane, bool) or not isinstance(lane, int) or lane < 0:
+            raise AppError(400, "TEMPLATE_INVALID", f"Child '{cname}' lane_index must be an integer >= 0")
+
+        type_id = item.get("type_id")
+        if type_id is not None:
+            if isinstance(type_id, bool) or not isinstance(type_id, int) or type_id not in valid_type_ids:
+                raise AppError(400, "TEMPLATE_INVALID", f"Child '{cname}' references unknown type_id {type_id}")
+
+        owner_id = item.get("owner_id")
+        if owner_id is not None:
+            if isinstance(owner_id, bool) or not isinstance(owner_id, int) or owner_id not in valid_user_ids:
+                raise AppError(400, "TEMPLATE_INVALID", f"Child '{cname}' references unknown owner_id {owner_id}")
+
+        end_off = off + dur - 1
+        for prev_s, prev_e in by_lane.get(lane, []):
+            if off <= prev_e and prev_s <= end_off:
+                raise AppError(
+                    400,
+                    "TEMPLATE_INVALID",
+                    f"Child '{cname}' overlaps another child on lane {lane}",
+                )
+        by_lane.setdefault(lane, []).append((off, end_off))
+
+        normalized.append(
+            {
+                "name": cname,
+                "type_id": type_id,
+                "owner_id": owner_id,
+                "offset_working_days": off,
+                "duration_days": dur,
+                "lane_index": lane,
+                "note": str(item.get("note") or ""),
+            }
+        )
+
+    # Compact lane indexes to contiguous 0..M-1 preserving relative order
+    if normalized:
+        unique_lanes = sorted({c["lane_index"] for c in normalized})
+        lane_map = {old: i for i, old in enumerate(unique_lanes)}
+        for c in normalized:
+            c["lane_index"] = lane_map[c["lane_index"]]
+
+    return normalized
+
+
+@router.get("")
+def list_templates(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT * FROM task_templates ORDER BY created_at DESC, id DESC"
+        ).fetchall()
+        return {"templates": [row_to_template(r) for r in rows]}
+
+
+@router.post("")
+def create_template(
+    body: TemplateCreateRequest,
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    name = body.name.strip()
+    group_name = body.group_name.strip()
+    if not name or not group_name:
+        raise AppError(400, "TEMPLATE_INVALID", "Template name and group_name are required")
+    group_duration_days = _validate_group_duration(body.group_duration_days)
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK:
+        with get_connection() as conn:
+            if body.default_owner_id is not None:
+                if conn.execute("SELECT 1 FROM users WHERE id = ?", (body.default_owner_id,)).fetchone() is None:
+                    raise AppError(400, "TEMPLATE_INVALID", f"Unknown default_owner_id {body.default_owner_id}")
+            children = _validate_template_children(conn, group_duration_days, body.children)
+
+            tpl_id = f"tpl_{uuid.uuid4().hex[:8]}"
+            conn.execute(
+                """
+                INSERT INTO task_templates (
+                    id, name, group_name, group_duration_days, default_owner_id,
+                    note, children_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tpl_id,
+                    name,
+                    group_name,
+                    group_duration_days,
+                    body.default_owner_id,
+                    body.note or "",
+                    json.dumps(children, ensure_ascii=False),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (tpl_id,)).fetchone()
+            return {"template": row_to_template(row)}
+
+
+@router.post("/from-group/{group_id}")
+def create_template_from_group(
+    group_id: str,
+    body: TemplateFromGroupRequest | None = Body(default=None),
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    holidays = set(load_holidays())
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK:
+        with get_connection() as conn:
+            active = fetch_all_tasks(conn)
+            group = next((t for t in active if t["id"] == group_id), None)
+            if group is None:
+                raise AppError(404, "NOT_FOUND", f"Group {group_id} not found")
+            if group["kind"] != "group":
+                raise AppError(400, "TEMPLATE_INVALID", "Source task must be a parent group")
+
+            g_start = parse_date(group["start_date"])
+            group_duration_days = int(group["duration_days"])
+            kids = [t for t in active if t.get("parent_id") == group_id]
+            kids.sort(key=lambda x: (int(x["lane_index"]), x["start_date"], x["id"]))
+
+            children: list[dict[str, Any]] = []
+            for c in kids:
+                off = max(0, working_day_diff(g_start, parse_date(c["start_date"]), holidays))
+                dur = int(c["duration_days"])
+                if off + dur > group_duration_days:
+                    group_duration_days = off + dur
+                children.append(
+                    {
+                        "name": c["name"],
+                        "type_id": c["type_id"],
+                        "owner_id": c["owner_id"],
+                        "offset_working_days": off,
+                        "duration_days": dur,
+                        "lane_index": int(c["lane_index"]),
+                        "note": c["note"],
+                    }
+                )
+
+            # Separate any overlapping children on same lane if group had pre-existing holiday drift
+            by_lane: dict[int, list[tuple[int, int]]] = {}
+            for c in children:
+                off, end_off = c["offset_working_days"], c["offset_working_days"] + c["duration_days"] - 1
+                ln = c["lane_index"]
+                while any(off <= pe and ps <= end_off for ps, pe in by_lane.get(ln, [])):
+                    ln += 1
+                c["lane_index"] = ln
+                by_lane.setdefault(ln, []).append((off, end_off))
+
+            validated_children = _validate_template_children(conn, group_duration_days, children)
+            tpl_name = (body.name.strip() if body and body.name and body.name.strip() else group["name"])
+            tpl_id = f"tpl_{uuid.uuid4().hex[:8]}"
+
+            conn.execute(
+                """
+                INSERT INTO task_templates (
+                    id, name, group_name, group_duration_days, default_owner_id,
+                    note, children_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tpl_id,
+                    tpl_name,
+                    group["name"],
+                    group_duration_days,
+                    group["owner_id"],
+                    group["note"],
+                    json.dumps(validated_children, ensure_ascii=False),
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (tpl_id,)).fetchone()
+            return {"template": row_to_template(row)}
+
+
+@router.patch("/{template_id}")
+def patch_template(
+    template_id: str,
+    body: TemplatePatchRequest,
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    fields = body.model_fields_set
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK:
+        with get_connection() as conn:
+            row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (template_id,)).fetchone()
+            if row is None:
+                raise AppError(404, "NOT_FOUND", f"Template {template_id} not found")
+            current = row_to_template(row)
+
+            name = current["name"]
+            if "name" in fields and body.name is not None:
+                name = body.name.strip()
+                if not name:
+                    raise AppError(400, "TEMPLATE_INVALID", "Template name cannot be empty")
+
+            group_name = current["group_name"]
+            if "group_name" in fields and body.group_name is not None:
+                group_name = body.group_name.strip()
+                if not group_name:
+                    raise AppError(400, "TEMPLATE_INVALID", "group_name cannot be empty")
+
+            group_duration_days = current["group_duration_days"]
+            if "group_duration_days" in fields and body.group_duration_days is not None:
+                group_duration_days = _validate_group_duration(body.group_duration_days)
+
+            default_owner_id = current["default_owner_id"]
+            if "default_owner_id" in fields:
+                if body.default_owner_id is not None:
+                    if conn.execute("SELECT 1 FROM users WHERE id = ?", (body.default_owner_id,)).fetchone() is None:
+                        raise AppError(400, "TEMPLATE_INVALID", f"Unknown default_owner_id {body.default_owner_id}")
+                default_owner_id = body.default_owner_id
+
+            note = current["note"]
+            if "note" in fields and body.note is not None:
+                note = body.note
+
+            raw_children = body.children if ("children" in fields and body.children is not None) else current["children"]
+            children = _validate_template_children(conn, group_duration_days, raw_children)
+
+            conn.execute(
+                """
+                UPDATE task_templates
+                SET name = ?, group_name = ?, group_duration_days = ?, default_owner_id = ?,
+                    note = ?, children_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name,
+                    group_name,
+                    group_duration_days,
+                    default_owner_id,
+                    note,
+                    json.dumps(children, ensure_ascii=False),
+                    now_iso,
+                    template_id,
+                ),
+            )
+            conn.commit()
+            updated = conn.execute("SELECT * FROM task_templates WHERE id = ?", (template_id,)).fetchone()
+            return {"template": row_to_template(updated)}
+
+
+@router.delete("/{template_id}")
+def delete_template(
+    template_id: str,
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, bool]:
+    with DB_LOCK:
+        with get_connection() as conn:
+            row = conn.execute("SELECT id FROM task_templates WHERE id = ?", (template_id,)).fetchone()
+            if row is None:
+                raise AppError(404, "NOT_FOUND", f"Template {template_id} not found")
+            conn.execute("DELETE FROM task_templates WHERE id = ?", (template_id,))
+            conn.commit()
+            return {"ok": True}
+
+
+@router.post("/{template_id}/apply")
+def apply_template(
+    template_id: str,
+    request: Request,
+    body: TemplateApplyRequest | None = Body(default=None),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
+    holidays = set(load_holidays())
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK:
+        with get_connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            check_expected_rev(conn, expected_rev)
+
+            row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (template_id,)).fetchone()
+            if row is None:
+                raise AppError(404, "NOT_FOUND", f"Template {template_id} not found")
+            tpl = row_to_template(row)
+
+            valid_user_ids = {r[0] for r in conn.execute("SELECT id FROM users").fetchall()}
+            valid_type_ids = {r[0] for r in conn.execute("SELECT id FROM task_types").fetchall()}
+
+            if body and body.owner_id is not None:
+                if body.owner_id not in valid_user_ids:
+                    raise AppError(404, "NOT_FOUND", f"Owner user {body.owner_id} not found")
+                group_owner_id = body.owner_id
+            elif tpl["default_owner_id"] in valid_user_ids:
+                group_owner_id = tpl["default_owner_id"]
+            else:
+                group_owner_id = admin["id"]
+
+            if body and body.start_date:
+                parsed_d = parse_date(body.start_date)
+                start_d = parsed_d if is_working_day(parsed_d, holidays) else next_working_day(parsed_d, holidays)
+            else:
+                start_d = next_working_day(today_in_tz(), holidays)
+
+            group_name = (
+                body.group_name.strip()
+                if (body and body.group_name and body.group_name.strip())
+                else tpl["group_name"]
+            )
+            group_duration_days = int(tpl["group_duration_days"])
+
+            active = fetch_all_tasks(conn)
+            row_idx, placed_start = place_top(
+                active,
+                group_duration_days,
+                holidays,
+                start_date=start_d,
+            )
+
+            group_id = f"g_{uuid.uuid4().hex[:8]}"
+            children_spec = tpl["children"]
+            group_lanes = max(1, len({int(c.get("lane_index", 0)) for c in children_spec})) if children_spec else 1
+
+            new_group = {
+                "id": group_id,
+                "kind": "group",
+                "parent_id": None,
+                "name": group_name,
+                "type_id": None,
+                "owner_id": group_owner_id,
+                "status": "todo",
+                "note": tpl["note"],
+                "start_date": placed_start.isoformat(),
+                "duration_days": group_duration_days,
+                "row_index": row_idx,
+                "lane_index": 0,
+                "lanes": group_lanes,
+                "recurring_rule_id": None,
+                "occurrence_date": None,
+            }
+            created_items = [new_group]
+            created_ids = [group_id]
+
+            for c in children_spec:
+                cid = f"t_{uuid.uuid4().hex[:8]}"
+                c_start = shift_working_days(placed_start, int(c["offset_working_days"]), holidays)
+                c_owner = c.get("owner_id") if c.get("owner_id") in valid_user_ids else group_owner_id
+                c_type = c.get("type_id") if c.get("type_id") in valid_type_ids else None
+                child_task = {
+                    "id": cid,
+                    "kind": "task",
+                    "parent_id": group_id,
+                    "name": c["name"],
+                    "type_id": c_type,
+                    "owner_id": c_owner,
+                    "status": "todo",
+                    "note": str(c.get("note") or ""),
+                    "start_date": c_start.isoformat(),
+                    "duration_days": int(c["duration_days"]),
+                    "row_index": 0,
+                    "lane_index": int(c.get("lane_index", 0)),
+                    "lanes": 1,
+                    "recurring_rule_id": None,
+                    "occurrence_date": None,
+                }
+                created_items.append(child_task)
+                created_ids.append(cid)
+
+            active.extend(created_items)
+            validate_tasks_scoped(active, holidays, created_ids)
+            compact_board(active)
+
+            for item in created_items:
+                conn.execute(
+                    """
+                    INSERT INTO tasks (
+                        id, kind, parent_id, name, type_id, owner_id, status, note,
+                        start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item["id"],
+                        item["kind"],
+                        item["parent_id"],
+                        item["name"],
+                        item["type_id"],
+                        item["owner_id"],
+                        item["status"],
+                        item["note"],
+                        item["start_date"],
+                        item["duration_days"],
+                        item["row_index"],
+                        item["lane_index"],
+                        item["lanes"],
+                        now_iso,
+                        now_iso,
+                    ),
+                )
+
+            persist_task_layout(conn, active, now_iso)
+            board_rev = bump_board_rev(conn)
+            ensure_daily_snapshot(conn)
+            conn.commit()
+
+            all_tasks = fetch_all_tasks(conn)
+            created_group = next(t for t in all_tasks if t["id"] == group_id)
+            return {
+                "group": created_group,
+                "created_ids": created_ids,
+                "tasks": all_tasks,
+                "board_rev": board_rev,
+            }

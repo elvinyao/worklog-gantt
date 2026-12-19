@@ -518,3 +518,158 @@ def apply_patch_schedule(
 
     validate_tasks_scoped(updated, hset, affected_ids)
     return compact_board(updated)
+
+
+def detect_board_conflicts(
+    tasks: list[dict[str, Any]],
+    holidays: Iterable[str],
+) -> dict[str, list[str]]:
+    """Detect out-of-bounds child tasks, overflowing groups, and same-row/lane overlaps."""
+    hset = _holiday_set(holidays)
+    by_id = {t["id"]: t for t in tasks}
+    spans = {t["id"]: task_span(t, hset) for t in tasks}
+
+    out_of_bounds: set[str] = set()
+    overflowing_groups: set[str] = set()
+    overlaps: set[str] = set()
+
+    for t in tasks:
+        pid = t.get("parent_id")
+        if pid is not None and pid in by_id:
+            c_start, c_end = spans[t["id"]]
+            p_start, p_end = spans[pid]
+            if c_start < p_start or c_end > p_end:
+                out_of_bounds.add(t["id"])
+                overflowing_groups.add(pid)
+
+    top_by_row: dict[int, list[dict[str, Any]]] = {}
+    for t in tasks:
+        if t.get("parent_id") is None:
+            top_by_row.setdefault(int(t["row_index"]), []).append(t)
+
+    for row_tasks in top_by_row.values():
+        row_tasks.sort(key=lambda x: (spans[x["id"]][0], x["id"]))
+        for i in range(len(row_tasks)):
+            a_id = row_tasks[i]["id"]
+            a_s, a_e = spans[a_id]
+            for j in range(i + 1, len(row_tasks)):
+                b_id = row_tasks[j]["id"]
+                b_s, b_e = spans[b_id]
+                if b_s > a_e:
+                    break
+                if ranges_overlap(a_s, a_e, b_s, b_e):
+                    overlaps.add(a_id)
+                    overlaps.add(b_id)
+
+    child_by_lane: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for t in tasks:
+        pid = t.get("parent_id")
+        if pid is not None:
+            child_by_lane.setdefault((pid, int(t["lane_index"])), []).append(t)
+
+    for lane_tasks in child_by_lane.values():
+        lane_tasks.sort(key=lambda x: (spans[x["id"]][0], x["id"]))
+        for i in range(len(lane_tasks)):
+            a_id = lane_tasks[i]["id"]
+            a_s, a_e = spans[a_id]
+            for j in range(i + 1, len(lane_tasks)):
+                b_id = lane_tasks[j]["id"]
+                b_s, b_e = spans[b_id]
+                if b_s > a_e:
+                    break
+                if ranges_overlap(a_s, a_e, b_s, b_e):
+                    overlaps.add(a_id)
+                    overlaps.add(b_id)
+
+    return {
+        "out_of_bounds": sorted(out_of_bounds),
+        "overflowing_groups": sorted(overflowing_groups),
+        "overlaps": sorted(overlaps),
+    }
+
+
+def repair_board_conflicts(
+    tasks: list[dict[str, Any]],
+    holidays: Iterable[str],
+) -> tuple[list[dict[str, Any]], int]:
+    """Pull out-of-bounds children inside their parents, separate overlapping rows/lanes, and compact."""
+    hset = _holiday_set(holidays)
+    repaired = copy.deepcopy(tasks)
+    by_id = {t["id"]: t for t in repaired}
+    fixed_ids: set[str] = set()
+
+    # 1. Pull back out-of-bounds children inside their parent frame (preserving duration when possible)
+    for t in repaired:
+        pid = t.get("parent_id")
+        if pid is None or pid not in by_id:
+            continue
+        parent = by_id[pid]
+        p_start, p_end = task_span(parent, hset)
+        c_start, c_end = task_span(t, hset)
+        if c_start >= p_start and c_end <= p_end:
+            continue
+
+        p_start_w = p_start if is_working_day(p_start, hset) else next_working_day(p_start, hset)
+        parent_work_days = max(1, working_day_diff(p_start_w, p_end, hset) + 1)
+        dur = int(t["duration_days"])
+
+        if dur <= parent_work_days:
+            latest_start = shift_working_days(p_end, -(dur - 1), hset)
+            if c_start < p_start_w:
+                new_start = p_start_w
+            elif c_end > p_end:
+                new_start = latest_start
+            else:
+                new_start = c_start if is_working_day(c_start, hset) else next_working_day(c_start, hset)
+            if new_start < p_start_w:
+                new_start = p_start_w
+            if new_start > latest_start:
+                new_start = latest_start
+            t["start_date"] = new_start.isoformat()
+        else:
+            t["start_date"] = p_start_w.isoformat()
+            t["duration_days"] = parent_work_days
+        fixed_ids.add(t["id"])
+
+    # 2. Separate overlapping sibling children by moving colliding children to the next open lane
+    children_by_parent: dict[str, list[dict[str, Any]]] = {}
+    for t in repaired:
+        pid = t.get("parent_id")
+        if pid is not None:
+            children_by_parent.setdefault(pid, []).append(t)
+
+    for kids in children_by_parent.values():
+        kids.sort(key=lambda x: (int(x["lane_index"]), x["start_date"], x["id"]))
+        lane_occ: dict[int, list[tuple[date, date]]] = {}
+        for c in kids:
+            s, e = task_span(c, hset)
+            orig_lane = int(c["lane_index"])
+            if _fits_in_bucket(s, e, lane_occ.get(orig_lane, [])):
+                lane_occ.setdefault(orig_lane, []).append((s, e))
+            else:
+                ln = 0
+                while not _fits_in_bucket(s, e, lane_occ.get(ln, [])):
+                    ln += 1
+                c["lane_index"] = ln
+                lane_occ.setdefault(ln, []).append((s, e))
+                fixed_ids.add(c["id"])
+
+    # 3. Separate overlapping top-level tasks by moving colliding items to the next open row
+    top_level = [t for t in repaired if t.get("parent_id") is None]
+    top_level.sort(key=lambda x: (int(x["row_index"]), x["start_date"], x["id"]))
+    row_occ: dict[int, list[tuple[date, date]]] = {}
+    for t in top_level:
+        s, e = task_span(t, hset)
+        orig_row = int(t["row_index"])
+        if _fits_in_bucket(s, e, row_occ.get(orig_row, [])):
+            row_occ.setdefault(orig_row, []).append((s, e))
+        else:
+            r = 0
+            while not _fits_in_bucket(s, e, row_occ.get(r, [])):
+                r += 1
+            t["row_index"] = r
+            row_occ.setdefault(r, []).append((s, e))
+            fixed_ids.add(t["id"])
+
+    compact_board(repaired)
+    return repaired, len(fixed_ids)

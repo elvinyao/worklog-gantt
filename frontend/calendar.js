@@ -289,19 +289,20 @@ export function cloneTasks(tasks) {
 }
 
 // Client-side drag/resize validation & preview matching backend/scheduler.py
+// Returns blockingIds on constraint violation for silent amber container flash.
 export function applyDragPreview(origTasks, holidaySet, moveSpec) {
   const { taskId, mode, startDay, durationDays, rowIndex, laneIndex } = moveSpec;
   if (!Number.isInteger(durationDays) || durationDays < 1) {
-    return { ok: false, error_code: 'INVALID_DURATION' };
+    return { ok: false, error_code: 'INVALID_DURATION', blockingIds: [taskId] };
   }
   if (!Number.isFinite(startDay) || !isWorkingDay(startDay, holidaySet)) {
-    return { ok: false, error_code: 'NON_WORKING_DAY' };
+    return { ok: false, error_code: 'NON_WORKING_DAY', blockingIds: [] };
   }
 
   const tasks = cloneTasks(origTasks);
   const target = tasks.find((t) => t.id === taskId);
   if (!target) {
-    return { ok: false, error_code: 'NOT_FOUND' };
+    return { ok: false, error_code: 'NOT_FOUND', blockingIds: [] };
   }
 
   const oldStart = parseIsoDay(target.start_date);
@@ -318,23 +319,27 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
     }
     const parent = tasks.find((t) => t.id === target.parent_id);
     if (!parent) {
-      return { ok: false, error_code: 'NOT_FOUND' };
+      return { ok: false, error_code: 'NOT_FOUND', blockingIds: [] };
     }
     const pStart = parseIsoDay(parent.start_date);
     const pEnd = endDay(pStart, parent.duration_days, holidaySet);
     if (newStart < pStart || newEnd > pEnd) {
-      return { ok: false, error_code: 'OUTSIDE_PARENT' };
+      return { ok: false, error_code: 'OUTSIDE_PARENT', blockingIds: [parent.id] };
     }
 
     // Sibling overlap check in same lane
+    const overlappingIds = [];
     for (const s of tasks) {
       if (s.parent_id !== target.parent_id || s.id === target.id) continue;
       if (s.lane_index !== target.lane_index) continue;
       const sStart = parseIsoDay(s.start_date);
       const sEnd = endDay(sStart, s.duration_days, holidaySet);
       if (rangesOverlap(newStart, newEnd, sStart, sEnd)) {
-        return { ok: false, error_code: 'TASK_OVERLAP' };
+        overlappingIds.push(s.id);
       }
+    }
+    if (overlappingIds.length > 0) {
+      return { ok: false, error_code: 'TASK_OVERLAP', blockingIds: overlappingIds };
     }
 
     // Expand group.lanes temporarily for preview if dragged into extra lane
@@ -348,14 +353,18 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
     }
 
     // Check top-level overlap on target.row_index
+    const overlappingIds = [];
     for (const other of tasks) {
       if (other.parent_id !== null || other.id === target.id) continue;
       if (other.row_index !== target.row_index) continue;
       const oStart = parseIsoDay(other.start_date);
       const oEnd = endDay(oStart, other.duration_days, holidaySet);
       if (rangesOverlap(newStart, newEnd, oStart, oEnd)) {
-        return { ok: false, error_code: 'TASK_OVERLAP' };
+        overlappingIds.push(other.id);
       }
+    }
+    if (overlappingIds.length > 0) {
+      return { ok: false, error_code: 'TASK_OVERLAP', blockingIds: overlappingIds };
     }
 
     // Group children handling
@@ -369,17 +378,21 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
           const shiftedEnd = endDay(shiftedStart, c.duration_days, holidaySet);
           c.start_date = formatIsoDay(shiftedStart);
           if (shiftedStart < newStart || shiftedEnd > newEnd) {
-            return { ok: false, error_code: 'OUTSIDE_PARENT' };
+            return { ok: false, error_code: 'OUTSIDE_PARENT', blockingIds: [c.id] };
           }
         }
       } else {
         // Resize group: children stay put; reject if any child falls outside
+        const outsideKids = [];
         for (const c of children) {
           const cStart = parseIsoDay(c.start_date);
           const cEnd = endDay(cStart, c.duration_days, holidaySet);
           if (cStart < newStart || cEnd > newEnd) {
-            return { ok: false, error_code: 'OUTSIDE_PARENT' };
+            outsideKids.push(c.id);
           }
+        }
+        if (outsideKids.length > 0) {
+          return { ok: false, error_code: 'OUTSIDE_PARENT', blockingIds: outsideKids };
         }
       }
     }
@@ -388,6 +401,14 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
   return {
     ok: true,
     tasks,
+    spec: {
+      taskId: target.id,
+      mode,
+      startDay: newStart,
+      durationDays,
+      rowIndex: target.parent_id ? undefined : target.row_index,
+      laneIndex: target.parent_id ? target.lane_index : undefined,
+    },
     movePayload: {
       task_id: target.id,
       mode,
@@ -397,6 +418,228 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
       lane_index: target.parent_id ? target.lane_index : undefined,
     },
   };
+}
+
+// Binary-search flush-stop solver between lastValidSpec and targetSpec so fast
+// drags snap cleanly against blocking parent edges or sibling bars.
+export function findNearestValidMove(origTasks, holidaySet, lastValidSpec, targetSpec) {
+  const direct = applyDragPreview(origTasks, holidaySet, targetSpec);
+  if (direct.ok) {
+    return { ok: true, result: direct, blocked: false, blockingIds: [] };
+  }
+
+  let blockingIds = direct.blockingIds || [];
+  let bestResult = null;
+
+  if (targetSpec.mode === 'move') {
+    // Try keeping target row/lane first if lastValid startDay fits there;
+    // otherwise keep lastValid row/lane and slide horizontally toward target.
+    const sameHorizAtTargetRow = applyDragPreview(origTasks, holidaySet, {
+      ...targetSpec,
+      startDay: lastValidSpec.startDay,
+    });
+
+    const baseRowIndex = sameHorizAtTargetRow.ok
+      ? targetSpec.rowIndex
+      : lastValidSpec.rowIndex;
+    const baseLaneIndex = sameHorizAtTargetRow.ok
+      ? targetSpec.laneIndex
+      : lastValidSpec.laneIndex;
+
+    if (sameHorizAtTargetRow.ok) {
+      bestResult = sameHorizAtTargetRow;
+    } else if (sameHorizAtTargetRow.blockingIds?.length) {
+      blockingIds = sameHorizAtTargetRow.blockingIds;
+    }
+
+    const totalDelta = workingDaysDelta(
+      lastValidSpec.startDay,
+      targetSpec.startDay,
+      holidaySet
+    );
+    if (totalDelta !== 0) {
+      const sign = totalDelta > 0 ? 1 : -1;
+      let lo = 0;
+      let hi = Math.abs(totalDelta);
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const candStart = shiftWorkingDays(
+          lastValidSpec.startDay,
+          sign * mid,
+          holidaySet
+        );
+        const res = applyDragPreview(origTasks, holidaySet, {
+          ...targetSpec,
+          startDay: candStart,
+          rowIndex: baseRowIndex,
+          laneIndex: baseLaneIndex,
+        });
+        if (res.ok) {
+          lo = mid;
+          bestResult = res;
+        } else {
+          hi = mid - 1;
+          if (res.blockingIds?.length) blockingIds = res.blockingIds;
+        }
+      }
+    }
+  } else if (targetSpec.mode === 'resize_right') {
+    const fromDur = lastValidSpec.durationDays;
+    const toDur = targetSpec.durationDays;
+    if (fromDur !== toDur) {
+      const sign = toDur > fromDur ? 1 : -1;
+      let lo = 0;
+      let hi = Math.abs(toDur - fromDur);
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const candDur = fromDur + sign * mid;
+        const res = applyDragPreview(origTasks, holidaySet, {
+          ...targetSpec,
+          durationDays: candDur,
+        });
+        if (res.ok) {
+          lo = mid;
+          bestResult = res;
+        } else {
+          hi = mid - 1;
+          if (res.blockingIds?.length) blockingIds = res.blockingIds;
+        }
+      }
+    }
+  } else if (targetSpec.mode === 'resize_left') {
+    const fixedEnd = endDay(
+      lastValidSpec.startDay,
+      lastValidSpec.durationDays,
+      holidaySet
+    );
+    const totalDelta = workingDaysDelta(
+      lastValidSpec.startDay,
+      targetSpec.startDay,
+      holidaySet
+    );
+    if (totalDelta !== 0) {
+      const sign = totalDelta > 0 ? 1 : -1;
+      let lo = 0;
+      let hi = Math.abs(totalDelta);
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const candStart = shiftWorkingDays(
+          lastValidSpec.startDay,
+          sign * mid,
+          holidaySet
+        );
+        const candDur = workingDaysInclusive(candStart, fixedEnd, holidaySet);
+        const res = applyDragPreview(origTasks, holidaySet, {
+          ...targetSpec,
+          startDay: candStart,
+          durationDays: candDur,
+        });
+        if (res.ok) {
+          lo = mid;
+          bestResult = res;
+        } else {
+          hi = mid - 1;
+          if (res.blockingIds?.length) blockingIds = res.blockingIds;
+        }
+      }
+    }
+  }
+
+  return {
+    ok: Boolean(bestResult),
+    result: bestResult,
+    blocked: true,
+    blockingIds,
+    error_code: direct.error_code,
+  };
+}
+
+// Keyboard scheduling helper for ArrowLeft/Right, Shift+ArrowLeft/Right, ArrowUp/Down
+export function computeKeyboardMove(origTasks, holidaySet, taskId, action) {
+  const target = origTasks.find((t) => t.id === taskId);
+  if (!target) return { ok: false, blockingIds: [] };
+
+  const curStart = parseIsoDay(target.start_date);
+  if (curStart === null) return { ok: false, blockingIds: [] };
+  const curDur = Math.max(1, Number(target.duration_days) || 1);
+
+  if (action === 'move_left' || action === 'move_right') {
+    const nextStart = shiftWorkingDays(
+      curStart,
+      action === 'move_right' ? 1 : -1,
+      holidaySet
+    );
+    return applyDragPreview(origTasks, holidaySet, {
+      taskId,
+      mode: 'move',
+      startDay: nextStart,
+      durationDays: curDur,
+      rowIndex: target.parent_id ? undefined : target.row_index,
+      laneIndex: target.parent_id ? target.lane_index : undefined,
+    });
+  }
+
+  if (action === 'resize_shorter' || action === 'resize_longer') {
+    const nextDur = curDur + (action === 'resize_longer' ? 1 : -1);
+    return applyDragPreview(origTasks, holidaySet, {
+      taskId,
+      mode: 'resize_right',
+      startDay: curStart,
+      durationDays: nextDur,
+      rowIndex: target.parent_id ? undefined : target.row_index,
+      laneIndex: target.parent_id ? target.lane_index : undefined,
+    });
+  }
+
+  if (action === 'row_up' || action === 'row_down') {
+    const dir = action === 'row_down' ? 1 : -1;
+    let lastBlocking = [taskId];
+
+    if (target.parent_id) {
+      const siblings = origTasks.filter((t) => t.parent_id === target.parent_id);
+      const maxLane = siblings.reduce((m, s) => Math.max(m, s.lane_index), 0);
+      const soleInBottomLane =
+        target.lane_index === maxLane &&
+        siblings.filter((s) => s.lane_index === maxLane).length === 1;
+      const upperBound = dir > 0 && !soleInBottomLane ? maxLane + 1 : maxLane;
+
+      for (let l = target.lane_index + dir; l >= 0 && l <= upperBound; l += dir) {
+        const res = applyDragPreview(origTasks, holidaySet, {
+          taskId,
+          mode: 'move',
+          startDay: curStart,
+          durationDays: curDur,
+          laneIndex: l,
+        });
+        if (res.ok) return res;
+        if (res.blockingIds?.length) lastBlocking = res.blockingIds;
+      }
+      return { ok: false, blockingIds: lastBlocking };
+    }
+
+    // Top-level row_up / row_down
+    const topItems = origTasks.filter((t) => !t.parent_id);
+    const maxRow = topItems.reduce((m, item) => Math.max(m, item.row_index), 0);
+    const soleInBottomRow =
+      target.row_index === maxRow &&
+      topItems.filter((item) => item.row_index === maxRow).length === 1;
+    const upperBound = dir > 0 && !soleInBottomRow ? maxRow + 1 : maxRow;
+
+    for (let r = target.row_index + dir; r >= 0 && r <= upperBound; r += dir) {
+      const res = applyDragPreview(origTasks, holidaySet, {
+        taskId,
+        mode: 'move',
+        startDay: curStart,
+        durationDays: curDur,
+        rowIndex: r,
+      });
+      if (res.ok) return res;
+      if (res.blockingIds?.length) lastBlocking = res.blockingIds;
+    }
+    return { ok: false, blockingIds: lastBlocking };
+  }
+
+  return { ok: false, blockingIds: [] };
 }
 
 // Compute compact row/lane indices (mirrors backend norm())

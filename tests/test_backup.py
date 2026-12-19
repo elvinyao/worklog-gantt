@@ -181,11 +181,11 @@ def test_json_backup_download_and_restore_both_modes(app, data_dir: Path):
         ).json()["task"]
         snap = admin_c.post("/api/snapshots", json={"memo": "Before JSON backup"}).json()["snapshot"]
 
-        # Export full portable JSON
+        # Export full portable JSON (format_version 2)
         json_r = admin_c.get("/api/backup/json")
         assert json_r.status_code == 200, json_r.text
         backup_payload = json_r.json()
-        assert backup_payload["format_version"] == 1
+        assert backup_payload["format_version"] == 2
         assert "exported_at" in backup_payload
         assert all("password_hash" in u for u in backup_payload["users"])
         assert backup_payload["holidays"] == ["2028-04-29", "2028-05-03"]
@@ -246,6 +246,211 @@ def test_json_backup_download_and_restore_both_modes(app, data_dir: Path):
         )
         assert res_file.status_code == 200, res_file.text
         assert admin_c.get("/api/holidays").json()["holidays"] == ["2028-04-29", "2028-05-03"]
+
+
+def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: TestClient, data_dir: Path):
+    board = admin_client.get("/api/board").json()
+    admin_id = next(u["id"] for u in board["users"] if u["username"] == "admin")
+    type_id = board["task_types"][0]["id"]
+
+    # Create structured holidays, a recurring rule, a template, and an archived task
+    assert admin_client.put(
+        "/api/holidays",
+        json={
+            "statutory": [{"date": "2028-01-01", "name": "元日"}],
+            "company": [{"date": "2028-12-29", "name": "年末休暇"}],
+        },
+    ).status_code == 200
+
+    rec = admin_client.post(
+        "/api/recurring",
+        json={
+            "name": "Backup Rec",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "duration_days": 1,
+            "cron_expr": "0 9 1 * *",
+            "horizon_days": 60,
+        },
+    ).json()["rule"]
+
+    tpl = admin_client.post(
+        "/api/templates",
+        json={
+            "name": "Backup Tpl",
+            "group_name": "Backup Group",
+            "group_duration_days": 4,
+            "default_owner_id": admin_id,
+            "children": [
+                {"name": "Step 1", "type_id": type_id, "offset_working_days": 0, "duration_days": 2, "lane_index": 0}
+            ],
+        },
+    ).json()["template"]
+
+    temp_task = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "To Be Archived",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2028-07-03",
+            "duration_days": 1,
+        },
+    ).json()["task"]
+    assert admin_client.post(f"/api/tasks/{temp_task['id']}/archive").status_code == 200
+
+    # Export v2 backup
+    v2_payload = admin_client.get("/api/backup/json").json()
+    assert v2_payload["format_version"] == 2
+    assert any(r["id"] == rec["id"] for r in v2_payload["recurring_rules"])
+    assert any(tp["id"] == tpl["id"] for tp in v2_payload["task_templates"])
+    assert any(t["id"] == temp_task["id"] and t["archived_at"] for t in v2_payload["tasks"])
+    assert v2_payload["holidays_structured"]["statutory"] == [{"date": "2028-01-01", "name": "元日"}]
+    assert v2_payload["holidays_structured"]["company"] == [{"date": "2028-12-29", "name": "年末休暇"}]
+
+    # Wipe recurring rule, template, and structured holidays
+    assert admin_client.delete(f"/api/recurring/{rec['id']}?archive_future=true").status_code == 200
+    assert admin_client.delete(f"/api/templates/{tpl['id']}").status_code == 200
+    assert admin_client.put("/api/holidays", json={"statutory": [], "company": []}).status_code == 200
+
+    # Restore v2 payload -> everything including recurring rules, templates, archived tasks, and named holidays returns
+    r_v2 = admin_client.post("/api/backup/restore/json", json=v2_payload)
+    assert r_v2.status_code == 200, r_v2.text
+    assert any(r["id"] == rec["id"] for r in admin_client.get("/api/recurring").json()["rules"])
+    assert any(tp["id"] == tpl["id"] for tp in admin_client.get("/api/templates").json()["templates"])
+    assert any(t["id"] == temp_task["id"] for t in admin_client.get("/api/tasks/archived").json()["tasks"])
+    hol_after_v2 = admin_client.get("/api/holidays").json()
+    assert hol_after_v2["holiday_names"]["2028-01-01"] == "元日"
+    assert hol_after_v2["holiday_names"]["2028-12-29"] == "年末休暇"
+
+    # Build a legacy format_version=1 payload (no recurring_rules, no task_templates, no holidays_structured, flat holidays)
+    v1_payload = {
+        "format_version": 1,
+        "exported_at": v2_payload["exported_at"],
+        "users": v2_payload["users"],
+        "task_types": v2_payload["task_types"],
+        "tasks": [
+            {
+                k: v
+                for k, v in t.items()
+                if k not in ("archived_at", "archive_batch_id", "recurring_rule_id", "occurrence_date")
+            }
+            for t in v2_payload["tasks"]
+            if not t.get("archived_at")
+        ],
+        "snapshots": [
+            {k: v for k, v in s.items() if k != "kind"}
+            for s in v2_payload["snapshots"]
+        ],
+        "holidays": ["2029-05-03", "2029-05-04"],
+    }
+
+    r_v1 = admin_client.post("/api/backup/restore/json", json=v1_payload)
+    assert r_v1.status_code == 200, r_v1.text
+    assert admin_client.get("/api/holidays").json()["holidays"] == ["2029-05-03", "2029-05-04"]
+    assert admin_client.get("/api/recurring").json()["rules"] == []
+    assert admin_client.get("/api/templates").json()["templates"] == []
+    assert json.loads((data_dir / "holidays.json").read_text(encoding="utf-8")) == ["2029-05-03", "2029-05-04"]
+
+
+def test_v1_sqlite_database_non_destructive_startup_migration(data_dir: Path):
+    """Ensure a pre-Stage-1 SQLite DB upgrades cleanly on startup without losing existing rows."""
+    db_path = data_dir / "wbs.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+                color TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE task_types (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name_ja TEXT NOT NULL,
+                name_zh TEXT NOT NULL,
+                color TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL CHECK (kind IN ('group', 'task')),
+                parent_id TEXT NULL,
+                name TEXT NOT NULL,
+                type_id INTEGER NULL,
+                owner_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'todo',
+                note TEXT NOT NULL DEFAULT '',
+                start_date TEXT NOT NULL,
+                duration_days INTEGER NOT NULL,
+                row_index INTEGER NOT NULL DEFAULT 0,
+                lane_index INTEGER NOT NULL DEFAULT 0,
+                lanes INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                snapshot_date TEXT NOT NULL,
+                created_by INTEGER NULL,
+                created_by_name TEXT NOT NULL,
+                memo TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL
+            );
+            """
+        )
+        from backend.auth import hash_password
+
+        conn.execute(
+            "INSERT INTO users (id, username, display_name, password_hash, role, color, created_at) VALUES (1, 'admin', 'Legacy Admin', ?, 'admin', '#e5484d', '2026-01-01T00:00:00+09:00')",
+            (hash_password("admin123"),),
+        )
+        conn.execute(
+            "INSERT INTO task_types (id, name_ja, name_zh, color, sort_order) VALUES (1, '調査', '调查', '#8ab4f8', 0)"
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks (id, kind, parent_id, name, type_id, owner_id, status, note,
+                               start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at)
+            VALUES ('t_legacy', 'task', NULL, 'Legacy Task', 1, 1, 'in_progress', 'Preserved',
+                    '2028-06-05', 2, 0, 0, 1, '2026-01-01T00:00:00+09:00', '2026-01-01T00:00:00+09:00')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO snapshots (id, created_at, snapshot_date, created_by, created_by_name, memo, payload_json)
+            VALUES (1, '2026-01-01T00:00:00+09:00', '2026-01-01', 1, 'Legacy Admin', 'v1 snap', '{"tasks":[],"users":[],"task_types":[],"holidays":[]}')
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    from tests.conftest import _fresh_app
+
+    migrated_app = _fresh_app()
+    with TestClient(migrated_app) as tc:
+        assert tc.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
+        board = tc.get("/api/board").json()
+        assert board["board_rev"] == 1
+        assert any(t["id"] == "t_legacy" and t["note"] == "Preserved" for t in board["tasks"])
+        snaps = tc.get("/api/snapshots").json()["snapshots"]
+        v1_snap = next(s for s in snaps if s["id"] == 1)
+        assert v1_snap["kind"] == "manual"
+        assert tc.get("/api/recurring").json()["rules"] == []
+        assert tc.get("/api/templates").json()["templates"] == []
 
 
 def test_backup_files_path_traversal_protection(admin_client: TestClient, data_dir: Path):
