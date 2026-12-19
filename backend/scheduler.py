@@ -1,0 +1,520 @@
+from __future__ import annotations
+
+import copy
+import re
+from collections.abc import Iterable
+from datetime import date, timedelta
+from typing import Any
+
+from backend.errors import AppError
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MAX_DURATION_DAYS = 5000
+_MAX_STEP_SEARCH = 20000
+
+
+def _holiday_set(holidays: Iterable[str]) -> set[str]:
+    return holidays if isinstance(holidays, set) else set(holidays)
+
+
+def parse_date(value: str) -> date:
+    if not isinstance(value, str) or not _DATE_RE.match(value):
+        raise AppError(400, "INVALID_DATE", f"Invalid date format: {value!r}")
+    try:
+        return date.fromisoformat(value)
+    except ValueError as exc:
+        raise AppError(400, "INVALID_DATE", f"Invalid calendar date: {value!r}") from exc
+
+
+def validate_duration(duration_days: Any) -> int:
+    if isinstance(duration_days, bool) or not isinstance(duration_days, int):
+        raise AppError(400, "INVALID_DURATION", "duration_days must be an integer >= 1")
+    if duration_days < 1 or duration_days > MAX_DURATION_DAYS:
+        raise AppError(400, "INVALID_DURATION", f"duration_days must be between 1 and {MAX_DURATION_DAYS}")
+    return duration_days
+
+
+def is_working_day(d: date, holidays: Iterable[str]) -> bool:
+    hset = _holiday_set(holidays)
+    return d.weekday() < 5 and d.isoformat() not in hset
+
+
+def require_working_day(d: date, holidays: Iterable[str]) -> date:
+    if not is_working_day(d, holidays):
+        raise AppError(400, "NON_WORKING_DAY", f"{d.isoformat()} is not a working day")
+    return d
+
+
+def next_working_day(d: date, holidays: Iterable[str]) -> date:
+    hset = _holiday_set(holidays)
+    cur = d
+    for _ in range(_MAX_STEP_SEARCH):
+        if cur.weekday() < 5 and cur.isoformat() not in hset:
+            return cur
+        cur += timedelta(days=1)
+    raise AppError(400, "NON_WORKING_DAY", "No working day found")
+
+
+def prev_working_day(d: date, holidays: Iterable[str]) -> date:
+    hset = _holiday_set(holidays)
+    cur = d
+    for _ in range(_MAX_STEP_SEARCH):
+        if cur.weekday() < 5 and cur.isoformat() not in hset:
+            return cur
+        cur -= timedelta(days=1)
+    raise AppError(400, "NON_WORKING_DAY", "No working day found")
+
+
+def shift_working_days(d: date, delta: int, holidays: Iterable[str]) -> date:
+    """Shift date by `delta` working days. Non-working inputs normalize to next_working_day first."""
+    hset = _holiday_set(holidays)
+    cur = d if is_working_day(d, hset) else next_working_day(d, hset)
+    if delta == 0:
+        return cur
+    step = timedelta(days=1 if delta > 0 else -1)
+    remaining = abs(delta)
+    steps = 0
+    while remaining > 0:
+        cur += step
+        steps += 1
+        if steps > _MAX_STEP_SEARCH * 10:
+            raise AppError(400, "INVALID_DATE", "Working day calculation exceeded bounds")
+        if cur.weekday() < 5 and cur.isoformat() not in hset:
+            remaining -= 1
+    return cur
+
+
+def working_day_diff(start: date, target: date, holidays: Iterable[str]) -> int:
+    """Exact working-day delta from start to target (inverse of shift_working_days)."""
+    hset = _holiday_set(holidays)
+    a = start if is_working_day(start, hset) else next_working_day(start, hset)
+    b = target if is_working_day(target, hset) else next_working_day(target, hset)
+    if a == b:
+        return 0
+    sign = 1 if b > a else -1
+    lo, hi = (a, b) if b > a else (b, a)
+    count = 0
+    cur = lo + timedelta(days=1)
+    while cur <= hi:
+        if cur.weekday() < 5 and cur.isoformat() not in hset:
+            count += 1
+        cur += timedelta(days=1)
+    return sign * count
+
+
+def end_date(start: date | str, duration_days: int, holidays: Iterable[str]) -> date:
+    """End date of a task starting on `start` lasting `duration_days` working days (inclusive)."""
+    validate_duration(duration_days)
+    d = parse_date(start) if isinstance(start, str) else start
+    return shift_working_days(d, duration_days - 1, holidays)
+
+
+def ranges_overlap(a_start: date, a_end: date, b_start: date, b_end: date) -> bool:
+    return a_start <= b_end and b_start <= a_end
+
+
+def task_span(task: dict[str, Any], holidays: set[str]) -> tuple[date, date]:
+    s = parse_date(task["start_date"])
+    e = end_date(s, int(task["duration_days"]), holidays)
+    return s, e
+
+
+def compact_board(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compact top-level row_index to 0..N-1 and each group's child lane_index to 0..M-1."""
+    top_level = [t for t in tasks if t.get("parent_id") is None]
+    unique_rows = sorted({int(t["row_index"]) for t in top_level})
+    row_map = {old: idx for idx, old in enumerate(unique_rows)}
+    for t in top_level:
+        t["row_index"] = row_map[int(t["row_index"])]
+        t["lane_index"] = 0
+        if t["kind"] != "group":
+            t["lanes"] = 1
+
+    children_by_parent: dict[str, list[dict[str, Any]]] = {}
+    for t in tasks:
+        pid = t.get("parent_id")
+        if pid is not None:
+            children_by_parent.setdefault(pid, []).append(t)
+
+    for t in top_level:
+        if t["kind"] == "group":
+            kids = children_by_parent.get(t["id"], [])
+            if not kids:
+                t["lanes"] = 1
+            else:
+                unique_lanes = sorted({int(c["lane_index"]) for c in kids})
+                lane_map = {old: idx for idx, old in enumerate(unique_lanes)}
+                for c in kids:
+                    c["lane_index"] = lane_map[int(c["lane_index"])]
+                    c["row_index"] = 0
+                    c["lanes"] = 1
+                t["lanes"] = max(1, len(unique_lanes))
+
+    return tasks
+
+
+# Alias matching the prototype naming
+norm = compact_board
+
+
+def validate_board(tasks: list[dict[str, Any]], holidays: Iterable[str]) -> None:
+    """Validate all scheduling constraints across the board, raising AppError on any violation."""
+    hset = _holiday_set(holidays)
+    by_id = {t["id"]: t for t in tasks}
+    spans: dict[str, tuple[date, date]] = {}
+
+    for t in tasks:
+        validate_duration(int(t["duration_days"]))
+        spans[t["id"]] = task_span(t, hset)
+        pid = t.get("parent_id")
+        if t["kind"] == "group" and pid is not None:
+            raise AppError(400, "PARENT_IMMUTABLE", "Group cannot have a parent_id")
+        if pid is not None:
+            parent = by_id.get(pid)
+            if parent is None:
+                raise AppError(404, "NOT_FOUND", f"Parent group {pid} not found")
+            if parent["kind"] != "group":
+                raise AppError(400, "PARENT_IMMUTABLE", "Parent must be a group")
+
+    # Check child containment inside parent frame
+    for t in tasks:
+        pid = t.get("parent_id")
+        if pid is not None:
+            c_start, c_end = spans[t["id"]]
+            p_start, p_end = spans[pid]
+            if c_start < p_start or c_end > p_end:
+                raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
+
+    # Check top-level overlap per row_index
+    top_by_row: dict[int, list[dict[str, Any]]] = {}
+    for t in tasks:
+        if t.get("parent_id") is None:
+            top_by_row.setdefault(int(t["row_index"]), []).append(t)
+
+    for row_tasks in top_by_row.values():
+        row_tasks.sort(key=lambda x: spans[x["id"]][0])
+        for i in range(len(row_tasks) - 1):
+            a_s, a_e = spans[row_tasks[i]["id"]]
+            b_s, b_e = spans[row_tasks[i + 1]["id"]]
+            if ranges_overlap(a_s, a_e, b_s, b_e):
+                raise AppError(409, "TASK_OVERLAP", "Tasks on the same row cannot overlap")
+
+    # Check child overlap per (parent_id, lane_index)
+    child_by_lane: dict[tuple[str, int], list[dict[str, Any]]] = {}
+    for t in tasks:
+        pid = t.get("parent_id")
+        if pid is not None:
+            child_by_lane.setdefault((pid, int(t["lane_index"])), []).append(t)
+
+    for lane_tasks in child_by_lane.values():
+        lane_tasks.sort(key=lambda x: spans[x["id"]][0])
+        for i in range(len(lane_tasks) - 1):
+            a_s, a_e = spans[lane_tasks[i]["id"]]
+            b_s, b_e = spans[lane_tasks[i + 1]["id"]]
+            if ranges_overlap(a_s, a_e, b_s, b_e):
+                raise AppError(409, "TASK_OVERLAP", "Sibling tasks on the same lane cannot overlap")
+
+
+def validate_tasks_scoped(
+    tasks: list[dict[str, Any]],
+    holidays: Iterable[str],
+    affected_ids: Iterable[str],
+) -> None:
+    """Validate constraints strictly for `affected_ids` (and children of affected groups),
+    preventing unrelated pre-existing drift from holiday edits from deadlocking the board."""
+    affected = set(affected_ids)
+    if not affected:
+        return
+    hset = _holiday_set(holidays)
+    by_id = {t["id"]: t for t in tasks}
+    spans: dict[str, tuple[date, date]] = {}
+
+    def get_span(t: dict[str, Any]) -> tuple[date, date]:
+        tid = t["id"]
+        if tid not in spans:
+            validate_duration(int(t["duration_days"]))
+            spans[tid] = task_span(t, hset)
+        return spans[tid]
+
+    affected_group_ids: set[str] = set()
+    for tid in affected:
+        t = by_id.get(tid)
+        if t is None:
+            continue
+        c_start, c_end = get_span(t)
+        pid = t.get("parent_id")
+        if t["kind"] == "group":
+            if pid is not None:
+                raise AppError(400, "PARENT_IMMUTABLE", "Group cannot have a parent_id")
+            affected_group_ids.add(tid)
+        elif pid is not None:
+            parent = by_id.get(pid)
+            if parent is None:
+                raise AppError(404, "NOT_FOUND", f"Parent group {pid} not found")
+            if parent["kind"] != "group":
+                raise AppError(400, "PARENT_IMMUTABLE", "Parent must be a group")
+            p_start, p_end = get_span(parent)
+            if c_start < p_start or c_end > p_end:
+                raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
+
+    if affected_group_ids:
+        for t in tasks:
+            pid = t.get("parent_id")
+            if pid in affected_group_ids:
+                c_start, c_end = get_span(t)
+                p_start, p_end = get_span(by_id[pid])
+                if c_start < p_start or c_end > p_end:
+                    raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
+
+    for tid in affected:
+        t = by_id.get(tid)
+        if t is None:
+            continue
+        a_s, a_e = get_span(t)
+        pid = t.get("parent_id")
+        if pid is None:
+            row = int(t["row_index"])
+            for other in tasks:
+                if other["id"] == tid or other.get("parent_id") is not None:
+                    continue
+                if int(other["row_index"]) == row:
+                    b_s, b_e = get_span(other)
+                    if ranges_overlap(a_s, a_e, b_s, b_e):
+                        raise AppError(409, "TASK_OVERLAP", "Tasks on the same row cannot overlap")
+        else:
+            lane = int(t["lane_index"])
+            for other in tasks:
+                if other["id"] == tid or other.get("parent_id") != pid:
+                    continue
+                if int(other["lane_index"]) == lane:
+                    b_s, b_e = get_span(other)
+                    if ranges_overlap(a_s, a_e, b_s, b_e):
+                        raise AppError(409, "TASK_OVERLAP", "Sibling tasks on the same lane cannot overlap")
+
+
+def _fits_in_bucket(
+    cand_start: date,
+    cand_end: date,
+    bucket: list[tuple[date, date]],
+) -> bool:
+    return all(not ranges_overlap(cand_start, cand_end, s, e) for s, e in bucket)
+
+
+def place_top(
+    tasks: list[dict[str, Any]],
+    duration_days: int,
+    holidays: Iterable[str],
+    *,
+    start_date: date | str | None = None,
+    row_index: int | None = None,
+    anchor_date: date | None = None,
+) -> tuple[int, date]:
+    """Find a valid (row_index, start_date) for a new top-level item."""
+    validate_duration(duration_days)
+    hset = _holiday_set(holidays)
+
+    top_by_row: dict[int, list[tuple[date, date]]] = {}
+    max_row = -1
+    for t in tasks:
+        if t.get("parent_id") is None:
+            r = int(t["row_index"])
+            max_row = max(max_row, r)
+            top_by_row.setdefault(r, []).append(task_span(t, hset))
+
+    if start_date is not None:
+        s = parse_date(start_date) if isinstance(start_date, str) else start_date
+        require_working_day(s, hset)
+        e = end_date(s, duration_days, hset)
+        if row_index is not None:
+            if not _fits_in_bucket(s, e, top_by_row.get(row_index, [])):
+                raise AppError(409, "TASK_OVERLAP", "Task overlaps an existing task on that row")
+            return row_index, s
+        for r in range(0, max_row + 2):
+            if _fits_in_bucket(s, e, top_by_row.get(r, [])):
+                return r, s
+        return max_row + 1, s
+
+    base = next_working_day(anchor_date or date.today(), hset)
+    if row_index is not None:
+        cur = base
+        bucket = top_by_row.get(row_index, [])
+        for _ in range(366):
+            e = end_date(cur, duration_days, hset)
+            if _fits_in_bucket(cur, e, bucket):
+                return row_index, cur
+            cur = shift_working_days(cur, 1, hset)
+        raise AppError(409, "TASK_OVERLAP", "No free slot available on that row within 365 working days")
+
+    # Prefer fitting at today's working day across rows 0..max_row+1 so new tasks stay visible near today.
+    cur = base
+    for _ in range(366):
+        e = end_date(cur, duration_days, hset)
+        for r in range(0, max_row + 2):
+            if _fits_in_bucket(cur, e, top_by_row.get(r, [])):
+                return r, cur
+        cur = shift_working_days(cur, 1, hset)
+    return max_row + 1, base
+
+
+def place_child(
+    tasks: list[dict[str, Any]],
+    parent_id: str,
+    duration_days: int,
+    holidays: Iterable[str],
+    *,
+    start_date: date | str | None = None,
+    lane_index: int | None = None,
+) -> tuple[int, date]:
+    """Find a valid (lane_index, start_date) for a new child task inside `parent_id`."""
+    validate_duration(duration_days)
+    hset = _holiday_set(holidays)
+
+    parent = next((t for t in tasks if t["id"] == parent_id), None)
+    if parent is None:
+        raise AppError(404, "NOT_FOUND", f"Parent group {parent_id} not found")
+    if parent["kind"] != "group":
+        raise AppError(400, "PARENT_IMMUTABLE", "Parent must be a group")
+
+    p_start, p_end = task_span(parent, hset)
+    kids_by_lane: dict[int, list[tuple[date, date]]] = {}
+    max_lane = -1
+    for t in tasks:
+        if t.get("parent_id") == parent_id:
+            ln = int(t["lane_index"])
+            max_lane = max(max_lane, ln)
+            kids_by_lane.setdefault(ln, []).append(task_span(t, hset))
+    num_lanes = max(int(parent.get("lanes", 1)), max_lane + 1, 1)
+
+    if start_date is not None:
+        s = parse_date(start_date) if isinstance(start_date, str) else start_date
+        require_working_day(s, hset)
+        e = end_date(s, duration_days, hset)
+        if s < p_start or e > p_end:
+            raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
+        if lane_index is not None:
+            if not _fits_in_bucket(s, e, kids_by_lane.get(lane_index, [])):
+                raise AppError(409, "TASK_OVERLAP", "Child task overlaps an existing task on that lane")
+            return lane_index, s
+        for ln in range(0, num_lanes + 1):
+            if _fits_in_bucket(s, e, kids_by_lane.get(ln, [])):
+                return ln, s
+        return num_lanes, s
+
+    # Collect valid candidate working-day starts inside parent frame
+    candidates: list[tuple[date, date]] = []
+    cur = p_start if is_working_day(p_start, hset) else next_working_day(p_start, hset)
+    while cur <= p_end:
+        e = end_date(cur, duration_days, hset)
+        if e <= p_end:
+            candidates.append((cur, e))
+        else:
+            break
+        cur = shift_working_days(cur, 1, hset)
+
+    if not candidates:
+        raise AppError(409, "OUTSIDE_PARENT", "No space inside parent group for this duration")
+
+    if lane_index is not None:
+        bucket = kids_by_lane.get(lane_index, [])
+        for s, e in candidates:
+            if _fits_in_bucket(s, e, bucket):
+                return lane_index, s
+        raise AppError(409, "OUTSIDE_PARENT", "No free space on that lane inside parent group")
+
+    # Pack into existing lanes 0..num_lanes-1 first, else expand to num_lanes
+    for ln in range(0, num_lanes + 1):
+        bucket = kids_by_lane.get(ln, [])
+        for s, e in candidates:
+            if _fits_in_bucket(s, e, bucket):
+                return ln, s
+
+    raise AppError(409, "OUTSIDE_PARENT", "No space inside parent group")
+
+
+def apply_move(
+    tasks: list[dict[str, Any]],
+    task_id: str,
+    mode: str,
+    start_date_str: str,
+    duration_days: int,
+    holidays: Iterable[str],
+    *,
+    row_index: int | None = None,
+    lane_index: int | None = None,
+) -> list[dict[str, Any]]:
+    """Apply an atomic move/resize to a copy of `tasks`, validate constraints, and compact."""
+    if mode not in ("move", "resize_left", "resize_right"):
+        raise AppError(400, "INVALID_INPUT", f"Invalid move mode: {mode!r}")
+
+    hset = _holiday_set(holidays)
+    new_start = require_working_day(parse_date(start_date_str), hset)
+    validate_duration(duration_days)
+
+    updated = copy.deepcopy(tasks)
+    target = next((t for t in updated if t["id"] == task_id), None)
+    if target is None:
+        raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
+
+    old_start = parse_date(target["start_date"])
+    target["start_date"] = new_start.isoformat()
+    target["duration_days"] = duration_days
+
+    affected_ids = {task_id}
+    if target["kind"] == "group":
+        if row_index is not None:
+            target["row_index"] = int(row_index)
+        if mode == "move":
+            delta = working_day_diff(old_start, new_start, hset)
+            if delta != 0:
+                for t in updated:
+                    if t.get("parent_id") == task_id:
+                        c_start = parse_date(t["start_date"])
+                        t["start_date"] = shift_working_days(c_start, delta, hset).isoformat()
+                        affected_ids.add(t["id"])
+    elif target.get("parent_id") is None:
+        if row_index is not None:
+            target["row_index"] = int(row_index)
+    else:
+        if lane_index is not None:
+            target["lane_index"] = int(lane_index)
+
+    validate_tasks_scoped(updated, hset, affected_ids)
+    return compact_board(updated)
+
+
+def apply_patch_schedule(
+    tasks: list[dict[str, Any]],
+    task_id: str,
+    holidays: Iterable[str],
+    *,
+    start_date_str: str | None = None,
+    duration_days: int | None = None,
+    shift_children: bool = False,
+) -> list[dict[str, Any]]:
+    """Apply schedule edits from PATCH to a copy of `tasks`, validate, and compact."""
+    hset = _holiday_set(holidays)
+    updated = copy.deepcopy(tasks)
+    target = next((t for t in updated if t["id"] == task_id), None)
+    if target is None:
+        raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
+
+    affected_ids = {task_id}
+    old_start = parse_date(target["start_date"])
+    if start_date_str is not None:
+        new_start = require_working_day(parse_date(start_date_str), hset)
+        target["start_date"] = new_start.isoformat()
+        if target["kind"] == "group" and shift_children:
+            delta = working_day_diff(old_start, new_start, hset)
+            if delta != 0:
+                for t in updated:
+                    if t.get("parent_id") == task_id:
+                        c_start = parse_date(t["start_date"])
+                        t["start_date"] = shift_working_days(c_start, delta, hset).isoformat()
+                        affected_ids.add(t["id"])
+
+    if duration_days is not None:
+        validate_duration(duration_days)
+        target["duration_days"] = duration_days
+
+    validate_tasks_scoped(updated, hset, affected_ids)
+    return compact_board(updated)

@@ -1,0 +1,28 @@
+# Python / virtualenvs / caches
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local agent runner
+.agent/
+
+# Runtime data & SQLite artifacts
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Editor & OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

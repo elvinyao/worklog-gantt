@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request, Response
+
+from backend.auth import (
+    SESSION_COOKIE_NAME,
+    clear_session_cookie,
+    create_session,
+    get_current_user,
+    hash_password,
+    set_session_cookie,
+    verify_password,
+)
+from backend.db import get_connection, row_to_user
+from backend.errors import AppError
+from backend.schemas import (
+    LoginRequest,
+    UpdateMyColorRequest,
+    UpdateMyPasswordRequest,
+    validate_hex_color,
+)
+
+router = APIRouter(prefix="/api", tags=["auth"])
+
+
+@router.post("/auth/login")
+def login(body: LoginRequest, response: Response) -> dict[str, Any]:
+    username = body.username.strip()
+    if not username or not body.password:
+        raise AppError(401, "INVALID_CREDENTIALS", "Invalid username or password")
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT id, username, display_name, password_hash, role, color FROM users WHERE username = ?",
+            (username,),
+        ).fetchone()
+        if row is None or not verify_password(body.password, row["password_hash"]):
+            raise AppError(401, "INVALID_CREDENTIALS", "Invalid username or password")
+
+        token, _ = create_session(conn, int(row["id"]))
+        conn.commit()
+        user = row_to_user(row)
+
+    set_session_cookie(response, token)
+    return {"user": user}
+
+
+@router.post("/auth/logout")
+def logout(request: Request, response: Response) -> dict[str, bool]:
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    if token:
+        with get_connection() as conn:
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+            conn.commit()
+    clear_session_cookie(response)
+    return {"ok": True}
+
+
+@router.get("/auth/me")
+def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    return {"user": user}
+
+
+@router.patch("/users/me/color")
+def update_my_color(
+    body: UpdateMyColorRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    color = validate_hex_color(body.color)
+    with get_connection() as conn:
+        conn.execute("UPDATE users SET color = ? WHERE id = ?", (color, user["id"]))
+        conn.commit()
+        row = conn.execute(
+            "SELECT id, username, display_name, role, color FROM users WHERE id = ?",
+            (user["id"],),
+        ).fetchone()
+        return {"user": row_to_user(row)}
+
+
+@router.patch("/users/me/password")
+def update_my_password(
+    body: UpdateMyPasswordRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    if not body.new_password:
+        raise AppError(400, "INVALID_INPUT", "New password cannot be empty")
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT password_hash FROM users WHERE id = ?",
+            (user["id"],),
+        ).fetchone()
+        if row is None or not verify_password(body.current_password, row["password_hash"]):
+            raise AppError(400, "INVALID_CREDENTIALS", "Current password is incorrect")
+        conn.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (hash_password(body.new_password), user["id"]),
+        )
+        conn.commit()
+    return {"ok": True}

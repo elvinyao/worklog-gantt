@@ -1,0 +1,102 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.background import BackgroundTask
+
+from backend.auth import SESSION_COOKIE_NAME, require_admin
+from backend.backup import (
+    create_temp_db_snapshot,
+    export_full_json,
+    list_backups,
+    resolve_backup_file,
+    restore_db_bytes,
+    restore_json_payload,
+    run_rolling_backup,
+)
+from backend.config import today_in_tz
+from backend.errors import AppError
+
+router = APIRouter(prefix="/api/backup", tags=["backup"])
+
+
+@router.get("/list")
+def get_backup_list(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    return {"backups": list_backups()}
+
+
+@router.post("/run")
+def trigger_rolling_backup(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+    return {"backup": run_rolling_backup()}
+
+
+@router.get("/db")
+def download_db_backup(_admin: dict[str, Any] = Depends(require_admin)) -> FileResponse:
+    tmp_path = create_temp_db_snapshot()
+    filename = f"wbs-{today_in_tz().isoformat()}.db"
+    return FileResponse(
+        path=tmp_path,
+        media_type="application/octet-stream",
+        filename=filename,
+        background=BackgroundTask(tmp_path.unlink, missing_ok=True),
+    )
+
+
+@router.get("/json")
+def download_json_backup(_admin: dict[str, Any] = Depends(require_admin)) -> JSONResponse:
+    payload = export_full_json()
+    filename = f"wbs-backup-{today_in_tz().isoformat()}.json"
+    return JSONResponse(
+        content=payload,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/files/{filename}")
+def download_backup_file(
+    filename: str,
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> FileResponse:
+    target = resolve_backup_file(filename)
+    media = "application/json" if target.suffix == ".json" else "application/octet-stream"
+    return FileResponse(path=target, media_type=media, filename=target.name)
+
+
+@router.post("/restore/db")
+async def restore_db(
+    request: Request,
+    file: UploadFile = File(...),
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, bool]:
+    data = await file.read()
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    restore_db_bytes(data, session_token=token, current_user=admin)
+    return {"ok": True}
+
+
+@router.post("/restore/json")
+async def restore_json(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, bool]:
+    content_type = (request.headers.get("content-type") or "").lower()
+    if content_type.startswith("multipart/form-data"):
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise AppError(400, "INVALID_BACKUP", "Missing backup file in multipart form")
+        raw_bytes = await upload.read()
+    else:
+        raw_bytes = await request.body()
+
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AppError(400, "INVALID_BACKUP", f"Invalid JSON backup: {exc}") from exc
+
+    token = request.cookies.get(SESSION_COOKIE_NAME)
+    restore_json_payload(parsed, session_token=token, current_user=admin)
+    return {"ok": True}

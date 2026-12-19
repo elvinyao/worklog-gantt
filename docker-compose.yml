@@ -1,0 +1,16 @@
+services:
+  wbs-gantt:
+    build: .
+    ports:
+      - "${PORT:-8000}:8000"
+    volumes:
+      - ./data:/data
+    environment:
+      TZ: "${TZ:-Asia/Tokyo}"
+      DATA_DIR: /data
+      BACKUP_RETENTION_DAYS: "${BACKUP_RETENTION_DAYS:-30}"
+      SESSION_TTL_DAYS: "${SESSION_TTL_DAYS:-30}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-admin123}"
+      SEED_DEMO_DATA: "${SEED_DEMO_DATA:-true}"
+    restart: unless-stopped

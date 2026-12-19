@@ -1,0 +1,580 @@
+from __future__ import annotations
+
+import copy
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Iterator
+
+from backend.config import (
+    get_admin_password,
+    get_admin_username,
+    get_backups_dir,
+    get_db_path,
+    get_seed_demo_data,
+    get_tz,
+    now_iso_in_tz,
+    today_in_tz,
+)
+from backend.holidays import ensure_holidays_file, load_holidays
+from backend.scheduler import compact_board, prev_working_day, shift_working_days, validate_board
+
+DB_LOCK = threading.RLock()
+_INITIALIZED_PATHS: set[Path] = set()
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
+    color TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS task_types (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name_ja TEXT NOT NULL,
+    name_zh TEXT NOT NULL,
+    color TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('group', 'task')),
+    parent_id TEXT NULL,
+    name TEXT NOT NULL,
+    type_id INTEGER NULL,
+    owner_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
+    note TEXT NOT NULL DEFAULT '',
+    start_date TEXT NOT NULL,
+    duration_days INTEGER NOT NULL CHECK (duration_days >= 1),
+    row_index INTEGER NOT NULL DEFAULT 0,
+    lane_index INTEGER NOT NULL DEFAULT 0,
+    lanes INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE,
+    FOREIGN KEY (type_id) REFERENCES task_types(id) ON DELETE RESTRICT,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    snapshot_date TEXT NOT NULL,
+    created_by INTEGER NULL,
+    created_by_name TEXT NOT NULL,
+    memo TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
+CREATE INDEX IF NOT EXISTS idx_snapshots_date ON snapshots(snapshot_date DESC, id DESC);
+"""
+
+
+def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
+def row_to_user(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "username": row["username"],
+        "display_name": row["display_name"],
+        "role": row["role"],
+        "color": row["color"],
+    }
+
+
+def row_to_task_type(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "name_ja": row["name_ja"],
+        "name_zh": row["name_zh"],
+        "color": row["color"],
+        "sort_order": int(row["sort_order"]),
+    }
+
+
+def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "parent_id": row["parent_id"],
+        "name": row["name"],
+        "type_id": int(row["type_id"]) if row["type_id"] is not None else None,
+        "owner_id": int(row["owner_id"]),
+        "status": row["status"],
+        "note": row["note"],
+        "start_date": row["start_date"],
+        "duration_days": int(row["duration_days"]),
+        "row_index": int(row["row_index"]),
+        "lane_index": int(row["lane_index"]),
+        "lanes": int(row["lanes"]),
+    }
+
+
+def row_to_snapshot_meta(row: sqlite3.Row) -> dict[str, Any]:
+    sid = int(row["id"])
+    return {
+        "id": sid,
+        "version": sid,
+        "created_at": row["created_at"],
+        "snapshot_date": row["snapshot_date"],
+        "created_by_name": row["created_by_name"],
+        "memo": row["memo"],
+    }
+
+
+def row_to_snapshot_full(row: sqlite3.Row) -> dict[str, Any]:
+    meta = row_to_snapshot_meta(row)
+    meta["payload"] = json.loads(row["payload_json"])
+    return meta
+
+
+def fetch_all_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, username, display_name, role, color FROM users ORDER BY id ASC"
+    ).fetchall()
+    return [row_to_user(r) for r in rows]
+
+
+def fetch_all_task_types(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, name_ja, name_zh, color, sort_order FROM task_types ORDER BY sort_order ASC, id ASC"
+    ).fetchall()
+    return [row_to_task_type(r) for r in rows]
+
+
+def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
+               start_date, duration_days, row_index, lane_index, lanes
+        FROM tasks
+        ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END,
+                 row_index ASC, lane_index ASC, start_date ASC, id ASC
+        """
+    ).fetchall()
+    return [row_to_task(r) for r in rows]
+
+
+def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], updated_at: str) -> None:
+    conn.executemany(
+        """
+        UPDATE tasks
+        SET start_date = ?, duration_days = ?, row_index = ?, lane_index = ?, lanes = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        [
+            (
+                t["start_date"],
+                int(t["duration_days"]),
+                int(t["row_index"]),
+                int(t["lane_index"]),
+                int(t["lanes"]),
+                updated_at,
+                t["id"],
+            )
+            for t in tasks
+        ],
+    )
+
+
+def _seed_initial_data(conn: sqlite3.Connection) -> None:
+    from backend.auth import hash_password
+
+    now_iso = now_iso_in_tz()
+    admin_user = get_admin_username()
+    admin_pass = get_admin_password()
+
+    cur = conn.execute(
+        """
+        INSERT INTO users (username, display_name, password_hash, role, color, created_at)
+        VALUES (?, ?, ?, 'admin', '#e5484d', ?)
+        """,
+        (admin_user, "Kang", hash_password(admin_pass), now_iso),
+    )
+    admin_id = int(cur.lastrowid)
+
+    if not get_seed_demo_data():
+        return
+
+    member_hash = hash_password("user123")
+    demo_members = [
+        ("member_a", "メンバーA", member_hash, "user", "#0e9bd8"),
+        ("member_b", "メンバーB", member_hash, "user", "#2f9e6b"),
+        ("member_c", "メンバーC", member_hash, "user", "#8b5cf6"),
+    ]
+    user_ids: dict[str, int] = {"admin": admin_id}
+    for uname, dname, phash, role, color in demo_members:
+        c = conn.execute(
+            """
+            INSERT INTO users (username, display_name, password_hash, role, color, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (uname, dname, phash, role, color, now_iso),
+        )
+        user_ids[uname] = int(c.lastrowid)
+
+    task_types_seed = [
+        ("調査", "调查", "#8ab4f8", 0),
+        ("準備", "准备", "#f6c177", 1),
+        ("コード", "开发", "#7fcf9b", 2),
+        ("テスト", "测试", "#d0aef0", 3),
+    ]
+    type_ids: list[int] = []
+    for name_ja, name_zh, color, sort_order in task_types_seed:
+        c = conn.execute(
+            "INSERT INTO task_types (name_ja, name_zh, color, sort_order) VALUES (?, ?, ?, ?)",
+            (name_ja, name_zh, color, sort_order),
+        )
+        type_ids.append(int(c.lastrowid))
+
+    t_inv, t_prep, t_code, t_test = type_ids
+    holidays = load_holidays()
+    today = today_in_tz()
+    base = prev_working_day(today, holidays)
+
+    def wd(offset: int) -> str:
+        return shift_working_days(base, offset, holidays).isoformat()
+
+    seed_tasks: list[dict[str, Any]] = [
+        {
+            "id": "g_auth",
+            "kind": "group",
+            "parent_id": None,
+            "name": "認証基盤刷新",
+            "type_id": None,
+            "owner_id": user_ids["admin"],
+            "status": "in_progress",
+            "note": "認証・権限管理の全面刷新マイルストーン",
+            "start_date": wd(-4),
+            "duration_days": 14,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 2,
+        },
+        {
+            "id": "t_auth_1",
+            "kind": "task",
+            "parent_id": "g_auth",
+            "name": "現行仕様調査",
+            "type_id": t_inv,
+            "owner_id": user_ids["member_a"],
+            "status": "done",
+            "note": "既存セッション方式と権限一覧の棚卸し完了",
+            "start_date": wd(-4),
+            "duration_days": 3,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_auth_2",
+            "kind": "task",
+            "parent_id": "g_auth",
+            "name": "DB・認証設計",
+            "type_id": t_prep,
+            "owner_id": user_ids["admin"],
+            "status": "done",
+            "note": "SQLite WAL + HttpOnly Cookie構成で確定",
+            "start_date": wd(-1),
+            "duration_days": 3,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_auth_3",
+            "kind": "task",
+            "parent_id": "g_auth",
+            "name": "バックエンド実装",
+            "type_id": t_code,
+            "owner_id": user_ids["member_b"],
+            "status": "in_progress",
+            "note": "RBACとスナップショットAPIを実装中",
+            "start_date": wd(2),
+            "duration_days": 5,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_auth_4",
+            "kind": "task",
+            "parent_id": "g_auth",
+            "name": "結合テスト",
+            "type_id": t_test,
+            "owner_id": user_ids["member_c"],
+            "status": "todo",
+            "note": "境界値と権限テストケースを実施予定",
+            "start_date": wd(7),
+            "duration_days": 3,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_auth_5",
+            "kind": "task",
+            "parent_id": "g_auth",
+            "name": "フロント画面対応",
+            "type_id": t_code,
+            "owner_id": user_ids["member_a"],
+            "status": "in_progress",
+            "note": "ログイン画面・管理モーダル実装中",
+            "start_date": wd(0),
+            "duration_days": 6,
+            "row_index": 0,
+            "lane_index": 1,
+            "lanes": 1,
+        },
+        {
+            "id": "g_ops",
+            "kind": "group",
+            "parent_id": None,
+            "name": "運用自動化・バックアップ",
+            "type_id": None,
+            "owner_id": user_ids["member_b"],
+            "status": "todo",
+            "note": "日次ローリングバックアップとリストア手順の整備",
+            "start_date": wd(1),
+            "duration_days": 10,
+            "row_index": 1,
+            "lane_index": 0,
+            "lanes": 2,
+        },
+        {
+            "id": "t_ops_1",
+            "kind": "task",
+            "parent_id": "g_ops",
+            "name": "要件ヒアリング",
+            "type_id": t_inv,
+            "owner_id": user_ids["member_c"],
+            "status": "in_progress",
+            "note": "保持日数30日・復旧手順の要件確認中",
+            "start_date": wd(1),
+            "duration_days": 2,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_ops_2",
+            "kind": "task",
+            "parent_id": "g_ops",
+            "name": "バックアップ構築",
+            "type_id": t_code,
+            "owner_id": user_ids["member_b"],
+            "status": "todo",
+            "note": "SQLiteオンラインバックアップとJSON出力対応",
+            "start_date": wd(3),
+            "duration_days": 4,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_ops_3",
+            "kind": "task",
+            "parent_id": "g_ops",
+            "name": "復旧リハーサル",
+            "type_id": t_test,
+            "owner_id": user_ids["admin"],
+            "status": "todo",
+            "note": "DB・JSON両形式からの復元テスト",
+            "start_date": wd(7),
+            "duration_days": 4,
+            "row_index": 0,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_ops_4",
+            "kind": "task",
+            "parent_id": "g_ops",
+            "name": "運用手順書作成",
+            "type_id": t_prep,
+            "owner_id": user_ids["member_a"],
+            "status": "todo",
+            "note": "Docker運用と障害対応マニュアル",
+            "start_date": wd(4),
+            "duration_days": 4,
+            "row_index": 0,
+            "lane_index": 1,
+            "lanes": 1,
+        },
+        {
+            "id": "t_tmp_1",
+            "kind": "task",
+            "parent_id": None,
+            "name": "障害調査対応",
+            "type_id": t_inv,
+            "owner_id": user_ids["admin"],
+            "status": "done",
+            "note": "ログ解析と暫定パッチ適用済み",
+            "start_date": wd(-3),
+            "duration_days": 2,
+            "row_index": 2,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_tmp_2",
+            "kind": "task",
+            "parent_id": None,
+            "name": "祝日データ整備",
+            "type_id": t_prep,
+            "owner_id": user_ids["member_c"],
+            "status": "in_progress",
+            "note": "年末年始および法定祝日JSONの反映",
+            "start_date": wd(1),
+            "duration_days": 3,
+            "row_index": 2,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+        {
+            "id": "t_tmp_3",
+            "kind": "task",
+            "parent_id": None,
+            "name": "リリース前性能確認",
+            "type_id": t_test,
+            "owner_id": user_ids["member_a"],
+            "status": "todo",
+            "note": "長期スケジュール描画の負荷計測",
+            "start_date": wd(5),
+            "duration_days": 3,
+            "row_index": 3,
+            "lane_index": 0,
+            "lanes": 1,
+        },
+    ]
+
+    validate_board(seed_tasks, holidays)
+    compact_board(seed_tasks)
+
+    for t in seed_tasks:
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                id, kind, parent_id, name, type_id, owner_id, status, note,
+                start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                t["id"],
+                t["kind"],
+                t["parent_id"],
+                t["name"],
+                t["type_id"],
+                t["owner_id"],
+                t["status"],
+                t["note"],
+                t["start_date"],
+                t["duration_days"],
+                t["row_index"],
+                t["lane_index"],
+                t["lanes"],
+                now_iso,
+                now_iso,
+            ),
+        )
+
+    # Seed 1 initial Push snapshot dated 5 days earlier so history viewing works out of the box
+    snap_dt = datetime.now(get_tz()) - timedelta(days=5)
+    snap_date = snap_dt.date().isoformat()
+    snap_created_at = snap_dt.isoformat(timespec="seconds")
+
+    snap_tasks = copy.deepcopy(fetch_all_tasks(conn))
+    for st in snap_tasks:
+        st["status"] = "in_progress" if st["id"] == "t_auth_1" else "todo"
+
+    snap_payload = {
+        "tasks": snap_tasks,
+        "users": fetch_all_users(conn),
+        "task_types": fetch_all_task_types(conn),
+        "holidays": holidays,
+    }
+    conn.execute(
+        """
+        INSERT INTO snapshots (created_at, snapshot_date, created_by, created_by_name, memo, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            snap_created_at,
+            snap_date,
+            admin_id,
+            "Kang",
+            "初回計画 / 初始计划",
+            json.dumps(snap_payload, ensure_ascii=False),
+        ),
+    )
+
+
+def init_db() -> None:
+    db_path = get_db_path()
+    resolved = db_path.resolve()
+    with DB_LOCK:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        get_backups_dir().mkdir(parents=True, exist_ok=True)
+        ensure_holidays_file()
+
+        conn = _open_raw_connection(db_path)
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.executescript(SCHEMA_SQL)
+            user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            if user_count == 0:
+                _seed_initial_data(conn)
+            conn.commit()
+        finally:
+            conn.close()
+        _INITIALIZED_PATHS.add(resolved)
+
+
+def ensure_db_ready() -> None:
+    db_path = get_db_path()
+    resolved = db_path.resolve()
+    if resolved in _INITIALIZED_PATHS and db_path.exists():
+        return
+    init_db()
+
+
+def mark_db_uninitialized(db_path: Path | None = None) -> None:
+    target = (db_path or get_db_path()).resolve()
+    with DB_LOCK:
+        _INITIALIZED_PATHS.discard(target)
+
+
+@contextmanager
+def get_connection() -> Iterator[sqlite3.Connection]:
+    ensure_db_ready()
+    conn = _open_raw_connection(get_db_path())
+    try:
+        yield conn
+    finally:
+        conn.close()

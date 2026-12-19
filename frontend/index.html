@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WBS ガントカンバン</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- Login View -->
+  <div id="login-screen" class="login-screen" hidden>
+    <div class="login-card">
+      <div class="login-top-controls">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="ja">日本語</button>
+          <button type="button" class="lang-btn" data-lang="zh">中文</button>
+        </div>
+        <button type="button" class="icon-btn theme-toggle-btn" title="Theme">☾</button>
+      </div>
+
+      <div class="login-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <span class="bm-bar bm-1"></span>
+          <span class="bm-bar bm-2"></span>
+          <span class="bm-bar bm-3"></span>
+        </div>
+        <h1 class="login-title" data-i18n="appTitle">WBS ガントカンバン</h1>
+      </div>
+
+      <form id="login-form" class="login-form">
+        <div id="login-error" class="form-error" hidden></div>
+
+        <div class="form-row">
+          <label class="form-label" for="login-username" data-i18n="username">ユーザー名</label>
+          <input
+            id="login-username"
+            class="form-input"
+            type="text"
+            name="username"
+            autocomplete="username"
+            required
+          />
+        </div>
+
+        <div class="form-row">
+          <label class="form-label" for="login-password" data-i18n="password">パスワード</label>
+          <input
+            id="login-password"
+            class="form-input"
+            type="password"
+            name="password"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+
+        <button id="login-submit" type="submit" class="btn btn-primary btn-block" data-i18n="loginBtn">
+          ログイン
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="header-left">
+        <div class="brand-mark brand-mark-sm" aria-hidden="true">
+          <span class="bm-bar bm-1"></span>
+          <span class="bm-bar bm-2"></span>
+          <span class="bm-bar bm-3"></span>
+        </div>
+        <span class="app-title" data-i18n="appTitle">WBS ガントカンバン</span>
+      </div>
+
+      <div class="header-right">
+        <div class="user-pill">
+          <label class="my-color-wrap" data-i18n-title="myColorTooltip">
+            <input id="hdr-my-color" class="color-dot-input" type="color" value="#0e9bd8" />
+          </label>
+          <span id="hdr-user-name" class="hdr-user-name"></span>
+        </div>
+
+        <button id="btn-my-password" type="button" class="btn btn-xs btn-ghost" data-i18n="changePassword">
+          パスワード変更
+        </button>
+        <button id="btn-admin" type="button" class="btn btn-xs btn-secondary" data-i18n="adminSettings" hidden>
+          管理設定
+        </button>
+
+        <div class="header-divider"></div>
+
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-lang="ja">日本語</button>
+          <button type="button" class="lang-btn" data-lang="zh">中文</button>
+        </div>
+
+        <button type="button" class="icon-btn theme-toggle-btn" title="Theme">☾</button>
+
+        <button id="btn-logout" type="button" class="btn btn-xs btn-ghost" data-i18n="logout">
+          ログアウト
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Toolbar -->
+    <section class="toolbar-main">
+      <div class="tb-group">
+        <label class="tb-check">
+          <input id="chk-hide-weekends" type="checkbox" checked />
+          <span data-i18n="hideWeekends">土日を隠す</span>
+        </label>
+        <label class="tb-check">
+          <input id="chk-hide-holidays" type="checkbox" checked />
+          <span data-i18n="hideHolidays">祝日を隠す</span>
+        </label>
+      </div>
+
+      <div class="tb-divider"></div>
+
+      <div class="tb-group tb-nav-group">
+        <button id="btn-nav-m3" type="button" class="btn btn-xs btn-secondary">◀ -3M</button>
+        <button id="btn-nav-m1" type="button" class="btn btn-xs btn-secondary">◀ -1M</button>
+        <button id="btn-nav-today" type="button" class="btn btn-xs btn-primary-soft" data-i18n="today">今日</button>
+        <button id="btn-nav-p1" type="button" class="btn btn-xs btn-secondary">+1M ▶</button>
+        <button id="btn-nav-p3" type="button" class="btn btn-xs btn-secondary">+3M ▶▶</button>
+        <div class="zoom-group">
+          <button id="btn-zoom-out" type="button" class="btn btn-xs btn-secondary" data-i18n-title="zoomOut">−</button>
+          <button id="btn-zoom-in" type="button" class="btn btn-xs btn-secondary" data-i18n-title="zoomIn">+</button>
+        </div>
+      </div>
+
+      <div class="tb-divider"></div>
+
+      <div class="tb-group tb-history-group">
+        <select
+          id="sel-snapshot"
+          class="form-select form-select-xs tb-snap-select"
+          data-i18n-title="historyLabel"
+          data-i18n-aria-label="historyLabel"
+        ></select>
+        <input
+          id="inp-snapshot-date"
+          class="form-input form-input-xs tb-date-input"
+          type="date"
+          data-i18n-title="viewByDate"
+          data-i18n-aria-label="viewByDate"
+        />
+      </div>
+
+      <div id="push-group" class="tb-group tb-push-group" hidden>
+        <div class="tb-divider"></div>
+        <input
+          id="inp-push-memo"
+          class="form-input form-input-xs tb-push-memo"
+          type="text"
+          data-i18n-placeholder="pushMemoPlaceholder"
+        />
+        <button id="btn-push" type="button" class="btn btn-xs btn-primary" data-i18n="pushBtn">
+          Push
+        </button>
+      </div>
+    </section>
+
+    <!-- Quick-Add Bar (Admin Only) -->
+    <section id="quick-add-bar" class="toolbar-quick-add" hidden>
+      <form id="quick-add-form" class="qa-form">
+        <input
+          id="qa-name"
+          class="form-input form-input-xs qa-name"
+          type="text"
+          data-i18n-placeholder="taskNamePlaceholder"
+        />
+        <select id="qa-target" class="form-select form-select-xs qa-target"></select>
+        <select id="qa-type" class="form-select form-select-xs qa-type"></select>
+        <label class="qa-days-wrap">
+          <input
+            id="qa-days"
+            class="form-input form-input-xs qa-days"
+            type="number"
+            min="1"
+            step="1"
+            value="3"
+            data-i18n-title="workDaysLabel"
+            data-i18n-aria-label="workDaysLabel"
+          />
+          <span class="tb-label-muted" data-i18n="daysUnit">日</span>
+        </label>
+        <select id="qa-owner" class="form-select form-select-xs qa-owner"></select>
+        <button id="btn-qa-add" type="submit" class="btn btn-xs btn-primary" data-i18n="addBtn">追加</button>
+      </form>
+
+      <div class="qa-sel-actions">
+        <button id="btn-qa-edit" type="button" class="btn btn-xs btn-secondary" data-i18n="editBtn" disabled>
+          編集
+        </button>
+        <button id="btn-qa-delete" type="button" class="btn btn-xs btn-danger-outline" data-i18n="deleteBtn" disabled>
+          削除
+        </button>
+      </div>
+    </section>
+
+    <!-- Read-Only Snapshot Banner -->
+    <div id="snapshot-banner" class="snapshot-banner" hidden>
+      <div class="snapshot-banner-left">
+        <span class="snapshot-dot" aria-hidden="true"></span>
+        <span id="snapshot-banner-text"></span>
+      </div>
+      <button id="btn-back-latest" type="button" class="btn btn-xs btn-primary" data-i18n="backToLatest">
+        最新に戻る
+      </button>
+    </div>
+
+    <!-- Legend Bar -->
+    <div id="legend-bar" class="legend-bar"></div>
+
+    <!-- Main Gantt Workspace (#WR) -->
+    <main id="WR" class="gantt-workspace">
+      <div class="gantt-header-row">
+        <div id="LT-head-wrap" class="lt-head-wrap">
+          <div id="LT-head" class="lt-head"></div>
+        </div>
+        <div class="gantt-splitter-head"></div>
+        <div id="G-head-wrap" class="g-head-wrap">
+          <div id="G-head" class="g-head"></div>
+        </div>
+      </div>
+
+      <div class="gantt-body-row">
+        <div id="LT-body-wrap" class="lt-body-wrap">
+          <div id="LT" class="lt-body"></div>
+        </div>
+        <div id="WR-splitter" class="gantt-splitter" title="Resize"></div>
+        <div id="W" class="g-viewport">
+          <div id="G" class="g-body"></div>
+          <div id="gantt-empty" class="gantt-empty" hidden>
+            <div class="gantt-empty-title" data-i18n="emptyBoard">タスクがまだありません</div>
+          </div>
+        </div>
+        <div id="drag-date-pill" class="drag-date-pill" aria-hidden="true"></div>
+        <div id="drag-notice" class="drag-notice" role="status" aria-live="polite"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal & Toast Containers -->
+  <div id="modal-root"></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
