@@ -374,3 +374,133 @@ def test_pre_v3_sqlite_non_destructive_startup_migration(data_dir: Path):
 
         channels = tc.get("/api/notifications/channels").json()["channels"]
         assert any(c["id"] == "default_mattermost" and c["plugin_type"] == "mattermost" for c in channels)
+
+
+def test_select_dropdown_custom_field_crud_validation_and_persistence(admin_client: TestClient):
+    users, type_ids = _ids(admin_client)
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+
+    # 1. Create parent group + child with `select` fields (selected value + empty value, omitted id/color defaults)
+    g = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "Select Prop Parent",
+            "owner_id": users["admin"],
+            "start_date": "2028-06-05",
+            "duration_days": 5,
+            "custom_fields": [
+                {
+                    "label": "優先度",
+                    "type": "select",
+                    "value": "高",
+                    "options": [
+                        {"label": "高", "color": "#ffe4e6"},
+                        {"id": "opt_med", "label": "中", "color": "#fef3c7"},
+                        {"label": "低"},  # default color & auto id
+                    ],
+                },
+                {
+                    "label": "リリース枠",
+                    "type": "select",
+                    "value": "",
+                    "options": [{"label": "v1.0", "color": "#dbeafe"}],
+                },
+            ],
+        },
+    ).json()["task"]
+
+    sel_fields = g["custom_fields"]
+    assert len(sel_fields) == 2
+    prio = sel_fields[0]
+    assert prio["type"] == "select"
+    assert prio["value"] == "高"
+    assert len(prio["options"]) == 3
+    assert all(opt.get("id") for opt in prio["options"])
+    assert prio["options"][0]["color"] == "#ffe4e6"
+    assert prio["options"][1]["id"] == "opt_med"
+    assert prio["options"][2]["color"] == "#dbeafe"
+    assert sel_fields[1]["value"] == ""
+
+    # Child task with select field too
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g["id"],
+            "name": "Select Prop Child",
+            "type_id": type_ids[0],
+            "owner_id": users["member_a"],
+            "start_date": "2028-06-06",
+            "duration_days": 2,
+            "lane_index": 0,
+            "custom_fields": [
+                {
+                    "label": "検証環境",
+                    "type": "select",
+                    "value": "Staging",
+                    "options": [
+                        {"label": "Dev", "color": "#d1fae5"},
+                        {"label": "Staging", "color": "#ede9fe"},
+                    ],
+                }
+            ],
+        },
+    )
+
+    # 2. Validation errors -> 400 INVALID_CUSTOM_FIELD
+    invalid_select_cases = [
+        # Selected value not in options
+        [{"label": "P", "type": "select", "value": "緊急", "options": [{"label": "高", "color": "#ffe4e6"}]}],
+        # Duplicate option labels (case-sensitive)
+        [{"label": "P", "type": "select", "value": "", "options": [{"label": "高"}, {"label": "高"}]}],
+        # Empty / whitespace option label
+        [{"label": "P", "type": "select", "value": "", "options": [{"label": "   "}]}],
+        # Invalid option hex color
+        [{"label": "P", "type": "select", "value": "", "options": [{"label": "高", "color": "red"}]}],
+        [{"label": "P", "type": "select", "value": "", "options": [{"label": "高", "color": "#fff"}]}],
+        # More than 50 options
+        [{"label": "P", "type": "select", "value": "", "options": [{"label": f"Opt{i}"} for i in range(51)]}],
+        # Non-list options
+        [{"label": "P", "type": "select", "value": "", "options": "not-a-list"}],
+    ]
+    for bad_fields in invalid_select_cases:
+        r = admin_client.patch(f"/api/tasks/{g['id']}", json={"custom_fields": bad_fields})
+        assert_error_code(r, "INVALID_CUSTOM_FIELD", 400)
+
+    # 3. Preserved across Template from-group & apply
+    tpl = admin_client.post(f"/api/templates/from-group/{g['id']}", json={"name": "Select Tpl"}).json()["template"]
+    applied = admin_client.post(
+        f"/api/templates/{tpl['id']}/apply",
+        json={"start_date": "2028-07-03", "group_name": "Applied Select Group"},
+    ).json()
+    new_g = applied["group"]
+    assert new_g["custom_fields"][0]["type"] == "select"
+    assert new_g["custom_fields"][0]["value"] == "高"
+    assert [o["label"] for o in new_g["custom_fields"][0]["options"]] == ["高", "中", "低"]
+    new_child = next(t for t in applied["tasks"] if t.get("parent_id") == new_g["id"])
+    assert new_child["custom_fields"][0]["value"] == "Staging"
+    assert len(new_child["custom_fields"][0]["options"]) == 2
+
+    # 4. Preserved in Snapshots & safe rendering in Reminder preview
+    snap = admin_client.post("/api/snapshots", json={"memo": "With select fields"}).json()["snapshot"]
+    snap_full = admin_client.get(f"/api/snapshots/{snap['id']}").json()["snapshot"]
+    snap_g = next(t for t in snap_full["payload"]["tasks"] if t["id"] == g["id"])
+    assert snap_g["custom_fields"][0]["options"][0]["color"] == "#ffe4e6"
+
+    prev_r = admin_client.post(
+        "/api/notifications/channels/default_mattermost/preview",
+        json={"task_id": g["id"], "event_type": "end_today"},
+    )
+    assert prev_r.status_code == 200, prev_r.text
+    assert "Select Prop Parent" in prev_r.json()["rendered_text"]
+
+    # 5. Preserved across JSON v2 Backup & Restore
+    backup = admin_client.get("/api/backup/json").json()
+    assert admin_client.delete(f"/api/tasks/{g['id']}").status_code == 200
+    assert admin_client.post("/api/backup/restore/json", json=backup).status_code == 200
+    board_restored = admin_client.get("/api/board").json()
+    restored_g = next(t for t in board_restored["tasks"] if t["id"] == g["id"])
+    assert restored_g["custom_fields"][0]["value"] == "高"
+    assert restored_g["custom_fields"][0]["options"][0]["color"] == "#ffe4e6"
+    assert restored_g["custom_fields"][0]["options"][1]["id"] == "opt_med"

@@ -282,7 +282,7 @@ def row_to_task_type(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
-def _parse_custom_fields_json(raw: str | None) -> list[dict[str, str]]:
+def _parse_custom_fields_json(raw: str | None) -> list[dict[str, Any]]:
     if not raw:
         return []
     try:

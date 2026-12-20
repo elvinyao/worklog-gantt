@@ -25,6 +25,16 @@ function formatBytes(bytes) {
 }
 
 const modalStack = [];
+let activePopoverCloser = null;
+
+function setActivePopoverCloser(fn) {
+  if (activePopoverCloser && activePopoverCloser !== fn) {
+    const prev = activePopoverCloser;
+    activePopoverCloser = null;
+    prev();
+  }
+  activePopoverCloser = fn;
+}
 
 function getModalRoot() {
   return document.getElementById('modal-root');
@@ -46,6 +56,7 @@ function pushModal(overlay, onClose) {
 }
 
 function closeModal(entry) {
+  setActivePopoverCloser(null);
   const idx = modalStack.indexOf(entry);
   if (idx !== -1) modalStack.splice(idx, 1);
   entry.overlay.remove();
@@ -53,6 +64,7 @@ function closeModal(entry) {
 }
 
 export function closeAllModals() {
+  setActivePopoverCloser(null);
   while (modalStack.length > 0) {
     closeModal(modalStack[modalStack.length - 1]);
   }
@@ -63,10 +75,108 @@ export function hasOpenModal() {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && modalStack.length > 0) {
-    closeModal(modalStack[modalStack.length - 1]);
+  if (e.key === 'Escape') {
+    if (activePopoverCloser) {
+      e.preventDefault();
+      e.stopPropagation();
+      setActivePopoverCloser(null);
+      return;
+    }
+    if (modalStack.length > 0) {
+      closeModal(modalStack[modalStack.length - 1]);
+    }
   }
 });
+
+// Focalboard-style tag color palette (8 pastel tones with dark-theme safe contrast)
+const CF_TAG_COLORS = [
+  '#dbeafe', // Soft Blue
+  '#d1fae5', // Mint
+  '#fef3c7', // Amber
+  '#ffedd5', // Peach
+  '#ffe4e6', // Rose
+  '#ede9fe', // Lavender
+  '#fce7f3', // Pink
+  '#e2e8f0', // Slate
+];
+
+function getTagTextColor(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return '#0f172a';
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+  return yiq >= 150 ? '#0f172a' : '#ffffff';
+}
+
+function genCfId(prefix) {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function getCfTypes() {
+  return [
+    { type: 'text', label: t('cfTypeText'), defaultName: t('cfTypeText') },
+    { type: 'url', label: t('cfTypeUrl'), defaultName: t('cfTypeUrl') },
+    { type: 'date', label: t('cfTypeDate'), defaultName: t('cfTypeDate') },
+    { type: 'datetime', label: t('cfTypeDatetime'), defaultName: t('cfTypeDatetime') },
+    { type: 'select', label: t('cfTypeSelect'), defaultName: t('cfDefaultSelectName') },
+  ];
+}
+
+function openAnchoredPopover(anchorEl, contentEl, { onClose } = {}) {
+  const pop = el('div', 'cf-popover');
+  pop.appendChild(contentEl);
+  getModalRoot().appendChild(pop);
+
+  const position = () => {
+    if (!anchorEl.isConnected) {
+      close();
+      return;
+    }
+    const rect = anchorEl.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    pop.style.top = '0px';
+    pop.style.left = '0px';
+    const pw = pop.offsetWidth || 240;
+    const ph = pop.offsetHeight || 160;
+    let left = rect.left;
+    if (left + pw > vw - 12) left = Math.max(12, vw - pw - 12);
+    let top = rect.bottom + 4;
+    if (top + ph > vh - 12 && rect.top - ph - 4 >= 12) {
+      top = rect.top - ph - 4;
+    }
+    pop.style.left = `${Math.round(left)}px`;
+    pop.style.top = `${Math.round(top)}px`;
+  };
+
+  let closed = false;
+  const onOutside = (e) => {
+    if (closed) return;
+    if (pop.contains(e.target) || anchorEl.contains(e.target)) return;
+    close();
+  };
+  const onResize = () => position();
+
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('mousedown', onOutside, true);
+    window.removeEventListener('resize', onResize);
+    pop.remove();
+    if (activePopoverCloser === close) activePopoverCloser = null;
+    onClose?.();
+  };
+
+  setActivePopoverCloser(close);
+  position();
+  requestAnimationFrame(position);
+  document.addEventListener('mousedown', onOutside, true);
+  window.addEventListener('resize', onResize);
+  return { pop, close, reposition: position };
+}
 
 // ---------------------------------------------------------------------------
 // 1. Custom Confirm Dialog
@@ -326,118 +436,449 @@ export function openTaskModal({
   noteRow.appendChild(noteInput);
   body.appendChild(noteRow);
 
-  // Custom Fields (Free-form text / date / datetime / url with quick presets)
+  // Custom Fields (Focalboard-style 2-column properties + Select dropdown)
   const cfState = (task.custom_fields || []).map((cf) => ({
-    id: cf.id || `cf_${Math.random().toString(36).slice(2, 9)}`,
+    id: cf.id || genCfId('cf'),
     label: cf.label || '',
     type: cf.type || 'text',
     value: cf.value || '',
+    options: Array.isArray(cf.options)
+      ? cf.options.map((opt, i) => ({
+          id: opt.id || genCfId('opt'),
+          label: opt.label || '',
+          color: opt.color || CF_TAG_COLORS[i % CF_TAG_COLORS.length],
+        }))
+      : [],
   }));
 
   const cfSection = el('div', 'form-row cf-section');
-  const cfHeader = el('div', 'cf-header');
-  cfHeader.appendChild(el('label', 'form-label', t('fieldCustomFields')));
+  cfSection.appendChild(el('label', 'form-label', t('fieldCustomFields')));
 
-  if (canEdit) {
-    const presetsWrap = el('div', 'cf-presets');
-    const presets = [
-      { text: '+ Jira', label: 'Jira', type: 'url' },
-      { text: '+ Box', label: 'Box', type: 'url' },
-      { text: '+ Confluence', label: 'Confluence', type: 'url' },
-      { text: '+ Text', label: '', type: 'text' },
-      { text: '+ Date', label: '', type: 'date' },
-      { text: '+ DateTime', label: '', type: 'datetime' },
-    ];
-    for (const p of presets) {
-      const chip = el('button', 'btn btn-xxs btn-secondary', p.text);
-      chip.type = 'button';
-      chip.addEventListener('click', () => {
-        cfState.push({
-          id: `cf_${Math.random().toString(36).slice(2, 9)}`,
-          label: p.label,
-          type: p.type,
-          value: '',
-        });
-        renderCustomFields();
+  const cfList = el('div', 'cf-prop-list');
+
+  const createSelectPill = (opt, { removable = false, onRemove } = {}) => {
+    const color = opt?.color || CF_TAG_COLORS[0];
+    const pill = el('span', 'cf-select-pill');
+    pill.style.backgroundColor = color;
+    pill.style.color = getTagTextColor(color);
+    pill.appendChild(el('span', 'cf-select-pill-text', opt?.label || ''));
+    if (removable) {
+      const xBtn = el('button', 'cf-pill-clear', '×');
+      xBtn.type = 'button';
+      xBtn.title = t('cfSelectClear');
+      xBtn.setAttribute('aria-label', t('cfSelectClear'));
+      xBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onRemove?.();
       });
-      presetsWrap.appendChild(chip);
+      pill.appendChild(xBtn);
     }
-    cfHeader.appendChild(presetsWrap);
-  }
-  cfSection.appendChild(cfHeader);
+    return pill;
+  };
 
-  const cfList = el('div', 'cf-list');
-  const renderCustomFields = () => {
-    cfList.innerHTML = '';
-    cfState.forEach((cf, idx) => {
-      const row = el('div', 'cf-row');
-      const badge = el('span', 'badge badge-neutral cf-type-badge', cf.type);
+  let openNamePopoverForId = null;
 
-      const lblIn = el('input', 'form-input form-input-sm cf-label-in');
-      lblIn.value = cf.label;
-      lblIn.placeholder = t('cfLabelPlaceholder');
-      lblIn.disabled = !canEdit;
-      lblIn.addEventListener('input', () => {
-        cf.label = lblIn.value;
-      });
+  const openPropertyConfigPopover = (anchorBtn, cf, idx) => {
+    const box = el('div', 'cf-pop-panel');
 
-      const valWrap = el('div', 'cf-val-wrap');
-      const valIn = el('input', 'form-input form-input-sm cf-val-in');
-      if (cf.type === 'date') valIn.type = 'date';
-      else if (cf.type === 'datetime') valIn.type = 'datetime-local';
-      else if (cf.type === 'url') {
-        valIn.type = 'url';
-        valIn.placeholder = 'https://...';
+    const nameIn = el('input', 'form-input form-input-sm cf-pop-name-in');
+    nameIn.type = 'text';
+    nameIn.value = cf.label;
+    nameIn.placeholder = t('cfLabelPlaceholder');
+    nameIn.addEventListener('input', () => {
+      cf.label = nameIn.value;
+      anchorBtn.textContent = cf.label.trim() || t('cfLabelPlaceholder');
+      anchorBtn.classList.toggle('is-placeholder', !cf.label.trim());
+    });
+    nameIn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        popApi.close();
+      }
+    });
+
+    const typeRow = el('div', 'cf-pop-type-row');
+    typeRow.appendChild(el('span', 'cf-pop-label', t('cfTypeLabel')));
+    const typeSel = el('select', 'form-select form-select-xs');
+    for (const def of getCfTypes()) {
+      const o = el('option', '', def.label);
+      o.value = def.type;
+      if (def.type === cf.type) o.selected = true;
+      typeSel.appendChild(o);
+    }
+    typeSel.addEventListener('change', () => {
+      const nextType = typeSel.value;
+      if (nextType === cf.type) return;
+      cf.type = nextType;
+      cf.value = '';
+      if (nextType === 'select') {
+        if (!Array.isArray(cf.options)) cf.options = [];
       } else {
-        valIn.type = 'text';
-        valIn.placeholder = t('cfValuePlaceholder');
+        cf.options = [];
       }
-      valIn.value = cf.value;
-      valIn.disabled = !canEdit;
-      valWrap.appendChild(valIn);
+      popApi.close();
+      renderCustomFields();
+    });
+    typeRow.appendChild(typeSel);
 
-      let linkA = null;
-      if (cf.type === 'url') {
-        linkA = el('a', 'icon-btn icon-btn-sm cf-ext-link', '↗');
-        linkA.target = '_blank';
-        linkA.rel = 'noopener noreferrer';
-        linkA.title = t('cfOpenLink');
-        linkA.setAttribute('aria-label', t('cfOpenLink'));
-        const syncLink = () => {
-          const v = (cf.value || '').trim();
-          const valid = /^https?:\/\//i.test(v);
-          linkA.href = valid ? v : '#';
-          linkA.hidden = !valid;
-        };
-        syncLink();
-        valIn.addEventListener('input', () => {
-          cf.value = valIn.value;
-          syncLink();
-        });
-        valWrap.appendChild(linkA);
-      } else {
-        valIn.addEventListener('input', () => {
-          cf.value = valIn.value;
-        });
-      }
+    const divider = el('div', 'cf-pop-sep');
+    const delBtn = el('button', 'cf-pop-menu-item cf-pop-danger', t('deleteBtn'));
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => {
+      cfState.splice(idx, 1);
+      popApi.close();
+      renderCustomFields();
+    });
 
-      row.append(badge, lblIn, valWrap);
-      if (canEdit) {
-        const rmBtn = el('button', 'icon-btn icon-btn-sm', '×');
-        rmBtn.type = 'button';
-        rmBtn.title = t('deleteBtn');
-        rmBtn.addEventListener('click', () => {
-          cfState.splice(idx, 1);
-          renderCustomFields();
-        });
-        row.appendChild(rmBtn);
-      }
-      cfList.appendChild(row);
+    box.append(nameIn, typeRow, divider, delBtn);
+    const popApi = openAnchoredPopover(anchorBtn, box);
+    requestAnimationFrame(() => {
+      nameIn.focus();
+      nameIn.select();
     });
   };
+
+  const openSelectPopover = (anchorEl, cf) => {
+    if (!Array.isArray(cf.options)) cf.options = [];
+    const box = el('div', 'cf-pop-panel cf-select-pop');
+
+    const searchIn = el('input', 'form-input form-input-sm cf-select-search');
+    searchIn.type = 'text';
+    searchIn.placeholder = t('cfSelectSearchPlaceholder');
+
+    const optsWrap = el('div', 'cf-select-opts');
+    let editingOptId = null;
+
+    const createOptionAndSelect = (rawLabel) => {
+      const label = rawLabel.trim().slice(0, 100);
+      if (!label) return;
+      const existing = cf.options.find((o) => o.label === label);
+      if (existing) {
+        cf.value = existing.label;
+      } else {
+        const nextColor = CF_TAG_COLORS[cf.options.length % CF_TAG_COLORS.length];
+        cf.options.push({ id: genCfId('opt'), label, color: nextColor });
+        cf.value = label;
+      }
+      searchIn.value = '';
+      renderCustomFields();
+      popApi.close();
+    };
+
+    const renderOptions = () => {
+      optsWrap.innerHTML = '';
+      const q = searchIn.value.trim();
+      const qLower = q.toLowerCase();
+      const filtered = q
+        ? cf.options.filter((o) => o.label.toLowerCase().includes(qLower))
+        : cf.options;
+
+      if (cf.value && !q) {
+        const clearRow = el('button', 'cf-pop-menu-item cf-select-clear-item', t('cfSelectClear'));
+        clearRow.type = 'button';
+        clearRow.addEventListener('click', () => {
+          cf.value = '';
+          renderCustomFields();
+          popApi.close();
+        });
+        optsWrap.appendChild(clearRow);
+      }
+
+      for (const opt of filtered) {
+        const rowWrap = el('div', 'cf-select-opt-wrap');
+        const optRow = el('div', 'cf-select-opt-row');
+        if (cf.value === opt.label) optRow.classList.add('is-selected');
+
+        const pickBtn = el('button', 'cf-select-opt-pick');
+        pickBtn.type = 'button';
+        pickBtn.appendChild(createSelectPill(opt));
+        pickBtn.addEventListener('click', () => {
+          cf.value = opt.label;
+          renderCustomFields();
+          popApi.close();
+        });
+
+        const moreBtn = el('button', 'icon-btn icon-btn-sm cf-opt-more-btn', '•••');
+        moreBtn.type = 'button';
+        moreBtn.title = t('cfOptionEditTitle');
+        moreBtn.setAttribute('aria-label', t('cfOptionEditTitle'));
+        moreBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          editingOptId = editingOptId === opt.id ? null : opt.id;
+          renderOptions();
+          popApi.reposition();
+        });
+
+        optRow.append(pickBtn, moreBtn);
+        rowWrap.appendChild(optRow);
+
+        if (editingOptId === opt.id) {
+          const editBox = el('div', 'cf-opt-editor');
+          const renameIn = el('input', 'form-input form-input-xs');
+          renameIn.type = 'text';
+          renameIn.value = opt.label;
+          renameIn.placeholder = t('cfOptionNamePlaceholder');
+          const commitRename = () => {
+            const nextLbl = renameIn.value.trim().slice(0, 100);
+            if (!nextLbl || nextLbl === opt.label) return;
+            if (cf.options.some((o) => o.id !== opt.id && o.label === nextLbl)) {
+              renameIn.value = opt.label;
+              return;
+            }
+            const wasSelected = cf.value === opt.label;
+            opt.label = nextLbl;
+            if (wasSelected) cf.value = nextLbl;
+            renderCustomFields();
+            renderOptions();
+          };
+          renameIn.addEventListener('blur', commitRename);
+          renameIn.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              e.stopPropagation();
+              commitRename();
+              editingOptId = null;
+              renderOptions();
+            }
+          });
+
+          const swatchRow = el('div', 'cf-color-swatches');
+          for (const hex of CF_TAG_COLORS) {
+            const sw = el('button', 'cf-color-swatch');
+            sw.type = 'button';
+            sw.style.backgroundColor = hex;
+            if ((opt.color || '').toLowerCase() === hex.toLowerCase()) {
+              sw.classList.add('is-active');
+            }
+            sw.addEventListener('click', (e) => {
+              e.stopPropagation();
+              opt.color = hex;
+              renderCustomFields();
+              renderOptions();
+            });
+            swatchRow.appendChild(sw);
+          }
+
+          const rmOptBtn = el('button', 'cf-pop-menu-item cf-pop-danger', t('deleteBtn'));
+          rmOptBtn.type = 'button';
+          rmOptBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (cf.value === opt.label) cf.value = '';
+            cf.options = cf.options.filter((o) => o.id !== opt.id);
+            editingOptId = null;
+            renderCustomFields();
+            renderOptions();
+            popApi.reposition();
+          });
+
+          editBox.append(renameIn, swatchRow, rmOptBtn);
+          rowWrap.appendChild(editBox);
+        }
+
+        optsWrap.appendChild(rowWrap);
+      }
+
+      const exactExists =
+        Boolean(q) && cf.options.some((o) => o.label === q);
+      if (q && !exactExists && cf.options.length < 50) {
+        const createBtn = el(
+          'button',
+          'cf-pop-menu-item cf-select-create-btn',
+          t('cfSelectCreateOption', { name: q })
+        );
+        createBtn.type = 'button';
+        createBtn.addEventListener('click', () => createOptionAndSelect(q));
+        optsWrap.appendChild(createBtn);
+      }
+    };
+
+    searchIn.addEventListener('input', () => {
+      editingOptId = null;
+      renderOptions();
+      popApi.reposition();
+    });
+    searchIn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        const q = searchIn.value.trim();
+        if (q) {
+          createOptionAndSelect(q);
+        }
+      }
+    });
+
+    box.append(searchIn, optsWrap);
+    const popApi = openAnchoredPopover(anchorEl, box);
+    renderOptions();
+    popApi.reposition();
+    requestAnimationFrame(() => searchIn.focus());
+  };
+
+  const renderCustomFields = () => {
+    cfList.innerHTML = '';
+    let pendingAnchor = null;
+    let pendingCf = null;
+    let pendingIdx = -1;
+
+    cfState.forEach((cf, idx) => {
+      const row = el('div', 'cf-prop-row');
+
+      // Left column: clickable property name (no type badge!)
+      if (canEdit) {
+        const nameBtn = el(
+          'button',
+          `cf-prop-name-btn${cf.label.trim() ? '' : ' is-placeholder'}`,
+          cf.label.trim() || t('cfLabelPlaceholder')
+        );
+        nameBtn.type = 'button';
+        nameBtn.title = cf.label.trim() || t('cfLabelPlaceholder');
+        nameBtn.addEventListener('click', () => {
+          openPropertyConfigPopover(nameBtn, cf, idx);
+        });
+        row.appendChild(nameBtn);
+        if (openNamePopoverForId && cf.id === openNamePopoverForId) {
+          pendingAnchor = nameBtn;
+          pendingCf = cf;
+          pendingIdx = idx;
+        }
+      } else {
+        const nameStatic = el('div', 'cf-prop-name-static', cf.label.trim() || '—');
+        nameStatic.title = cf.label.trim() || '';
+        row.appendChild(nameStatic);
+      }
+
+      // Right column: Focalboard-style borderless-until-hover value cell
+      const valCol = el('div', 'cf-prop-val');
+
+      if (cf.type === 'select') {
+        const matchedOpt = (cf.options || []).find((o) => o.label === cf.value);
+        if (canEdit) {
+          const trigger = el('div', 'cf-select-trigger');
+          trigger.tabIndex = 0;
+          trigger.setAttribute('role', 'button');
+          if (matchedOpt) {
+            trigger.appendChild(
+              createSelectPill(matchedOpt, {
+                removable: true,
+                onRemove: () => {
+                  cf.value = '';
+                  renderCustomFields();
+                },
+              })
+            );
+          } else {
+            trigger.appendChild(el('span', 'cf-empty-placeholder', t('cfEmptyVal')));
+          }
+          trigger.addEventListener('click', () => openSelectPopover(trigger, cf));
+          trigger.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              openSelectPopover(trigger, cf);
+            }
+          });
+          valCol.appendChild(trigger);
+        } else {
+          const roWrap = el('div', 'cf-select-readonly');
+          if (matchedOpt) {
+            roWrap.appendChild(createSelectPill(matchedOpt));
+          } else if (cf.value) {
+            roWrap.appendChild(
+              createSelectPill({ label: cf.value, color: CF_TAG_COLORS[0] })
+            );
+          } else {
+            roWrap.appendChild(el('span', 'cf-empty-placeholder', '—'));
+          }
+          valCol.appendChild(roWrap);
+        }
+      } else {
+        const valIn = el('input', 'cf-prop-input');
+        if (cf.type === 'date') {
+          valIn.type = 'date';
+        } else if (cf.type === 'datetime') {
+          valIn.type = 'datetime-local';
+        } else if (cf.type === 'url') {
+          valIn.type = 'url';
+          valIn.placeholder = 'https://...';
+        } else {
+          valIn.type = 'text';
+          valIn.placeholder = t('cfEmptyVal');
+        }
+        valIn.value = cf.value;
+        valIn.disabled = !canEdit;
+        valCol.appendChild(valIn);
+
+        if (cf.type === 'url') {
+          const linkA = el('a', 'icon-btn icon-btn-sm cf-ext-link', '↗');
+          linkA.target = '_blank';
+          linkA.rel = 'noopener noreferrer';
+          linkA.title = t('cfOpenLink');
+          linkA.setAttribute('aria-label', t('cfOpenLink'));
+          const syncLink = () => {
+            const v = (cf.value || '').trim();
+            const valid = /^https?:\/\//i.test(v);
+            linkA.href = valid ? v : '#';
+            linkA.hidden = !valid;
+          };
+          syncLink();
+          valIn.addEventListener('input', () => {
+            cf.value = valIn.value;
+            syncLink();
+          });
+          valCol.appendChild(linkA);
+        } else {
+          valIn.addEventListener('input', () => {
+            cf.value = valIn.value;
+          });
+        }
+      }
+
+      row.appendChild(valCol);
+      cfList.appendChild(row);
+    });
+
+    if (pendingAnchor && pendingCf) {
+      openNamePopoverForId = null;
+      requestAnimationFrame(() => {
+        openPropertyConfigPopover(pendingAnchor, pendingCf, pendingIdx);
+      });
+    }
+  };
+
   renderCustomFields();
+
   if (canEdit || cfState.length > 0) {
     cfSection.appendChild(cfList);
+
+    if (canEdit) {
+      const addPropBtn = el('button', 'cf-add-prop-btn', t('cfAddPropBtn'));
+      addPropBtn.type = 'button';
+      addPropBtn.addEventListener('click', () => {
+        const menu = el('div', 'cf-pop-panel cf-type-menu');
+        for (const def of getCfTypes()) {
+          const item = el('button', 'cf-pop-menu-item', def.label);
+          item.type = 'button';
+          item.addEventListener('click', () => {
+            const newId = genCfId('cf');
+            cfState.push({
+              id: newId,
+              label: def.defaultName,
+              type: def.type,
+              value: '',
+              options: [],
+            });
+            openNamePopoverForId = newId;
+            menuApi.close();
+            renderCustomFields();
+          });
+          menu.appendChild(item);
+        }
+        const menuApi = openAnchoredPopover(addPropBtn, menu);
+      });
+      cfSection.appendChild(addPropBtn);
+    }
+
     body.appendChild(cfSection);
   }
 
@@ -599,13 +1040,28 @@ export function openTaskModal({
       reminder_enabled: remChk.checked,
       reminder_note: remNoteIn.value.trim(),
       custom_fields: cfState
-        .filter((cf) => (cf.label || '').trim() || (cf.value || '').trim())
-        .map((cf) => ({
-          id: cf.id,
-          label: (cf.label || '').trim() || cf.type,
-          type: cf.type,
-          value: (cf.value || '').trim(),
-        })),
+        .filter(
+          (cf) =>
+            (cf.label || '').trim() ||
+            (cf.value || '').trim() ||
+            (cf.type === 'select' && (cf.options || []).length > 0)
+        )
+        .map((cf) => {
+          const item = {
+            id: cf.id,
+            label: (cf.label || '').trim() || cf.type,
+            type: cf.type,
+            value: (cf.value || '').trim(),
+          };
+          if (cf.type === 'select') {
+            item.options = (cf.options || []).map((o) => ({
+              id: o.id,
+              label: (o.label || '').trim(),
+              color: o.color || CF_TAG_COLORS[0],
+            }));
+          }
+          return item;
+        }),
     };
     if (!isGroup && typeSelect) {
       payload.type_id = Number(typeSelect.value);

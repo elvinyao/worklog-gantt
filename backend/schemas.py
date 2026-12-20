@@ -16,8 +16,11 @@ _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$")
 VALID_ROLES = {"admin", "user"}
 VALID_STATUSES = {"todo", "in_progress", "done"}
 VALID_KINDS = {"group", "task"}
-VALID_CUSTOM_FIELD_TYPES = {"text", "date", "datetime", "url"}
+VALID_CUSTOM_FIELD_TYPES = {"text", "date", "datetime", "url", "select"}
 MAX_CUSTOM_FIELDS = 50
+MAX_SELECT_OPTIONS = 50
+MAX_SELECT_LABEL_LEN = 100
+DEFAULT_SELECT_OPTION_COLOR = "#dbeafe"
 
 
 def validate_hex_color(value: str) -> str:
@@ -46,7 +49,72 @@ def normalize_chat_handle(value: Any) -> str:
     return value.strip().lstrip("@").strip()
 
 
-def validate_custom_fields(raw: Any) -> list[dict[str, str]]:
+def _validate_select_options(raw_options: Any, field_idx: int) -> list[dict[str, str]]:
+    if raw_options is None:
+        return []
+    if not isinstance(raw_options, list):
+        raise AppError(400, "INVALID_CUSTOM_FIELD", f"Custom field #{field_idx + 1} options must be a list")
+    if len(raw_options) > MAX_SELECT_OPTIONS:
+        raise AppError(
+            400,
+            "INVALID_CUSTOM_FIELD",
+            f"Custom field #{field_idx + 1} allows at most {MAX_SELECT_OPTIONS} options",
+        )
+
+    cleaned_opts: list[dict[str, str]] = []
+    seen_labels: set[str] = set()
+    for opt_idx, opt in enumerate(raw_options):
+        if not isinstance(opt, dict):
+            raise AppError(
+                400,
+                "INVALID_CUSTOM_FIELD",
+                f"Option #{opt_idx + 1} in custom field #{field_idx + 1} must be an object",
+            )
+        raw_opt_label = opt.get("label")
+        if not isinstance(raw_opt_label, str):
+            raise AppError(
+                400,
+                "INVALID_CUSTOM_FIELD",
+                f"Option #{opt_idx + 1} in custom field #{field_idx + 1} must have a string label",
+            )
+        opt_label = raw_opt_label.strip()
+        if not opt_label or len(opt_label) > MAX_SELECT_LABEL_LEN:
+            raise AppError(
+                400,
+                "INVALID_CUSTOM_FIELD",
+                f"Option label must be 1..{MAX_SELECT_LABEL_LEN} characters",
+            )
+        if opt_label in seen_labels:
+            raise AppError(
+                400,
+                "INVALID_CUSTOM_FIELD",
+                f"Duplicate select option label: {opt_label!r}",
+            )
+        seen_labels.add(opt_label)
+
+        raw_opt_id = opt.get("id")
+        if raw_opt_id is not None and not isinstance(raw_opt_id, str):
+            raise AppError(400, "INVALID_CUSTOM_FIELD", f"Option #{opt_idx + 1} id must be a string")
+        opt_id = (raw_opt_id or "").strip() or f"opt_{uuid.uuid4().hex[:8]}"
+
+        raw_color = opt.get("color")
+        if raw_color is None or (isinstance(raw_color, str) and not raw_color.strip()):
+            opt_color = DEFAULT_SELECT_OPTION_COLOR
+        elif isinstance(raw_color, str) and _HEX_COLOR_RE.match(raw_color.strip()):
+            opt_color = raw_color.strip().lower()
+        else:
+            raise AppError(
+                400,
+                "INVALID_CUSTOM_FIELD",
+                f"Invalid select option hex color: {raw_color!r}",
+            )
+
+        cleaned_opts.append({"id": opt_id, "label": opt_label, "color": opt_color})
+
+    return cleaned_opts
+
+
+def validate_custom_fields(raw: Any) -> list[dict[str, Any]]:
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -54,7 +122,7 @@ def validate_custom_fields(raw: Any) -> list[dict[str, str]]:
     if len(raw) > MAX_CUSTOM_FIELDS:
         raise AppError(400, "INVALID_CUSTOM_FIELD", f"At most {MAX_CUSTOM_FIELDS} custom fields are allowed")
 
-    cleaned: list[dict[str, str]] = []
+    cleaned: list[dict[str, Any]] = []
     for idx, item in enumerate(raw):
         if not isinstance(item, dict):
             raise AppError(400, "INVALID_CUSTOM_FIELD", f"Custom field #{idx + 1} must be an object")
@@ -77,7 +145,17 @@ def validate_custom_fields(raw: Any) -> list[dict[str, str]]:
             raise AppError(400, "INVALID_CUSTOM_FIELD", f"Custom field #{idx + 1} value must be a string")
         val = raw_val.strip()
 
-        if val:
+        options: list[dict[str, str]] | None = None
+        if ftype == "select":
+            options = _validate_select_options(item.get("options"), idx)
+            if val:
+                if len(val) > MAX_SELECT_LABEL_LEN or val not in {o["label"] for o in options}:
+                    raise AppError(
+                        400,
+                        "INVALID_CUSTOM_FIELD",
+                        f"Select custom field value {val!r} does not match any option label",
+                    )
+        elif val:
             if ftype == "date":
                 if not _DATE_RE.match(val):
                     raise AppError(400, "INVALID_CUSTOM_FIELD", f"Invalid date custom field value: {val!r}")
@@ -106,7 +184,10 @@ def validate_custom_fields(raw: Any) -> list[dict[str, str]]:
             raise AppError(400, "INVALID_CUSTOM_FIELD", f"Custom field #{idx + 1} id must be a string")
         fid = (raw_id or "").strip() or f"cf_{uuid.uuid4().hex[:8]}"
 
-        cleaned.append({"id": fid, "label": label, "type": ftype, "value": val})
+        entry: dict[str, Any] = {"id": fid, "label": label, "type": ftype, "value": val}
+        if options is not None:
+            entry["options"] = options
+        cleaned.append(entry)
 
     return cleaned
 

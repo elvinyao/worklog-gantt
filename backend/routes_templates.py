@@ -457,20 +457,31 @@ def apply_template(
             children_spec = tpl["children"]
             group_lanes = max(1, len({int(c.get("lane_index", 0)) for c in children_spec})) if children_spec else 1
 
-            def _clone_cfs(cfs_raw: Any) -> list[dict[str, str]]:
+            def _clone_cfs(cfs_raw: Any) -> list[dict[str, Any]]:
                 if not isinstance(cfs_raw, list):
                     return []
-                out: list[dict[str, str]] = []
+                out: list[dict[str, Any]] = []
                 for cf in cfs_raw:
                     if isinstance(cf, dict):
-                        out.append(
-                            {
-                                "id": f"cf_{uuid.uuid4().hex[:8]}",
-                                "label": str(cf.get("label") or ""),
-                                "type": str(cf.get("type") or "text"),
-                                "value": str(cf.get("value") or ""),
-                            }
-                        )
+                        ftype = str(cf.get("type") or "text")
+                        entry: dict[str, Any] = {
+                            "id": f"cf_{uuid.uuid4().hex[:8]}",
+                            "label": str(cf.get("label") or ""),
+                            "type": ftype,
+                            "value": str(cf.get("value") or ""),
+                        }
+                        if ftype == "select":
+                            raw_opts = cf.get("options") if isinstance(cf.get("options"), list) else []
+                            entry["options"] = [
+                                {
+                                    "id": f"opt_{uuid.uuid4().hex[:8]}",
+                                    "label": str(o.get("label") or ""),
+                                    "color": str(o.get("color") or "#dbeafe"),
+                                }
+                                for o in raw_opts
+                                if isinstance(o, dict)
+                            ]
+                        out.append(entry)
                 return out
 
             new_group = {
