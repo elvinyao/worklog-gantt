@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from backend.errors import AppError
+from backend.core.errors import AppError
 
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -148,13 +148,12 @@ def validate_custom_fields(raw: Any) -> list[dict[str, Any]]:
         options: list[dict[str, str]] | None = None
         if ftype == "select":
             options = _validate_select_options(item.get("options"), idx)
-            if val:
-                if len(val) > MAX_SELECT_LABEL_LEN or val not in {o["label"] for o in options}:
-                    raise AppError(
-                        400,
-                        "INVALID_CUSTOM_FIELD",
-                        f"Select custom field value {val!r} does not match any option label",
-                    )
+            if val and (len(val) > MAX_SELECT_LABEL_LEN or val not in {o["label"] for o in options}):
+                raise AppError(
+                    400,
+                    "INVALID_CUSTOM_FIELD",
+                    f"Select custom field value {val!r} does not match any option label",
+                )
         elif val:
             if ftype == "date":
                 if not _DATE_RE.match(val):
@@ -165,7 +164,11 @@ def validate_custom_fields(raw: Any) -> list[dict[str, Any]]:
                     raise AppError(400, "INVALID_CUSTOM_FIELD", f"Invalid calendar date: {val!r}") from exc
             elif ftype == "datetime":
                 if not _DATETIME_RE.match(val):
-                    raise AppError(400, "INVALID_CUSTOM_FIELD", f"Invalid datetime custom field value: {val!r}")
+                    raise AppError(
+                        400,
+                        "INVALID_CUSTOM_FIELD",
+                        f"Invalid datetime custom field value: {val!r}",
+                    )
                 try:
                     datetime.fromisoformat(val)
                 except ValueError as exc:

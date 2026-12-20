@@ -1,13 +1,12 @@
-"""Unit tests for backend.scheduler pure scheduling and constraint engine."""
+"""Unit tests for backend.domain.scheduler pure scheduling and constraint engine."""
 
 from __future__ import annotations
 
 from datetime import date
 
 import pytest
-
-from backend.errors import AppError
-from backend.scheduler import (
+from backend.core.errors import AppError
+from backend.domain.scheduler import (
     apply_move,
     apply_patch_schedule,
     compact_board,
@@ -24,7 +23,6 @@ from backend.scheduler import (
     validate_board,
     working_day_diff,
 )
-
 
 DEFAULT_HOLIDAYS = {
     "2026-12-29",
@@ -123,11 +121,16 @@ def test_overlap_boundary_adjacent_valid_same_day_invalid():
     t_a = _make_task("a", start_date="2026-12-14", duration_days=3, row_index=0)
     t_b_ok = _make_task("b", start_date="2026-12-17", duration_days=2, row_index=0)
     validate_board([t_a, t_b_ok], set())
-    assert ranges_overlap(date(2026, 12, 14), date(2026, 12, 16), date(2026, 12, 17), date(2026, 12, 18)) is False
+    assert (
+        ranges_overlap(date(2026, 12, 14), date(2026, 12, 16), date(2026, 12, 17), date(2026, 12, 18))
+        is False
+    )
 
     # Task B starting Wed 12/16 (same day A ends) => INVALID (TASK_OVERLAP)
     t_b_bad = _make_task("b", start_date="2026-12-16", duration_days=2, row_index=0)
-    assert ranges_overlap(date(2026, 12, 14), date(2026, 12, 16), date(2026, 12, 16), date(2026, 12, 17)) is True
+    assert (
+        ranges_overlap(date(2026, 12, 14), date(2026, 12, 16), date(2026, 12, 16), date(2026, 12, 17)) is True
+    )
     with pytest.raises(AppError) as exc:
         validate_board([t_a, t_b_bad], set())
     assert exc.value.error_code == "TASK_OVERLAP"
@@ -154,7 +157,9 @@ def test_same_row_top_level_group_and_temp_task():
 
 def test_child_containment_and_shrinking_parent():
     g = _make_task("g1", kind="group", start_date="2026-12-14", duration_days=5, row_index=0)  # 12/14..12/18
-    c = _make_task("c1", parent_id="g1", start_date="2026-12-15", duration_days=2, lane_index=0)  # 12/15..12/16
+    c = _make_task(
+        "c1", parent_id="g1", start_date="2026-12-15", duration_days=2, lane_index=0
+    )  # 12/15..12/16
     tasks = [g, c]
     validate_board(tasks, set())
 
@@ -198,8 +203,12 @@ def test_child_containment_and_shrinking_parent():
 def test_moving_group_horizontally_shifts_children_across_holidays():
     # Group: Thu 2026-12-24, dur 4 => 12/24, 12/25, 12/28, 2027-01-04 (skips Sat/Sun + 12/29..1/1 holidays)
     g = _make_task("g1", kind="group", start_date="2026-12-24", duration_days=4, row_index=0)
-    c1 = _make_task("c1", parent_id="g1", start_date="2026-12-25", duration_days=2, lane_index=0)  # 12/25..12/28
-    c2 = _make_task("c2", parent_id="g1", start_date="2026-12-28", duration_days=2, lane_index=1)  # 12/28..2027-01-04
+    c1 = _make_task(
+        "c1", parent_id="g1", start_date="2026-12-25", duration_days=2, lane_index=0
+    )  # 12/25..12/28
+    c2 = _make_task(
+        "c2", parent_id="g1", start_date="2026-12-28", duration_days=2, lane_index=1
+    )  # 12/28..2027-01-04
     tasks = [g, c1, c2]
     validate_board(tasks, DEFAULT_HOLIDAYS)
 

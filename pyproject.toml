@@ -14,8 +14,25 @@ dependencies = [
 testpaths = ["tests"]
 pythonpath = ["."]
 
+[tool.ruff]
+target-version = "py313"
+line-length = 110
+src = ["backend", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["B008"] # FastAPI Depends(...) in function defaults
+
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
+include = ["backend", "tests"]
+
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
     "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
 ]

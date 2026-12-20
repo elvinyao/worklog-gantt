@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -14,9 +15,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from backend.config import get_holidays_path
-from backend.errors import AppError
-from backend.jp_holidays import DEFAULT_COMPANY_HOLIDAYS, JP_STATUTORY_HOLIDAYS
+from backend.core.config import get_holidays_path
+from backend.core.errors import AppError
+from backend.domain.jp_holidays import DEFAULT_COMPANY_HOLIDAYS, JP_STATUTORY_HOLIDAYS
 
 DEFAULT_HOLIDAYS_STRUCTURED: dict[str, list[dict[str, str]]] = {
     "statutory": [dict(x) for x in JP_STATUTORY_HOLIDAYS],
@@ -112,11 +113,19 @@ def parse_raw_holidays_file(raw: Any) -> dict[str, Any]:
         return build_holidays_response([], company)
     if isinstance(raw, dict):
         if "statutory" not in raw and "company" not in raw:
-            raise AppError(400, "INVALID_HOLIDAYS", "Structured holidays object must contain 'statutory' or 'company'")
+            raise AppError(
+                400,
+                "INVALID_HOLIDAYS",
+                "Structured holidays object must contain 'statutory' or 'company'",
+            )
         statutory = validate_holiday_entries(raw.get("statutory", []))
         company = validate_holiday_entries(raw.get("company", []))
         return build_holidays_response(statutory, company)
-    raise AppError(400, "INVALID_HOLIDAYS", "holidays.json must be a JSON array or {statutory, company} object")
+    raise AppError(
+        400,
+        "INVALID_HOLIDAYS",
+        "holidays.json must be a JSON array or {statutory, company} object",
+    )
 
 
 def _atomic_write_json(path: Path, data: Any) -> None:
@@ -130,10 +139,8 @@ def _atomic_write_json(path: Path, data: Any) -> None:
             os.fsync(fh.fileno())
         os.replace(tmp_name, path)
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 
@@ -387,7 +394,11 @@ def sync_google_holidays(path: Path | None = None) -> dict[str, Any]:
     except AppError:
         raise
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-        raise AppError(502, "HOLIDAY_SYNC_FAILED", f"Failed to fetch Google Calendar holidays: {exc}") from exc
+        raise AppError(
+            502,
+            "HOLIDAY_SYNC_FAILED",
+            f"Failed to fetch Google Calendar holidays: {exc}",
+        ) from exc
 
     try:
         ics_text = raw_bytes.decode("utf-8", errors="replace")

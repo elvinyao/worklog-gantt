@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import assert_error_code
 
 
 def test_daily_snapshot_dedup_and_kind_field(admin_client: TestClient):
-    # Fetching board creates today's daily snapshot once (since seeded tasks differ from 5-day-old initial snapshot)
+    # Fetching board creates today's daily snapshot once
+    # (seeded tasks differ from 5-day-old initial snapshot)
     assert admin_client.get("/api/board").status_code == 200
     snaps1 = admin_client.get("/api/snapshots").json()["snapshots"]
     daily_snaps = [s for s in snaps1 if s["kind"] == "daily"]
@@ -95,7 +95,8 @@ def test_whole_board_atomic_snapshot_restore_with_pre_restore_and_fk_remap(admin
     assert f"v{snap_id}" in pre_snap["memo"]
     assert any(t["id"] == extra_t["id"] for t in pre_snap["payload"]["tasks"])
 
-    # Verify custom_t is back, extra_t is gone, FKs safely remapped, and users/types preserved (not rolled back)
+    # Verify custom_t is back, extra_t is gone, FKs safely remapped,
+    # and users/types preserved (not rolled back)
     restored_by_id = {t["id"]: t for t in data["tasks"]}
     assert custom_t["id"] in restored_by_id
     assert extra_t["id"] not in restored_by_id
@@ -107,8 +108,14 @@ def test_whole_board_atomic_snapshot_restore_with_pre_restore_and_fk_remap(admin
 
 def test_single_task_restore_from_snapshot(app):
     with TestClient(app) as admin_c, TestClient(app) as user_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
-        assert user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
+        assert (
+            user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code
+            == 200
+        )
 
         board = admin_c.get("/api/board").json()
         target = next(t for t in board["tasks"] if t["kind"] == "task" and t["parent_id"] is None)
@@ -126,11 +133,16 @@ def test_single_task_restore_from_snapshot(app):
         )
 
         # Modify target task AND archive another task
-        assert admin_c.patch(
-            f"/api/tasks/{target['id']}", json={"name": "Mutated Name", "note": "Mutated Note"}
-        ).status_code == 200
+        assert (
+            admin_c.patch(
+                f"/api/tasks/{target['id']}", json={"name": "Mutated Name", "note": "Mutated Note"}
+            ).status_code
+            == 200
+        )
         other_temp = next(
-            t for t in board["tasks"] if t["kind"] == "task" and t["parent_id"] is None and t["id"] != target["id"]
+            t
+            for t in board["tasks"]
+            if t["kind"] == "task" and t["parent_id"] is None and t["id"] != target["id"]
         )
         assert admin_c.post(f"/api/tasks/{other_temp['id']}/archive").status_code == 200
 

@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from datetime import date, timedelta
 from typing import Any
 
-from backend.errors import AppError
+from backend.core.errors import AppError
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_DURATION_DAYS = 5000
@@ -183,7 +183,11 @@ def validate_board(tasks: list[dict[str, Any]], holidays: Iterable[str]) -> None
             c_start, c_end = spans[t["id"]]
             p_start, p_end = spans[pid]
             if c_start < p_start or c_end > p_end:
-                raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
+                raise AppError(
+                    409,
+                    "OUTSIDE_PARENT",
+                    "Child task must stay within its parent group's date range",
+                )
 
     # Check top-level overlap per row_index
     top_by_row: dict[int, list[dict[str, Any]]] = {}
@@ -255,7 +259,11 @@ def validate_tasks_scoped(
                 raise AppError(400, "PARENT_IMMUTABLE", "Parent must be a group")
             p_start, p_end = get_span(parent)
             if c_start < p_start or c_end > p_end:
-                raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
+                raise AppError(
+                    409,
+                    "OUTSIDE_PARENT",
+                    "Child task must stay within its parent group's date range",
+                )
 
     if affected_group_ids:
         for t in tasks:
@@ -264,7 +272,11 @@ def validate_tasks_scoped(
                 c_start, c_end = get_span(t)
                 p_start, p_end = get_span(by_id[pid])
                 if c_start < p_start or c_end > p_end:
-                    raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
+                    raise AppError(
+                        409,
+                        "OUTSIDE_PARENT",
+                        "Child task must stay within its parent group's date range",
+                    )
 
     for tid in affected:
         t = by_id.get(tid)

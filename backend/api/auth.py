@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
-from backend.auth import (
+from backend.core.auth import (
     SESSION_COOKIE_NAME,
     clear_session_cookie,
     create_session,
@@ -13,9 +13,9 @@ from backend.auth import (
     set_session_cookie,
     verify_password,
 )
-from backend.db import get_connection, row_to_user
-from backend.errors import AppError
-from backend.schemas import (
+from backend.core.db import get_connection, row_to_user
+from backend.core.errors import AppError
+from backend.domain.schemas import (
     LoginRequest,
     UpdateMyColorRequest,
     UpdateMyPasswordRequest,
@@ -33,7 +33,11 @@ def login(body: LoginRequest, response: Response) -> dict[str, Any]:
 
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT id, username, display_name, password_hash, role, color, chat_handle FROM users WHERE username = ?",
+            """
+            SELECT id, username, display_name, password_hash, role, color, chat_handle
+            FROM users
+            WHERE username = ?
+            """,
             (username,),
         ).fetchone()
         if row is None or not verify_password(body.password, row["password_hash"]):

@@ -6,9 +6,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from starlette.background import BackgroundTask
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from backend.auth import SESSION_COOKIE_NAME, require_admin
-from backend.backup import (
+from backend.core.auth import SESSION_COOKIE_NAME, require_admin
+from backend.core.config import today_in_tz
+from backend.core.errors import AppError
+from backend.services.backup import (
     create_temp_db_snapshot,
     export_full_json,
     list_backups,
@@ -17,8 +20,6 @@ from backend.backup import (
     restore_json_payload,
     run_rolling_backup,
 )
-from backend.config import today_in_tz
-from backend.errors import AppError
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
 
@@ -86,7 +87,7 @@ async def restore_json(
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
         upload = form.get("file")
-        if upload is None or not hasattr(upload, "read"):
+        if not isinstance(upload, StarletteUploadFile):
             raise AppError(400, "INVALID_BACKUP", "Missing backup file in multipart form")
         raw_bytes = await upload.read()
     else:

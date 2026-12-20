@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
+from backend.domain.scheduler import detect_board_conflicts, repair_board_conflicts, validate_board
 from fastapi.testclient import TestClient
-
-from backend.scheduler import detect_board_conflicts, repair_board_conflicts, validate_board
 from tests.conftest import assert_error_code
 
 
@@ -21,9 +20,9 @@ def test_detect_and_repair_conflicts_after_holiday_removal(admin_client: TestCli
     type_id = board["task_types"][0]["id"]
 
     # Set holidays 2028-06-07..2028-06-08 (Wed-Thu)
-    assert admin_client.put(
-        "/api/holidays", json={"holidays": ["2028-06-07", "2028-06-08"]}
-    ).status_code == 200
+    assert (
+        admin_client.put("/api/holidays", json={"holidays": ["2028-06-07", "2028-06-08"]}).status_code == 200
+    )
 
     # Group: Mon 2028-06-05, dur=4 -> 6/5, 6/6, 6/9 (Fri), 6/12 (Mon)
     g = admin_client.post(

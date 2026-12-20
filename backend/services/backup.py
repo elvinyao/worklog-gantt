@@ -1,16 +1,17 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import secrets
 import sqlite3
 import tempfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from backend.config import (
+from backend.core.config import (
     get_backup_retention_days,
     get_backups_dir,
     get_data_dir,
@@ -20,7 +21,7 @@ from backend.config import (
     now_iso_in_tz,
     today_in_tz,
 )
-from backend.db import (
+from backend.core.db import (
     DB_LOCK,
     ensure_db_ready,
     ensure_default_notification_channel,
@@ -30,15 +31,15 @@ from backend.db import (
     row_to_notification_channel,
     run_migrations,
 )
-from backend.errors import AppError
-from backend.holidays import (
+from backend.core.errors import AppError
+from backend.domain.holidays import (
     ensure_holidays_file,
     load_holidays_data,
     parse_raw_holidays_file,
     save_holidays,
     save_holidays_structured,
 )
-from backend.scheduler import parse_date, validate_duration
+from backend.domain.scheduler import parse_date, validate_duration
 
 _ROLLING_DB_RE = re.compile(r"^wbs-(\d{4}-\d{2}-\d{2})\.db$")
 _ROLLING_HOL_RE = re.compile(r"^holidays-(\d{4}-\d{2}-\d{2})\.json$")
@@ -63,10 +64,8 @@ def backup_sqlite_to_path(src_db: Path, dst_db: Path) -> Path:
         os.replace(tmp_name, dst_db)
         return dst_db
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 
@@ -82,10 +81,8 @@ def _atomic_copy_file(src: Path, dst: Path) -> Path:
         os.replace(tmp_name, dst)
         return dst
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
 
 
@@ -225,10 +222,8 @@ def create_temp_db_snapshot() -> Path:
             backup_sqlite_to_path(get_db_path(), tmp_path)
         return tmp_path
     except Exception:
-        try:
+        with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
         raise
 
 
@@ -249,7 +244,11 @@ def export_full_json() -> dict[str, Any]:
                 "created_at": r["created_at"],
             }
             for r in conn.execute(
-                "SELECT id, username, display_name, password_hash, role, color, chat_handle, created_at FROM users ORDER BY id ASC"
+                """
+                SELECT id, username, display_name, password_hash, role, color, chat_handle, created_at
+                FROM users
+                ORDER BY id ASC
+                """
             ).fetchall()
         ]
         task_types = [
@@ -261,7 +260,11 @@ def export_full_json() -> dict[str, Any]:
                 "sort_order": int(r["sort_order"]),
             }
             for r in conn.execute(
-                "SELECT id, name_ja, name_zh, color, sort_order FROM task_types ORDER BY sort_order ASC, id ASC"
+                """
+                SELECT id, name_ja, name_zh, color, sort_order
+                FROM task_types
+                ORDER BY sort_order ASC, id ASC
+                """
             ).fetchall()
         ]
         tasks = [
@@ -347,7 +350,9 @@ def export_full_json() -> dict[str, Any]:
                 "note": r["note"],
                 "group_reminder_enabled": bool(r["group_reminder_enabled"]),
                 "group_reminder_note": r["group_reminder_note"] or "",
-                "group_custom_fields": json.loads(r["group_custom_fields_json"]) if r["group_custom_fields_json"] else [],
+                "group_custom_fields": (
+                    json.loads(r["group_custom_fields_json"]) if r["group_custom_fields_json"] else []
+                ),
                 "children": json.loads(r["children_json"]),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
@@ -397,7 +402,7 @@ def _preserve_admin_session(
     if row is None:
         return
     admin_id = int(row[0])
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(days=get_session_ttl_days())
     conn.execute(
         "INSERT OR REPLACE INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
@@ -443,9 +448,9 @@ def restore_db_bytes(
                 }
                 if not _REQUIRED_TABLES.issubset(tables):
                     raise AppError(400, "INVALID_BACKUP", "SQLite backup is missing required tables")
-                admin_cnt = check_conn.execute(
-                    "SELECT COUNT(*) FROM users WHERE role = 'admin'"
-                ).fetchone()[0]
+                admin_cnt = check_conn.execute("SELECT COUNT(*) FROM users WHERE role = 'admin'").fetchone()[
+                    0
+                ]
                 if admin_cnt < 1:
                     raise AppError(400, "INVALID_BACKUP", "Backup must contain at least one admin user")
             finally:
@@ -473,15 +478,23 @@ def restore_db_bytes(
             mark_db_uninitialized()
             ensure_db_ready()
     finally:
-        try:
+        with contextlib.suppress(OSError):
             tmp_path.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def _validate_json_backup(
     payload: Any,
-) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict], list[dict], list[dict] | None, dict[str, Any], int]:
+) -> tuple[
+    list[dict],
+    list[dict],
+    list[dict],
+    list[dict],
+    list[dict],
+    list[dict],
+    list[dict] | None,
+    dict[str, Any],
+    int,
+]:
     if not isinstance(payload, dict):
         raise AppError(400, "INVALID_BACKUP", "Backup JSON must be an object")
     fmt_ver = payload.get("format_version")
@@ -581,7 +594,11 @@ def _validate_json_backup(
                     raise AppError(400, "INVALID_BACKUP", f"Notification channel missing field: {req}")
         notification_channels = raw_chs
 
-    raw_hol = payload.get("holidays_structured") if payload.get("holidays_structured") is not None else payload.get("holidays")
+    raw_hol = (
+        payload.get("holidays_structured")
+        if payload.get("holidays_structured") is not None
+        else payload.get("holidays")
+    )
     try:
         hol_parsed = parse_raw_holidays_file(raw_hol)
     except AppError as exc:
@@ -645,8 +662,9 @@ def restore_json_payload(
                 for u in users:
                     conn.execute(
                         """
-                        INSERT INTO users (id, username, display_name, password_hash, role, color, chat_handle, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO users (
+                            id, username, display_name, password_hash, role, color, chat_handle, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             int(u["id"]),
@@ -726,8 +744,10 @@ def restore_json_payload(
                     )
                     conn.execute(
                         """
-                        INSERT INTO snapshots (id, created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO snapshots (
+                            id, created_at, snapshot_date, created_by, created_by_name, memo, kind,
+                            payload_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             int(s["id"]),
@@ -811,7 +831,10 @@ def restore_json_payload(
                         ev_json = (
                             ch["events_json"]
                             if isinstance(ch.get("events_json"), str)
-                            else json.dumps(ch.get("events") or ["end_today", "before_end", "overdue"], ensure_ascii=False)
+                            else json.dumps(
+                                ch.get("events") or ["end_today", "before_end", "overdue"],
+                                ensure_ascii=False,
+                            )
                         )
                         conn.execute(
                             """

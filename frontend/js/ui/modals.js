@@ -1,14 +1,14 @@
 // Modal dialogs: Confirm, Task Detail/Edit, Change Password, Admin Settings (4 tabs)
 
-import { api } from './api.js';
-import { endIso, parseIsoDay } from './calendar.js';
+import { api } from '../core/api.js';
+import { endIso, parseIsoDay } from '../core/calendar.js';
 import {
   getKindLabel,
   getStatusInfo,
   getTypeName,
   t,
   translateError,
-} from './i18n.js';
+} from '../core/i18n.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);

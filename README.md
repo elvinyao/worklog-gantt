@@ -8,7 +8,7 @@ Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, an
 - **Scheduling & Keyboard UX**: Working-day scheduling with overlap & parent-containment validation, boundary flush-stop drag with silent amber container flash, arrow-key scheduling (`←/→` move, `Shift+←/→` resize, `↑/↓` row/lane), collapsible parent summary bars with completion progress, independently resizable left-table columns with double-click auto-fit, smart selection → quick-add target linkage, 1-click status cycling (`todo` → `in_progress` → `done`), combinable Member × Type × Status legend filters with shareable URL query params (`?owner=...&status=...&type=...`), and `Ctrl/Cmd + wheel` zoom / `Shift + wheel` pan.
 - **Archive, Concurrency & Snapshots**: Optimistic concurrency (`board_rev`), n8n-style archive filter (`アーカイブ済み` / `已归档`, synced to `?archived=1`) showing archived tasks read-only in a dedicated bottom section with row-level Restore / Permanent Delete and a 2-action post-archive toast (`元に戻す` / `完全削除`), automatic daily snapshots alongside manual Push snapshots, and atomic whole-board or single-task snapshot restore (automatically saving a `pre_restore` safety snapshot).
 - **Custom Fields & Confluence Reports**: Focalboard-style per-task custom properties (`text`, `url`, `date`, `datetime`, and colored `select` dropdowns with inline option search/creation, color picker, rename, and delete; managed via property-name click popovers and `+ プロパティを追加` / `+ 添加属性`, preserved in templates, snapshots, and JSON backup v2), plus a toolbar text report exporter (`レポート` / `报告`) with Unicode status symbols (`☐` / `◆` / `■`), Plain/Markdown and Confluence Wiki formats, 1-click copy, and `.txt` download.
-- **Pluggable Reminder Notifications**: Extensible notifier plugin registry (`backend/notifiers/`, built-in Mattermost Incoming Webhook using stdlib `urllib`, zero extra dependencies) with global daily schedule (`HH:MM`), unified message template, user `chat_handle` (`@mention`), per-task reminder toggle (default ON) & extra note, idempotent daily delivery (`end_today`, `before_end`, `overdue`, `start_today`), test send, and delivery logs.
+- **Pluggable Reminder Notifications**: Extensible notifier plugin registry (`backend/services/notifiers/`, built-in Mattermost Incoming Webhook using stdlib `urllib`, zero extra dependencies) with global daily schedule (`HH:MM`), unified message template, user `chat_handle` (`@mention`), per-task reminder toggle (default ON) & extra note, idempotent daily delivery (`end_today`, `before_end`, `overdue`, `start_today`), test send, and delivery logs.
 - **Structured Holidays & Conflict Repair**: Named `statutory` and `company` holidays (built-in 2025–2028 Japanese holidays), Shift_JIS / UTF-8 CSV import, 1-click Google Calendar iCal sync, and 1-click conflict repair if holiday changes cause drift.
 - **Recurring Cron Tasks & Templates**: Standard 5-field cron rules with live preview, automatic non-working-day snapping, and horizon materialization (`↻` badge), plus reusable `親タスク` + `子タスク` (`父任务` + `子任务`) templates (create/edit, save from existing `親タスク`, apply with a chosen start date).
 - **RBAC & Backups**: Admin full editing vs. read-only member access (members can customize their own color and password, and export reports), SQLite (WAL), live-reloaded `holidays.json`, daily rolling backups, and UI `.db` / portable JSON v2 backup & restore (backward-compatible with v1 backups).
@@ -69,6 +69,25 @@ See [`.env.example`](.env.example) for a ready-to-copy template:
 | `SEED_DEMO_DATA` | `true` | Seed demo members, task types, sample tasks, and initial snapshot on fresh DB |
 | `GOOGLE_HOLIDAYS_ICS_URL` | Google JP Holidays iCal URL | Optional override iCal feed URL for 1-click Google Calendar holiday sync |
 
+## Project Layout
+
+```text
+backend/
+├── main.py                  # FastAPI app entrypoint (uvicorn backend.main:app)
+├── core/                    # config, SQLite db/migrations, errors, auth
+├── domain/                  # schemas, scheduler, holidays, jp_holidays, recurring, reminders
+├── services/                # backup, notifiers/{base,mattermost}
+└── api/                     # auth, board, admin, backup, recurring, templates, notifications
+frontend/
+├── index.html
+├── styles/main.css
+└── js/
+    ├── app.js
+    ├── core/                # api.js, calendar.js, i18n.js
+    └── ui/                  # gantt.js, modals.js
+tests/                       # pytest suite
+```
+
 ## Development & Testing (`uv` + Python 3.13)
 
 Requires Python 3.13 and [`uv`](https://docs.astral.sh/uv/):
@@ -76,5 +95,8 @@ Requires Python 3.13 and [`uv`](https://docs.astral.sh/uv/):
 ```bash
 uv sync
 uv run uvicorn backend.main:app --reload
-uv run pytest
+uv run ruff check backend tests
+uv run ruff format --check backend tests
+uv run ty check backend tests
+uv run pytest -v
 ```

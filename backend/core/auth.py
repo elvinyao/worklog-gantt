@@ -3,13 +3,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import Depends, Request, Response
 
-from backend.config import get_session_ttl_days
-from backend.errors import AppError
+from backend.core.config import get_session_ttl_days
+from backend.core.errors import AppError
 
 SESSION_COOKIE_NAME = "wbs_session"
 _SCRYPT_N = 16384
@@ -55,7 +55,7 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 def create_session(conn: Any, user_id: int) -> tuple[str, str]:
     token = secrets.token_urlsafe(32)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     expires = now + timedelta(days=get_session_ttl_days())
     now_iso = now.isoformat(timespec="seconds")
     expires_iso = expires.isoformat(timespec="seconds")
@@ -82,13 +82,13 @@ def clear_session_cookie(response: Response) -> None:
 
 
 def get_current_user(request: Request) -> dict[str, Any]:
-    from backend.db import get_connection, row_to_user
+    from backend.core.db import get_connection, row_to_user
 
     token = request.cookies.get(SESSION_COOKIE_NAME)
     if not token:
         raise AppError(401, "AUTH_REQUIRED", "Authentication required")
 
-    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    now_iso = datetime.now(UTC).isoformat(timespec="seconds")
     with get_connection() as conn:
         row = conn.execute(
             """

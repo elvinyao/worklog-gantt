@@ -8,7 +8,6 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import assert_error_code
 
 
@@ -56,7 +55,11 @@ def test_rolling_backup_run_list_and_retention_pruning(admin_client: TestClient,
         assert {"filename", "size_bytes", "created_at", "kind"}.issubset(b.keys())
 
     # Downloading an actual listed backup file succeeds
-    target_db = next(fn for fn in filenames if fn.startswith("wbs-") and fn.endswith(".db") and fn != f"wbs-{recent_date}.db")
+    target_db = next(
+        fn
+        for fn in filenames
+        if fn.startswith("wbs-") and fn.endswith(".db") and fn != f"wbs-{recent_date}.db"
+    )
     dl = admin_client.get(f"/api/backup/files/{target_db}")
     assert dl.status_code == 200
     assert dl.content.startswith(b"SQLite format 3\x00")
@@ -81,8 +84,7 @@ def test_sqlite_db_download_and_restore_with_safety_backup(
     conn = sqlite3.connect(probe)
     try:
         tables = {
-            row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         }
         assert {"users", "task_types", "tasks", "snapshots"}.issubset(tables)
         db_task_count = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
@@ -137,9 +139,12 @@ def test_sqlite_db_download_and_restore_with_safety_backup(
     # Verify DB state restored cleanly (re-login if session table was replaced)
     board_check = admin_client.get("/api/board")
     if board_check.status_code == 401:
-        assert admin_client.post(
-            "/api/auth/login", json={"username": "admin", "password": "admin123"}
-        ).status_code == 200
+        assert (
+            admin_client.post(
+                "/api/auth/login", json={"username": "admin", "password": "admin123"}
+            ).status_code
+            == 200
+        )
         board_check = admin_client.get("/api/board")
     assert board_check.status_code == 200
     restored_ids = {t["id"] for t in board_check.json()["tasks"]}
@@ -149,9 +154,12 @@ def test_sqlite_db_download_and_restore_with_safety_backup(
 
 def test_json_backup_download_and_restore_both_modes(app, data_dir: Path):
     with TestClient(app) as admin_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
 
-        # Add a custom user, custom task type, custom holiday, and a snapshot so we verify everything round-trips
+        # Add custom user, task type, holiday, and snapshot to verify everything round-trips
         custom_user = admin_c.post(
             "/api/users",
             json={
@@ -166,7 +174,9 @@ def test_json_backup_download_and_restore_both_modes(app, data_dir: Path):
             "/api/task-types",
             json={"name_ja": "監査", "name_zh": "审计", "color": "#a855f7", "sort_order": 9},
         ).json()["task_type"]
-        assert admin_c.put("/api/holidays", json={"holidays": ["2028-04-29", "2028-05-03"]}).status_code == 200
+        assert (
+            admin_c.put("/api/holidays", json={"holidays": ["2028-04-29", "2028-05-03"]}).status_code == 200
+        )
         custom_task = admin_c.post(
             "/api/tasks",
             json={
@@ -195,7 +205,10 @@ def test_json_backup_download_and_restore_both_modes(app, data_dir: Path):
         assert admin_c.delete(f"/api/task-types/{custom_type['id']}").status_code == 200
         assert admin_c.delete(f"/api/users/{custom_user['id']}").status_code == 200
         assert admin_c.put("/api/holidays", json={"holidays": ["2029-01-01"]}).status_code == 200
-        assert admin_c.post("/api/snapshots", json={"memo": "Post-mutation snapshot"}).status_code in (200, 201)
+        assert admin_c.post("/api/snapshots", json={"memo": "Post-mutation snapshot"}).status_code in (
+            200,
+            201,
+        )
 
         # Invalid JSON restore rejected cleanly
         bad_json = admin_c.post("/api/backup/restore/json", json={"format_version": 999, "bad": True})
@@ -215,11 +228,16 @@ def test_json_backup_download_and_restore_both_modes(app, data_dir: Path):
 
         # Verify restored data (tasks, users, types, snapshots, holidays.json)
         board = admin_c.get("/api/board").json()
-        assert any(t["id"] == custom_task["id"] and t["note"] == "Must survive restore" for t in board["tasks"])
+        assert any(
+            t["id"] == custom_task["id"] and t["note"] == "Must survive restore" for t in board["tasks"]
+        )
         assert any(u["username"] == "restore_tester" for u in board["users"])
         assert any(tt["id"] == custom_type["id"] for tt in board["task_types"])
         assert board["holidays"] == ["2028-04-29", "2028-05-03"]
-        assert json.loads((data_dir / "holidays.json").read_text(encoding="utf-8")) == ["2028-04-29", "2028-05-03"]
+        assert json.loads((data_dir / "holidays.json").read_text(encoding="utf-8")) == [
+            "2028-04-29",
+            "2028-05-03",
+        ]
 
         snaps = admin_c.get("/api/snapshots").json()["snapshots"]
         assert any(s["id"] == snap["id"] and s["memo"] == "Before JSON backup" for s in snaps)
@@ -254,13 +272,16 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
     type_id = board["task_types"][0]["id"]
 
     # Create structured holidays, a recurring rule, a template, and an archived task
-    assert admin_client.put(
-        "/api/holidays",
-        json={
-            "statutory": [{"date": "2028-01-01", "name": "元日"}],
-            "company": [{"date": "2028-12-29", "name": "年末休暇"}],
-        },
-    ).status_code == 200
+    assert (
+        admin_client.put(
+            "/api/holidays",
+            json={
+                "statutory": [{"date": "2028-01-01", "name": "元日"}],
+                "company": [{"date": "2028-12-29", "name": "年末休暇"}],
+            },
+        ).status_code
+        == 200
+    )
 
     rec = admin_client.post(
         "/api/recurring",
@@ -282,7 +303,13 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
             "group_duration_days": 4,
             "default_owner_id": admin_id,
             "children": [
-                {"name": "Step 1", "type_id": type_id, "offset_working_days": 0, "duration_days": 2, "lane_index": 0}
+                {
+                    "name": "Step 1",
+                    "type_id": type_id,
+                    "offset_working_days": 0,
+                    "duration_days": 2,
+                    "lane_index": 0,
+                }
             ],
         },
     ).json()["template"]
@@ -314,7 +341,7 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
     assert admin_client.delete(f"/api/templates/{tpl['id']}").status_code == 200
     assert admin_client.put("/api/holidays", json={"statutory": [], "company": []}).status_code == 200
 
-    # Restore v2 payload -> everything including recurring rules, templates, archived tasks, and named holidays returns
+    # Restore v2 payload -> recurring rules, templates, archived tasks, and named holidays all return
     r_v2 = admin_client.post("/api/backup/restore/json", json=v2_payload)
     assert r_v2.status_code == 200, r_v2.text
     assert any(r["id"] == rec["id"] for r in admin_client.get("/api/recurring").json()["rules"])
@@ -324,7 +351,7 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
     assert hol_after_v2["holiday_names"]["2028-01-01"] == "元日"
     assert hol_after_v2["holiday_names"]["2028-12-29"] == "年末休暇"
 
-    # Build a legacy format_version=1 payload (no recurring_rules, no task_templates, no holidays_structured, flat holidays)
+    # Legacy format_version=1 payload (no recurring_rules, task_templates, or holidays_structured)
     v1_payload = {
         "format_version": 1,
         "exported_at": v2_payload["exported_at"],
@@ -339,10 +366,7 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
             for t in v2_payload["tasks"]
             if not t.get("archived_at")
         ],
-        "snapshots": [
-            {k: v for k, v in s.items() if k != "kind"}
-            for s in v2_payload["snapshots"]
-        ],
+        "snapshots": [{k: v for k, v in s.items() if k != "kind"} for s in v2_payload["snapshots"]],
         "holidays": ["2029-05-03", "2029-05-04"],
     }
 
@@ -351,7 +375,10 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
     assert admin_client.get("/api/holidays").json()["holidays"] == ["2029-05-03", "2029-05-04"]
     assert admin_client.get("/api/recurring").json()["rules"] == []
     assert admin_client.get("/api/templates").json()["templates"] == []
-    assert json.loads((data_dir / "holidays.json").read_text(encoding="utf-8")) == ["2029-05-03", "2029-05-04"]
+    assert json.loads((data_dir / "holidays.json").read_text(encoding="utf-8")) == [
+        "2029-05-03",
+        "2029-05-04",
+    ]
 
 
 def test_v1_sqlite_database_non_destructive_startup_migration(data_dir: Path):
@@ -411,27 +438,42 @@ def test_v1_sqlite_database_non_destructive_startup_migration(data_dir: Path):
             );
             """
         )
-        from backend.auth import hash_password
+        from backend.core.auth import hash_password
 
         conn.execute(
-            "INSERT INTO users (id, username, display_name, password_hash, role, color, created_at) VALUES (1, 'admin', 'Legacy Admin', ?, 'admin', '#e5484d', '2026-01-01T00:00:00+09:00')",
+            """
+            INSERT INTO users (id, username, display_name, password_hash, role, color, created_at)
+            VALUES (1, 'admin', 'Legacy Admin', ?, 'admin', '#e5484d', '2026-01-01T00:00:00+09:00')
+            """,
             (hash_password("admin123"),),
         )
         conn.execute(
-            "INSERT INTO task_types (id, name_ja, name_zh, color, sort_order) VALUES (1, '調査', '调查', '#8ab4f8', 0)"
-        )
-        conn.execute(
             """
-            INSERT INTO tasks (id, kind, parent_id, name, type_id, owner_id, status, note,
-                               start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at)
-            VALUES ('t_legacy', 'task', NULL, 'Legacy Task', 1, 1, 'in_progress', 'Preserved',
-                    '2028-06-05', 2, 0, 0, 1, '2026-01-01T00:00:00+09:00', '2026-01-01T00:00:00+09:00')
+            INSERT INTO task_types (id, name_ja, name_zh, color, sort_order)
+            VALUES (1, '調査', '调查', '#8ab4f8', 0)
             """
         )
         conn.execute(
             """
-            INSERT INTO snapshots (id, created_at, snapshot_date, created_by, created_by_name, memo, payload_json)
-            VALUES (1, '2026-01-01T00:00:00+09:00', '2026-01-01', 1, 'Legacy Admin', 'v1 snap', '{"tasks":[],"users":[],"task_types":[],"holidays":[]}')
+            INSERT INTO tasks (
+                id, kind, parent_id, name, type_id, owner_id, status, note,
+                start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
+            )
+            VALUES (
+                't_legacy', 'task', NULL, 'Legacy Task', 1, 1, 'in_progress', 'Preserved',
+                '2028-06-05', 2, 0, 0, 1, '2026-01-01T00:00:00+09:00', '2026-01-01T00:00:00+09:00'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO snapshots (
+                id, created_at, snapshot_date, created_by, created_by_name, memo, payload_json
+            )
+            VALUES (
+                1, '2026-01-01T00:00:00+09:00', '2026-01-01', 1, 'Legacy Admin', 'v1 snap',
+                '{"tasks":[],"users":[],"task_types":[],"holidays":[]}'
+            )
             """
         )
         conn.commit()
@@ -442,7 +484,9 @@ def test_v1_sqlite_database_non_destructive_startup_migration(data_dir: Path):
 
     migrated_app = _fresh_app()
     with TestClient(migrated_app) as tc:
-        assert tc.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
+        assert (
+            tc.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
+        )
         board = tc.get("/api/board").json()
         assert board["board_rev"] == 1
         assert any(t["id"] == "t_legacy" and t["note"] == "Preserved" for t in board["tasks"])

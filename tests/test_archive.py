@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import assert_error_code
 
 
@@ -166,8 +165,14 @@ def test_unarchive_child_repositions_on_lane_conflict_or_parent_shrink(admin_cli
 
 def test_archive_rbac_normal_user_can_list_but_cannot_mutate(app):
     with TestClient(app) as admin_c, TestClient(app) as user_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
-        assert user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
+        assert (
+            user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code
+            == 200
+        )
 
         task = admin_c.get("/api/board").json()["tasks"][0]
         assert user_c.get("/api/tasks/archived").status_code == 200
@@ -220,7 +225,8 @@ def test_board_archived_count_and_include_archived_query_param(admin_client: Tes
     assert "archived_tasks" not in b1
     assert [t["id"] for t in b1["tasks"]] == [t1["id"]]
 
-    # GET /api/board?include_archived=true returns archived_tasks separately while keeping active tasks & conflicts clean
+    # GET /api/board?include_archived=true returns archived_tasks separately
+    # while keeping active tasks & conflicts clean
     b2 = admin_client.get("/api/board?include_archived=true").json()
     assert b2["archived_count"] == 1
     assert [t["id"] for t in b2["tasks"]] == [t1["id"]]

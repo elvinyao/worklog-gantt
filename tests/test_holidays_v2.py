@@ -1,4 +1,4 @@
-"""Tests for structured holidays (statutory/company), legacy compat, CSV UTF-8/Shift_JIS import, and Google iCal sync."""
+"""Tests for structured holidays, legacy compat, CSV UTF-8/Shift_JIS import, and Google iCal sync."""
 
 from __future__ import annotations
 
@@ -7,9 +7,7 @@ import urllib.error
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import assert_error_code
-
 
 SAMPLE_ICS = """BEGIN:VCALENDAR
 VERSION:2.0
@@ -97,8 +95,10 @@ def test_holidays_csv_import_utf8_and_shift_jis(admin_client: TestClient):
     assert admin_client.put("/api/holidays", json={"statutory": [], "company": []}).status_code == 200
 
     # 1. Cabinet Office style Shift_JIS (cp932) CSV with YYYY/M/D -> auto-detects `statutory`
-    sjis_csv = "国民の祝日・休日月日,国民の祝日・休日名称\r\n2028/1/1,元日\r\n2028/2/11,建国記念の日\r\n".encode(
-        "cp932"
+    sjis_csv = (
+        "国民の祝日・休日月日,国民の祝日・休日名称\r\n2028/1/1,元日\r\n2028/2/11,建国記念の日\r\n".encode(
+            "cp932"
+        )
     )
     r_sjis = admin_client.post(
         "/api/holidays/import-csv",
@@ -143,22 +143,23 @@ def test_holidays_csv_import_utf8_and_shift_jis(admin_client: TestClient):
     assert_error_code(bad, "INVALID_CSV", 400)
 
 
-def test_holidays_google_sync_success_and_502_preserves_existing(
-    admin_client: TestClient, monkeypatch
-):
+def test_holidays_google_sync_success_and_502_preserves_existing(admin_client: TestClient, monkeypatch):
     # Seed distinct statutory + company holidays beforehand
-    assert admin_client.put(
-        "/api/holidays",
-        json={
-            "statutory": [{"date": "2026-01-01", "name": "Old Statutory"}],
-            "company": [{"date": "2027-12-29", "name": "Company Break"}],
-        },
-    ).status_code == 200
+    assert (
+        admin_client.put(
+            "/api/holidays",
+            json={
+                "statutory": [{"date": "2026-01-01", "name": "Old Statutory"}],
+                "company": [{"date": "2027-12-29", "name": "Company Break"}],
+            },
+        ).status_code
+        == 200
+    )
 
     monkeypatch.setenv("GOOGLE_HOLIDAYS_ICS_URL", "http://127.0.0.1.invalid/basic.ics")
 
     # Monkeypatch urllib.request.urlopen to return our fixture ICS
-    import backend.holidays as hol_mod
+    import backend.domain.holidays as hol_mod
 
     monkeypatch.setattr(
         hol_mod.urllib.request,

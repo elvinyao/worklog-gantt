@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -11,7 +11,7 @@ DATA_DIR = Path(_INITIAL_DATA_DIR_ENV if _INITIAL_DATA_DIR_ENV is not None else 
 _TZ_FALLBACKS = {
     "Asia/Tokyo": timezone(timedelta(hours=9)),
     "Asia/Shanghai": timezone(timedelta(hours=8)),
-    "UTC": timezone.utc,
+    "UTC": UTC,
 }
 
 
@@ -43,7 +43,7 @@ def get_tz() -> ZoneInfo | timezone:
     try:
         return ZoneInfo(name)
     except ZoneInfoNotFoundError:
-        return _TZ_FALLBACKS.get(name, timezone.utc)
+        return _TZ_FALLBACKS.get(name, UTC)
 
 
 def today_in_tz() -> date:

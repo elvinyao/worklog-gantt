@@ -7,9 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import assert_error_code
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -46,17 +44,17 @@ def test_health_and_static_assets(client: TestClient):
     index_resp = client.get("/")
     assert index_resp.status_code == 200
     assert "text/html" in index_resp.headers.get("content-type", "")
-    assert "/static/styles.css" in index_resp.text
-    assert "/static/app.js" in index_resp.text
+    assert "/static/styles/main.css" in index_resp.text
+    assert "/static/js/app.js" in index_resp.text
 
     for asset in [
-        "/static/styles.css",
-        "/static/i18n.js",
-        "/static/api.js",
-        "/static/calendar.js",
-        "/static/gantt.js",
-        "/static/modals.js",
-        "/static/app.js",
+        "/static/styles/main.css",
+        "/static/js/app.js",
+        "/static/js/core/i18n.js",
+        "/static/js/core/api.js",
+        "/static/js/core/calendar.js",
+        "/static/js/ui/gantt.js",
+        "/static/js/ui/modals.js",
     ]:
         r = client.get(asset)
         assert r.status_code == 200, f"Static asset {asset} failed: {r.status_code}"
@@ -69,7 +67,14 @@ def test_health_and_static_assets(client: TestClient):
 
 
 def test_unauthenticated_requests_return_401(client: TestClient):
-    for path in ["/api/auth/me", "/api/board", "/api/snapshots", "/api/users", "/api/task-types", "/api/holidays"]:
+    for path in [
+        "/api/auth/me",
+        "/api/board",
+        "/api/snapshots",
+        "/api/users",
+        "/api/task-types",
+        "/api/holidays",
+    ]:
         resp = client.get(path)
         assert_error_code(resp, "AUTH_REQUIRED", 401)
 
@@ -116,8 +121,14 @@ def test_login_logout_and_me(client: TestClient):
 
 def test_rbac_normal_user_allowed_and_forbidden_actions(app):
     with TestClient(app) as admin_c, TestClient(app) as user_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
-        assert user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
+        assert (
+            user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code
+            == 200
+        )
 
         # Normal user CAN read board, snapshots, users, task types, holidays
         board_r = user_c.get("/api/board")
@@ -159,12 +170,18 @@ def test_rbac_normal_user_allowed_and_forbidden_actions(app):
 
         # Verify new password works on fresh login
         with TestClient(app) as relogin_c:
-            assert relogin_c.post(
-                "/api/auth/login", json={"username": "member_a", "password": "user123"}
-            ).status_code == 401
-            assert relogin_c.post(
-                "/api/auth/login", json={"username": "member_a", "password": "newpass123"}
-            ).status_code == 200
+            assert (
+                relogin_c.post(
+                    "/api/auth/login", json={"username": "member_a", "password": "user123"}
+                ).status_code
+                == 401
+            )
+            assert (
+                relogin_c.post(
+                    "/api/auth/login", json={"username": "member_a", "password": "newpass123"}
+                ).status_code
+                == 200
+            )
 
         # Normal user gets 403 FORBIDDEN on all admin/mutation endpoints
         sample_task = board["tasks"][0]
@@ -220,7 +237,9 @@ def test_rbac_normal_user_allowed_and_forbidden_actions(app):
             user_c.get("/api/backup/db"),
             user_c.get("/api/backup/json"),
             user_c.post("/api/backup/restore/json", json={"format_version": 1}),
-            user_c.post("/api/backup/restore/db", files={"file": ("x.db", b"notadb", "application/octet-stream")}),
+            user_c.post(
+                "/api/backup/restore/db", files={"file": ("x.db", b"notadb", "application/octet-stream")}
+            ),
         ]
         for resp in forbidden_calls:
             assert_error_code(resp, "FORBIDDEN", 403)
@@ -577,7 +596,7 @@ def test_board_move_resize_group_shift_and_rollback(admin_client: TestClient):
     board_after = {t["id"]: t for t in admin_client.get("/api/board").json()["tasks"]}
     assert board_after[child["id"]]["start_date"] == "2026-12-15"
 
-    # Try shrinking parent right edge past child (duration 5 -> 2, ends 2026-12-15 < child end 2026-12-16) -> 409 OUTSIDE_PARENT
+    # Shrinking parent right edge past child (dur 5 -> 2, ends 12/15 < child end 12/16) -> 409 OUTSIDE_PARENT
     shrink_p = admin_client.put(
         "/api/board/tasks/move",
         json={
@@ -590,7 +609,8 @@ def test_board_move_resize_group_shift_and_rollback(admin_client: TestClient):
     )
     assert_error_code(shrink_p, "OUTSIDE_PARENT", 409)
 
-    # Move group forward by +2 working days (Mon 12/14 -> Wed 12/16): child MUST shift +2 working days (Tue 12/15 -> Thu 12/17)
+    # Move group forward by +2 working days (Mon 12/14 -> Wed 12/16):
+    # child MUST shift +2 working days (Tue 12/15 -> Thu 12/17)
     move_g = admin_client.put(
         "/api/board/tasks/move",
         json={
@@ -606,7 +626,8 @@ def test_board_move_resize_group_shift_and_rollback(admin_client: TestClient):
     assert tasks_by_id[group["id"]]["start_date"] == "2026-12-16"
     assert tasks_by_id[child["id"]]["start_date"] == "2026-12-17"
 
-    # PATCH group start_date with shift_children=True shifts child as well (+3 working days: Wed 12/16 -> Mon 12/21)
+    # PATCH group start_date with shift_children=True shifts child as well
+    # (+3 working days: Wed 12/16 -> Mon 12/21)
     patch_g = admin_client.patch(
         f"/api/tasks/{group['id']}",
         json={"start_date": "2026-12-21", "shift_children": True},
@@ -712,7 +733,10 @@ def test_snapshots_push_list_by_date_and_immutability(admin_client: TestClient):
 
 def test_admin_users_crud_and_guards(app):
     with TestClient(app) as admin_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
         users_list = admin_c.get("/api/users").json()["users"]
         admin_user = next(u for u in users_list if u["username"] == "admin")
 
@@ -773,7 +797,12 @@ def test_admin_users_crud_and_guards(app):
 
         # Log in as temp_user in another client
         with TestClient(app) as temp_c:
-            assert temp_c.post("/api/auth/login", json={"username": "temp_user", "password": "secret"}).status_code == 200
+            assert (
+                temp_c.post(
+                    "/api/auth/login", json={"username": "temp_user", "password": "secret"}
+                ).status_code
+                == 200
+            )
             assert temp_c.get("/api/auth/me").status_code == 200
 
             # Delete task, then delete temp_user -> succeeds and invalidates temp_user session
@@ -797,7 +826,9 @@ def test_admin_task_types_crud_and_in_use_guard(admin_client: TestClient):
     assert tt["name_zh"] == "评审"
 
     # Update type
-    upd_r = admin_client.patch(f"/api/task-types/{tt['id']}", json={"color": "#ec4899", "name_zh": "代码评审"})
+    upd_r = admin_client.patch(
+        f"/api/task-types/{tt['id']}", json={"color": "#ec4899", "name_zh": "代码评审"}
+    )
     assert upd_r.status_code == 200
     assert upd_r.json()["task_type"]["color"] == "#ec4899"
     assert upd_r.json()["task_type"]["name_zh"] == "代码评审"

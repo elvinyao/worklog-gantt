@@ -21,7 +21,7 @@ import {
   parseIsoDay,
   prevWorkingDay,
   workingDaysInclusive,
-} from './calendar.js';
+} from '../core/calendar.js';
 import {
   formatDays,
   formatMonthHeader,
@@ -30,7 +30,7 @@ import {
   getTypeName,
   getWeekdays,
   t,
-} from './i18n.js';
+} from '../core/i18n.js';
 
 const SINGLE_ROW_H = 38;
 const GROUP_HEADER_H = 36;

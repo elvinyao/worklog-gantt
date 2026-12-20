@@ -7,16 +7,16 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
 
-from backend.config import now_iso_in_tz, today_in_tz
-from backend.db import (
+from backend.core.config import now_iso_in_tz, today_in_tz
+from backend.core.db import (
     bump_board_rev,
     fetch_all_tasks,
     persist_task_layout,
     row_to_recurring_rule,
 )
-from backend.errors import AppError
-from backend.holidays import load_holidays
-from backend.scheduler import (
+from backend.core.errors import AppError
+from backend.domain.holidays import load_holidays
+from backend.domain.scheduler import (
     compact_board,
     end_date,
     is_working_day,
@@ -118,7 +118,11 @@ def parse_cron(cron_expr: str) -> ParsedCron:
         raise AppError(400, "INVALID_CRON", "Cron expression must be a string")
     parts = cron_expr.strip().split()
     if len(parts) != 5:
-        raise AppError(400, "INVALID_CRON", "Cron expression must have exactly 5 fields: minute hour dom month dow")
+        raise AppError(
+            400,
+            "INVALID_CRON",
+            "Cron expression must have exactly 5 fields: minute hour dom month dow",
+        )
 
     minutes, _ = _parse_cron_field(parts[0], 0, 59, "minute")
     hours, _ = _parse_cron_field(parts[1], 0, 23, "hour")

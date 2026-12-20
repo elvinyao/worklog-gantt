@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
@@ -13,19 +13,19 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from backend.backup import run_rolling_backup
-from backend.config import get_backups_dir, today_in_tz
-from backend.db import DB_LOCK, ensure_daily_snapshot, get_connection, init_db
-from backend.errors import AppError
-from backend.recurring import materialize_recurring_rules
-from backend.reminders import run_reminder_check
-from backend.routes_admin import router as admin_router
-from backend.routes_auth import router as auth_router
-from backend.routes_backup import router as backup_router
-from backend.routes_board import router as board_router
-from backend.routes_notifications import router as notifications_router
-from backend.routes_recurring import router as recurring_router
-from backend.routes_templates import router as templates_router
+from backend.api.admin import router as admin_router
+from backend.api.auth import router as auth_router
+from backend.api.backup import router as backup_router
+from backend.api.board import router as board_router
+from backend.api.notifications import router as notifications_router
+from backend.api.recurring import router as recurring_router
+from backend.api.templates import router as templates_router
+from backend.core.config import get_backups_dir, today_in_tz
+from backend.core.db import DB_LOCK, ensure_daily_snapshot, get_connection, init_db
+from backend.core.errors import AppError
+from backend.domain.recurring import materialize_recurring_rules
+from backend.domain.reminders import run_reminder_check
+from backend.services.backup import run_rolling_backup
 
 logger = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -35,20 +35,18 @@ def _run_daily_maintenance() -> None:
     today_file = get_backups_dir() / f"wbs-{today_in_tz().isoformat()}.db"
     if not today_file.exists():
         run_rolling_backup()
-    with DB_LOCK:
-        with get_connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            materialize_recurring_rules(conn)
-            ensure_daily_snapshot(conn)
-            conn.commit()
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        materialize_recurring_rules(conn)
+        ensure_daily_snapshot(conn)
+        conn.commit()
 
 
 def _materialize_on_startup() -> None:
-    with DB_LOCK:
-        with get_connection() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            materialize_recurring_rules(conn)
-            conn.commit()
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        materialize_recurring_rules(conn)
+        conn.commit()
 
 
 async def _daily_backup_loop() -> None:
@@ -79,7 +77,7 @@ async def _reminder_loop() -> None:
 
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
     init_db()
     _materialize_on_startup()
     backup_task = asyncio.create_task(_daily_backup_loop())
@@ -90,10 +88,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         backup_task.cancel()
         reminder_task.cancel()
         for t in (backup_task, reminder_task):
-            try:
+            with suppress(asyncio.CancelledError):
                 await t
-            except asyncio.CancelledError:
-                pass
 
 
 app = FastAPI(title="WBS Gantt Kanban", lifespan=lifespan)

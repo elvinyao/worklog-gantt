@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import assert_error_code
 
 
 def test_templates_create_validate_update_apply_and_from_group(app):
     with TestClient(app) as admin_c, TestClient(app) as user_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
-        assert user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
+        assert (
+            user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code
+            == 200
+        )
 
         # Clear holidays for predictable working-day offset math in June 2028
         assert admin_c.put("/api/holidays", json={"holidays": []}).status_code == 200
@@ -58,8 +63,20 @@ def test_templates_create_validate_update_apply_and_from_group(app):
                 "group_name": "G",
                 "group_duration_days": 6,
                 "children": [
-                    {"name": "C1", "type_id": type_ids[0], "offset_working_days": 0, "duration_days": 3, "lane_index": 0},
-                    {"name": "C2", "type_id": type_ids[1], "offset_working_days": 2, "duration_days": 2, "lane_index": 0},
+                    {
+                        "name": "C1",
+                        "type_id": type_ids[0],
+                        "offset_working_days": 0,
+                        "duration_days": 3,
+                        "lane_index": 0,
+                    },
+                    {
+                        "name": "C2",
+                        "type_id": type_ids[1],
+                        "offset_working_days": 2,
+                        "duration_days": 2,
+                        "lane_index": 0,
+                    },
                 ],
             },
         )
@@ -135,11 +152,11 @@ def test_templates_create_validate_update_apply_and_from_group(app):
 
         kids = [t for t in applied["tasks"] if t.get("parent_id") == group["id"]]
         kids_by_name = {k["name"]: k for k in kids}
-        assert kids_by_name["Spec"]["start_date"] == "2028-06-05"   # offset 0 (Mon)
+        assert kids_by_name["Spec"]["start_date"] == "2028-06-05"  # offset 0 (Mon)
         assert kids_by_name["Spec"]["lane_index"] == 0
         assert kids_by_name["Build"]["start_date"] == "2028-06-07"  # offset 2 (Wed)
         assert kids_by_name["Build"]["lane_index"] == 0
-        assert kids_by_name["QA"]["start_date"] == "2028-06-09"     # offset 4 (Fri)
+        assert kids_by_name["QA"]["start_date"] == "2028-06-09"  # offset 4 (Fri)
         assert kids_by_name["QA"]["lane_index"] == 1
         assert kids_by_name["QA"]["owner_id"] == users["member_c"]  # inherited override owner
 

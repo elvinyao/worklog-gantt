@@ -1,4 +1,4 @@
-"""Tests for task custom fields, per-task reminders, template preservation, backup v2 compat, and startup migration."""
+"""Tests for task custom fields, reminders, templates, backup v2 compat, and startup migration."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import sqlite3
 from pathlib import Path
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import _fresh_app, assert_error_code
 
 
@@ -181,9 +180,12 @@ def test_backup_v2_preserves_custom_fields_reminders_chat_handle_and_channels(ad
     users, type_ids = _ids(admin_client)
 
     # Update user chat_handle, create task with custom_fields/reminders, configure notification channel
-    assert admin_client.patch(
-        f"/api/users/{users['member_a']}", json={"chat_handle": "@member_a_mm"}
-    ).status_code == 200
+    assert (
+        admin_client.patch(
+            f"/api/users/{users['member_a']}", json={"chat_handle": "@member_a_mm"}
+        ).status_code
+        == 200
+    )
 
     t = admin_client.post(
         "/api/tasks",
@@ -222,10 +224,13 @@ def test_backup_v2_preserves_custom_fields_reminders_chat_handle_and_channels(ad
     # Mutate all of them
     assert admin_client.patch(f"/api/users/{users['member_a']}", json={"chat_handle": ""}).status_code == 200
     assert admin_client.delete(f"/api/tasks/{t['id']}").status_code == 200
-    assert admin_client.put(
-        "/api/notifications/channels/default_mattermost",
-        json={"enabled": False, "schedule_time": "10:00"},
-    ).status_code == 200
+    assert (
+        admin_client.put(
+            "/api/notifications/channels/default_mattermost",
+            json={"enabled": False, "schedule_time": "10:00"},
+        ).status_code
+        == 200
+    )
 
     # Restore backup -> everything restored accurately
     res = admin_client.post("/api/backup/restore/json", json=backup)
@@ -247,7 +252,7 @@ def test_backup_v2_preserves_custom_fields_reminders_chat_handle_and_channels(ad
     assert mm["days_before_end"] == 2
     assert mm["config"]["webhook_url"] == "https://mm.example.com/hooks/abc123"
 
-    # Backward compatibility: restore old v2 backup lacking chat_handle, custom_fields, reminder fields, notification_channels
+    # Backward compat: old v2 backup lacking chat_handle, custom_fields, reminders, channels
     legacy_v2 = {
         "format_version": 2,
         "exported_at": backup["exported_at"],
@@ -275,7 +280,7 @@ def test_backup_v2_preserves_custom_fields_reminders_chat_handle_and_channels(ad
 
 
 def test_pre_v3_sqlite_non_destructive_startup_migration(data_dir: Path):
-    """Ensure a Stage-1/v2 DB without custom_fields_json/reminder_enabled/chat_handle/notification_channels migrates cleanly."""
+    """Ensure a Stage-1/v2 DB without v3 columns and notification_channels migrates cleanly."""
     db_path = data_dir / "wbs.db"
     conn = sqlite3.connect(db_path)
     try:
@@ -338,21 +343,31 @@ def test_pre_v3_sqlite_non_destructive_startup_migration(data_dir: Path):
             );
             """
         )
-        from backend.auth import hash_password
+        from backend.core.auth import hash_password
 
         conn.execute(
-            "INSERT INTO users (id, username, display_name, password_hash, role, color, created_at) VALUES (1, 'admin', 'Admin', ?, 'admin', '#e5484d', '2026-01-01T00:00:00+09:00')",
+            """
+            INSERT INTO users (id, username, display_name, password_hash, role, color, created_at)
+            VALUES (1, 'admin', 'Admin', ?, 'admin', '#e5484d', '2026-01-01T00:00:00+09:00')
+            """,
             (hash_password("admin123"),),
         )
         conn.execute(
-            "INSERT INTO task_types (id, name_ja, name_zh, color, sort_order) VALUES (1, '調査', '调查', '#8ab4f8', 0)"
+            """
+            INSERT INTO task_types (id, name_ja, name_zh, color, sort_order)
+            VALUES (1, '調査', '调查', '#8ab4f8', 0)
+            """
         )
         conn.execute(
             """
-            INSERT INTO tasks (id, kind, parent_id, name, type_id, owner_id, status, note,
-                               start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at)
-            VALUES ('t_pre_v3', 'task', NULL, 'Pre-v3 Task', 1, 1, 'todo', '',
-                    '2028-06-05', 2, 0, 0, 1, '2026-01-01T00:00:00+09:00', '2026-01-01T00:00:00+09:00')
+            INSERT INTO tasks (
+                id, kind, parent_id, name, type_id, owner_id, status, note,
+                start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
+            )
+            VALUES (
+                't_pre_v3', 'task', NULL, 'Pre-v3 Task', 1, 1, 'todo', '',
+                '2028-06-05', 2, 0, 0, 1, '2026-01-01T00:00:00+09:00', '2026-01-01T00:00:00+09:00'
+            )
             """
         )
         conn.commit()
@@ -361,7 +376,9 @@ def test_pre_v3_sqlite_non_destructive_startup_migration(data_dir: Path):
 
     migrated_app = _fresh_app()
     with TestClient(migrated_app) as tc:
-        assert tc.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
+        assert (
+            tc.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
+        )
         board = tc.get("/api/board").json()
         assert board["board_rev"] == 5
         assert board["archived_count"] == 0
@@ -380,7 +397,8 @@ def test_select_dropdown_custom_field_crud_validation_and_persistence(admin_clie
     users, type_ids = _ids(admin_client)
     assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
 
-    # 1. Create parent group + child with `select` fields (selected value + empty value, omitted id/color defaults)
+    # 1. Create parent group + child with `select` fields
+    # (selected + empty values, omitted id/color defaults)
     g = admin_client.post(
         "/api/tasks",
         json={
@@ -469,7 +487,9 @@ def test_select_dropdown_custom_field_crud_validation_and_persistence(admin_clie
         assert_error_code(r, "INVALID_CUSTOM_FIELD", 400)
 
     # 3. Preserved across Template from-group & apply
-    tpl = admin_client.post(f"/api/templates/from-group/{g['id']}", json={"name": "Select Tpl"}).json()["template"]
+    tpl = admin_client.post(f"/api/templates/from-group/{g['id']}", json={"name": "Select Tpl"}).json()[
+        "template"
+    ]
     applied = admin_client.post(
         f"/api/templates/{tpl['id']}/apply",
         json={"start_date": "2028-07-03", "group_name": "Applied Select Group"},

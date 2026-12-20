@@ -6,8 +6,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from backend.errors import AppError
-from backend.notifiers.base import NotifierPlugin
+from backend.core.errors import AppError
+from backend.services.notifiers.base import NotifierPlugin
 
 
 def _is_valid_http_url(url: str) -> bool:

@@ -6,9 +6,9 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends
 
-from backend.auth import require_admin
-from backend.config import now_iso_in_tz, today_in_tz
-from backend.db import (
+from backend.core.auth import require_admin
+from backend.core.config import now_iso_in_tz, today_in_tz
+from backend.core.db import (
     DB_LOCK,
     fetch_all_tasks,
     fetch_all_users,
@@ -16,20 +16,20 @@ from backend.db import (
     row_to_notification_channel,
     row_to_notification_log,
 )
-from backend.errors import AppError
-from backend.holidays import load_holidays
-from backend.notifiers import get_notifier, list_plugins
-from backend.reminders import (
+from backend.core.errors import AppError
+from backend.domain.holidays import load_holidays
+from backend.domain.reminders import (
     VALID_REMINDER_EVENTS_SET,
     render_reminder_message,
     run_reminder_check,
 )
-from backend.scheduler import end_date, next_working_day, parse_date
-from backend.schemas import (
+from backend.domain.scheduler import end_date, next_working_day, parse_date
+from backend.domain.schemas import (
     NotificationChannelUpdateRequest,
     NotificationPreviewRequest,
     NotificationTestRequest,
 )
+from backend.services.notifiers import get_notifier, list_plugins
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 
@@ -74,7 +74,9 @@ def _select_sample_task(
         "duration_days": 3,
         "reminder_enabled": True,
         "reminder_note": "確認をお願いします",
-        "custom_fields": [{"id": "cf_1", "label": "Jira", "type": "url", "value": "https://example.com/issue/1"}],
+        "custom_fields": [
+            {"id": "cf_1", "label": "Jira", "type": "url", "value": "https://example.com/issue/1"}
+        ],
     }
     return synthetic, None, users_by_id.get(admin["id"], admin), e_iso
 
@@ -100,99 +102,98 @@ def update_channel(
     fields = body.model_fields_set
     now_iso = now_iso_in_tz()
 
-    with DB_LOCK:
-        with get_connection() as conn:
-            row = conn.execute(
-                "SELECT * FROM notification_channels WHERE id = ?",
-                (channel_id,),
-            ).fetchone()
-            if row is None:
-                raise AppError(404, "NOT_FOUND", f"Notification channel {channel_id} not found")
-            current = row_to_notification_channel(row)
-            plugin = get_notifier(current["plugin_type"])
+    with DB_LOCK, get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM notification_channels WHERE id = ?",
+            (channel_id,),
+        ).fetchone()
+        if row is None:
+            raise AppError(404, "NOT_FOUND", f"Notification channel {channel_id} not found")
+        current = row_to_notification_channel(row)
+        plugin = get_notifier(current["plugin_type"])
 
-            name = current["name"]
-            if "name" in fields and body.name is not None:
-                name = body.name.strip()
-                if not name:
-                    raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "Channel name cannot be empty")
+        name = current["name"]
+        if "name" in fields and body.name is not None:
+            name = body.name.strip()
+            if not name:
+                raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "Channel name cannot be empty")
 
-            enabled = current["enabled"]
-            if "enabled" in fields and body.enabled is not None:
-                enabled = bool(body.enabled)
+        enabled = current["enabled"]
+        if "enabled" in fields and body.enabled is not None:
+            enabled = bool(body.enabled)
 
-            schedule_time = current["schedule_time"]
-            if "schedule_time" in fields and body.schedule_time is not None:
-                st = str(body.schedule_time).strip()
-                if not _HHMM_RE.match(st):
-                    raise AppError(
-                        400,
-                        "INVALID_NOTIFICATION_CONFIG",
-                        f"Invalid schedule_time {st!r}, expected HH:MM (00:00-23:59)",
-                    )
-                schedule_time = st
+        schedule_time = current["schedule_time"]
+        if "schedule_time" in fields and body.schedule_time is not None:
+            st = str(body.schedule_time).strip()
+            if not _HHMM_RE.match(st):
+                raise AppError(
+                    400,
+                    "INVALID_NOTIFICATION_CONFIG",
+                    f"Invalid schedule_time {st!r}, expected HH:MM (00:00-23:59)",
+                )
+            schedule_time = st
 
-            days_before_end = current["days_before_end"]
-            if "days_before_end" in fields and body.days_before_end is not None:
-                dbe = body.days_before_end
-                if isinstance(dbe, bool) or not isinstance(dbe, int) or dbe < 1 or dbe > 30:
-                    raise AppError(
-                        400,
-                        "INVALID_NOTIFICATION_CONFIG",
-                        "days_before_end must be an integer between 1 and 30",
-                    )
-                days_before_end = dbe
+        days_before_end = current["days_before_end"]
+        if "days_before_end" in fields and body.days_before_end is not None:
+            dbe = body.days_before_end
+            if isinstance(dbe, bool) or not isinstance(dbe, int) or dbe < 1 or dbe > 30:
+                raise AppError(
+                    400,
+                    "INVALID_NOTIFICATION_CONFIG",
+                    "days_before_end must be an integer between 1 and 30",
+                )
+            days_before_end = dbe
 
-            events = current["events"]
-            if "events" in fields and body.events is not None:
-                if not isinstance(body.events, list):
-                    raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "events must be a list")
-                cleaned_events: list[str] = []
-                for ev in body.events:
-                    if not isinstance(ev, str) or ev not in VALID_REMINDER_EVENTS_SET:
-                        raise AppError(400, "INVALID_NOTIFICATION_CONFIG", f"Unknown reminder event: {ev!r}")
-                    if ev not in cleaned_events:
-                        cleaned_events.append(ev)
-                events = cleaned_events
+        events = current["events"]
+        if "events" in fields and body.events is not None:
+            if not isinstance(body.events, list):
+                raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "events must be a list")
+            cleaned_events: list[str] = []
+            for ev in body.events:
+                if not isinstance(ev, str) or ev not in VALID_REMINDER_EVENTS_SET:
+                    raise AppError(400, "INVALID_NOTIFICATION_CONFIG", f"Unknown reminder event: {ev!r}")
+                if ev not in cleaned_events:
+                    cleaned_events.append(ev)
+            events = cleaned_events
 
-            template_text = current["template_text"]
-            if "template_text" in fields and body.template_text is not None:
-                if not isinstance(body.template_text, str) or not body.template_text.strip():
-                    raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "template_text cannot be empty")
-                template_text = body.template_text
+        template_text = current["template_text"]
+        if "template_text" in fields and body.template_text is not None:
+            if not isinstance(body.template_text, str) or not body.template_text.strip():
+                raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "template_text cannot be empty")
+            template_text = body.template_text
 
-            merged_config = dict(current["config"])
-            if "config" in fields and body.config is not None:
-                if not isinstance(body.config, dict):
-                    raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "config must be an object")
-                merged_config.update(body.config)
-            validated_config = plugin.validate_config(merged_config, require_complete=enabled)
+        merged_config = dict(current["config"])
+        if "config" in fields and body.config is not None:
+            if not isinstance(body.config, dict):
+                raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "config must be an object")
+            merged_config.update(body.config)
+        validated_config = plugin.validate_config(merged_config, require_complete=enabled)
 
-            conn.execute(
-                """
+        conn.execute(
+            """
                 UPDATE notification_channels
                 SET name = ?, enabled = ?, config_json = ?, schedule_time = ?,
                     days_before_end = ?, events_json = ?, template_text = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (
-                    name,
-                    1 if enabled else 0,
-                    json.dumps(validated_config, ensure_ascii=False),
-                    schedule_time,
-                    days_before_end,
-                    json.dumps(events, ensure_ascii=False),
-                    template_text,
-                    now_iso,
-                    channel_id,
-                ),
-            )
-            conn.commit()
-            updated = conn.execute(
-                "SELECT * FROM notification_channels WHERE id = ?",
-                (channel_id,),
-            ).fetchone()
-            return {"channel": row_to_notification_channel(updated)}
+            (
+                name,
+                1 if enabled else 0,
+                json.dumps(validated_config, ensure_ascii=False),
+                schedule_time,
+                days_before_end,
+                json.dumps(events, ensure_ascii=False),
+                template_text,
+                now_iso,
+                channel_id,
+            ),
+        )
+        conn.commit()
+        updated = conn.execute(
+            "SELECT * FROM notification_channels WHERE id = ?",
+            (channel_id,),
+        ).fetchone()
+        return {"channel": row_to_notification_channel(updated)}
 
 
 @router.post("/channels/{channel_id}/preview")
@@ -221,7 +222,9 @@ def preview_channel_message(
         task_copy["reminder_note"] = body.reminder_note
 
     event_type = (body.event_type if body and body.event_type else None) or "end_today"
-    template_text = (body.template_text if body and body.template_text is not None else None) or ch["template_text"]
+    template_text = (body.template_text if body and body.template_text is not None else None) or ch[
+        "template_text"
+    ]
     board_url = str((ch["config"] or {}).get("board_url") or "")
 
     rendered = render_reminder_message(
@@ -264,26 +267,25 @@ def test_channel(
         ok, err = plugin.send(rendered, validated_config)
     except Exception as exc:
         ok, err = False, str(exc)
-    with DB_LOCK:
-        with get_connection() as conn:
-            conn.execute(
-                """
+    with DB_LOCK, get_connection() as conn:
+        conn.execute(
+            """
                 INSERT INTO notification_logs (
                     channel_id, task_id, event_type, fire_date, status,
                     message_preview, error_detail, sent_at
                 ) VALUES (?, ?, 'test', ?, ?, ?, ?, ?)
                 """,
-                (
-                    channel_id,
-                    task["id"],
-                    today_in_tz().isoformat(),
-                    "sent" if ok else "failed",
-                    rendered[:500],
-                    err[:500] if err else "",
-                    now_iso_in_tz(),
-                ),
-            )
-            conn.commit()
+            (
+                channel_id,
+                task["id"],
+                today_in_tz().isoformat(),
+                "sent" if ok else "failed",
+                rendered[:500],
+                err[:500] if err else "",
+                now_iso_in_tz(),
+            ),
+        )
+        conn.commit()
 
     if not ok:
         raise AppError(502, "NOTIFICATION_SEND_FAILED", err or "Failed to send test notification")
@@ -298,7 +300,5 @@ def run_notifications_now(_admin: dict[str, Any] = Depends(require_admin)) -> di
 @router.get("/logs")
 def get_notification_logs(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     with get_connection() as conn:
-        rows = conn.execute(
-            "SELECT * FROM notification_logs ORDER BY id DESC LIMIT 50"
-        ).fetchall()
+        rows = conn.execute("SELECT * FROM notification_logs ORDER BY id DESC LIMIT 50").fetchall()
         return {"logs": [row_to_notification_log(r) for r in rows]}

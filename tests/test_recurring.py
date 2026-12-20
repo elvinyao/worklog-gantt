@@ -5,12 +5,10 @@ from __future__ import annotations
 from datetime import date
 
 import pytest
+from backend.core.errors import AppError
+from backend.domain.recurring import parse_cron, preview_occurrences
 from fastapi.testclient import TestClient
-
-from backend.errors import AppError
-from backend.recurring import parse_cron, preview_occurrences
 from tests.conftest import assert_error_code
-
 
 # ---------------------------------------------------------------------------
 # Cron parser & occurrence snapping unit tests
@@ -35,15 +33,15 @@ def test_cron_parser_patterns_dow_0_7_and_or_semantics():
     # Range with step on dow (1-5/2 => Mon=1, Wed=3, Fri=5)
     c_mwf = parse_cron("30 8 * * 1-5/2")
     assert c_mwf.dows == frozenset({1, 3, 5})
-    assert c_mwf.matches_date(date(2028, 6, 5)) is True   # Mon
+    assert c_mwf.matches_date(date(2028, 6, 5)) is True  # Mon
     assert c_mwf.matches_date(date(2028, 6, 6)) is False  # Tue
-    assert c_mwf.matches_date(date(2028, 6, 7)) is True   # Wed
+    assert c_mwf.matches_date(date(2028, 6, 7)) is True  # Wed
 
     # Standard Vixie cron OR semantics when BOTH dom and dow are restricted
     c_or = parse_cron("0 9 15 * 1")  # 15th of month OR any Monday
-    assert c_or.matches_date(date(2028, 6, 15)) is True   # Thu 15th (dom match)
-    assert c_or.matches_date(date(2028, 6, 5)) is True    # Mon 5th (dow match)
-    assert c_or.matches_date(date(2028, 6, 6)) is False   # Tue 6th (neither)
+    assert c_or.matches_date(date(2028, 6, 15)) is True  # Thu 15th (dom match)
+    assert c_or.matches_date(date(2028, 6, 5)) is True  # Mon 5th (dow match)
+    assert c_or.matches_date(date(2028, 6, 6)) is False  # Tue 6th (neither)
 
 
 @pytest.mark.parametrize(
@@ -93,8 +91,14 @@ def test_preview_occurrences_snaps_weekend_and_holiday_to_next_working_day():
 
 def test_recurring_rules_crud_idempotent_materialize_and_archive_future(app):
     with TestClient(app) as admin_c, TestClient(app) as user_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
-        assert user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
+        assert (
+            user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code
+            == 200
+        )
 
         board = admin_c.get("/api/board").json()
         admin_id = next(u["id"] for u in board["users"] if u["username"] == "admin")
@@ -166,7 +170,9 @@ def test_recurring_rules_crud_idempotent_materialize_and_archive_future(app):
         assert mat_after_arch.json()["created_count"] == 0
 
         # PATCH rule to extend horizon (21 -> 35 days) materializes additional occurrences
-        patch_r = admin_c.patch(f"/api/recurring/{rule['id']}", json={"horizon_days": 35, "name": "Updated Prep"})
+        patch_r = admin_c.patch(
+            f"/api/recurring/{rule['id']}", json={"horizon_days": 35, "name": "Updated Prep"}
+        )
         assert patch_r.status_code == 200, patch_r.text
         assert patch_r.json()["rule"]["name"] == "Updated Prep"
         rule_tasks_after = [t for t in patch_r.json()["tasks"] if t.get("recurring_rule_id") == rule["id"]]

@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any
 
-from backend.errors import AppError
+from backend.core.errors import AppError
 
 
 class NotifierPlugin(ABC):
@@ -35,6 +35,5 @@ def get_notifier(plugin_type: str) -> NotifierPlugin:
 
 def list_plugins() -> list[dict[str, str]]:
     return [
-        {"plugin_type": p.plugin_type, "display_name": p.display_name}
-        for p in NOTIFIER_REGISTRY.values()
+        {"plugin_type": p.plugin_type, "display_name": p.display_name} for p in NOTIFIER_REGISTRY.values()
     ]

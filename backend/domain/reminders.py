@@ -6,8 +6,8 @@ from collections.abc import Iterable
 from datetime import date, datetime
 from typing import Any
 
-from backend.config import get_tz, now_iso_in_tz
-from backend.db import (
+from backend.core.config import get_tz, now_iso_in_tz
+from backend.core.db import (
     DB_LOCK,
     DEFAULT_REMINDER_TEMPLATE,
     fetch_all_tasks,
@@ -15,9 +15,9 @@ from backend.db import (
     get_connection,
     row_to_notification_channel,
 )
-from backend.holidays import load_holidays
-from backend.notifiers import get_notifier
-from backend.scheduler import is_working_day, parse_date, shift_working_days, task_span
+from backend.domain.holidays import load_holidays
+from backend.domain.scheduler import is_working_day, parse_date, shift_working_days, task_span
+from backend.services.notifiers import get_notifier
 
 VALID_REMINDER_EVENTS = ("end_today", "before_end", "overdue", "start_today")
 VALID_REMINDER_EVENTS_SET = set(VALID_REMINDER_EVENTS)
@@ -71,7 +71,12 @@ def evaluate_due_reminders(
             due.append({"task": task, "event_type": "overdue", "end_date": e_iso})
         if "end_today" in event_set and status != "done" and e_iso == today_iso:
             due.append({"task": task, "event_type": "end_today", "end_date": e_iso})
-        if "before_end" in event_set and status != "done" and target_before_end_iso and e_iso == target_before_end_iso:
+        if (
+            "before_end" in event_set
+            and status != "done"
+            and target_before_end_iso
+            and e_iso == target_before_end_iso
+        ):
             due.append({"task": task, "event_type": "before_end", "end_date": e_iso})
         if "start_today" in event_set and status == "todo" and s_iso == today_iso:
             due.append({"task": task, "event_type": "start_today", "end_date": e_iso})
@@ -202,33 +207,32 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
             preview = rendered[:500]
             sent_at = now_iso_in_tz()
 
-            with DB_LOCK:
-                with get_connection() as conn:
-                    try:
-                        conn.execute(
-                            """
+            with DB_LOCK, get_connection() as conn:
+                try:
+                    conn.execute(
+                        """
                             INSERT INTO notification_logs (
                                 channel_id, task_id, event_type, fire_date, status,
                                 message_preview, error_detail, sent_at
                             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                             """,
-                            (
-                                ch["id"],
-                                task["id"],
-                                event_type,
-                                today_iso,
-                                log_status,
-                                preview,
-                                err[:500] if err else "",
-                                sent_at,
-                            ),
-                        )
-                        conn.commit()
-                    except sqlite3.IntegrityError:
-                        # Another concurrent run already logged a 'sent' delivery for this key today
-                        skipped += 1
-                        sent_keys.add(key)
-                        continue
+                        (
+                            ch["id"],
+                            task["id"],
+                            event_type,
+                            today_iso,
+                            log_status,
+                            preview,
+                            err[:500] if err else "",
+                            sent_at,
+                        ),
+                    )
+                    conn.commit()
+                except sqlite3.IntegrityError:
+                    # Another concurrent run already logged a 'sent' delivery for this key today
+                    skipped += 1
+                    sent_keys.add(key)
+                    continue
 
             if ok:
                 sent += 1

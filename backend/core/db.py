@@ -4,12 +4,13 @@ import copy
 import json
 import sqlite3
 import threading
+from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
-from backend.config import (
+from backend.core.config import (
     get_admin_password,
     get_admin_username,
     get_backups_dir,
@@ -19,9 +20,9 @@ from backend.config import (
     now_iso_in_tz,
     today_in_tz,
 )
-from backend.errors import AppError
-from backend.holidays import ensure_holidays_file, load_holidays
-from backend.scheduler import compact_board, prev_working_day, shift_working_days, validate_board
+from backend.core.errors import AppError
+from backend.domain.holidays import ensure_holidays_file, load_holidays
+from backend.domain.scheduler import compact_board, prev_working_day, shift_working_days, validate_board
 
 DB_LOCK = threading.RLock()
 _INITIALIZED_PATHS: set[Path] = set()
@@ -268,7 +269,9 @@ def row_to_user(row: sqlite3.Row) -> dict[str, Any]:
         "display_name": row["display_name"],
         "role": row["role"],
         "color": row["color"],
-        "chat_handle": row["chat_handle"] if ("chat_handle" in keys and row["chat_handle"] is not None) else "",
+        "chat_handle": (
+            row["chat_handle"] if ("chat_handle" in keys and row["chat_handle"] is not None) else ""
+        ),
     }
 
 
@@ -316,14 +319,10 @@ def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
             else True
         ),
         "reminder_note": (
-            row["reminder_note"]
-            if ("reminder_note" in keys and row["reminder_note"] is not None)
-            else ""
+            row["reminder_note"] if ("reminder_note" in keys and row["reminder_note"] is not None) else ""
         ),
         "custom_fields": (
-            _parse_custom_fields_json(row["custom_fields_json"])
-            if "custom_fields_json" in keys
-            else []
+            _parse_custom_fields_json(row["custom_fields_json"]) if "custom_fields_json" in keys else []
         ),
     }
 
@@ -536,9 +535,7 @@ def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
     if not active_tasks:
         return None
 
-    latest = conn.execute(
-        "SELECT payload_json FROM snapshots ORDER BY id DESC LIMIT 1"
-    ).fetchone()
+    latest = conn.execute("SELECT payload_json FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
     if latest is not None:
         try:
             prev_tasks = json.loads(latest["payload_json"]).get("tasks", [])
@@ -555,8 +552,9 @@ def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
     }
     cur = conn.execute(
         """
-        INSERT INTO snapshots (created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json)
-        VALUES (?, ?, NULL, 'System', ?, 'daily', ?)
+        INSERT INTO snapshots (
+            created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
+        ) VALUES (?, ?, NULL, 'System', ?, 'daily', ?)
         """,
         (
             now_iso_in_tz(),
@@ -565,6 +563,7 @@ def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
             json.dumps(payload, ensure_ascii=False),
         ),
     )
+    assert cur.lastrowid is not None
     return int(cur.lastrowid)
 
 
@@ -591,7 +590,7 @@ def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], u
 
 
 def _seed_initial_data(conn: sqlite3.Connection) -> None:
-    from backend.auth import hash_password
+    from backend.core.auth import hash_password
 
     now_iso = now_iso_in_tz()
     admin_user = get_admin_username()
@@ -604,6 +603,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
         """,
         (admin_user, "Kang", hash_password(admin_pass), now_iso),
     )
+    assert cur.lastrowid is not None
     admin_id = int(cur.lastrowid)
 
     if not get_seed_demo_data():
@@ -624,6 +624,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             """,
             (uname, dname, phash, role, color, now_iso),
         )
+        assert c.lastrowid is not None
         user_ids[uname] = int(c.lastrowid)
 
     task_types_seed = [
@@ -638,6 +639,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "INSERT INTO task_types (name_ja, name_zh, color, sort_order) VALUES (?, ?, ?, ?)",
             (name_ja, name_zh, color, sort_order),
         )
+        assert c.lastrowid is not None
         type_ids.append(int(c.lastrowid))
 
     t_inv, t_prep, t_code, t_test = type_ids
@@ -908,8 +910,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
     }
     conn.execute(
         """
-        INSERT INTO snapshots (created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json)
-        VALUES (?, ?, ?, ?, ?, 'manual', ?)
+        INSERT INTO snapshots (
+            created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
+        ) VALUES (?, ?, ?, ?, ?, 'manual', ?)
         """,
         (
             snap_created_at,
@@ -958,7 +961,7 @@ def mark_db_uninitialized(db_path: Path | None = None) -> None:
 
 
 @contextmanager
-def get_connection() -> Iterator[sqlite3.Connection]:
+def get_connection() -> Generator[sqlite3.Connection]:
     ensure_db_ready()
     conn = _open_raw_connection(get_db_path())
     try:

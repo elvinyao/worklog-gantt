@@ -2,9 +2,9 @@
 // multi-scale view prefs, bilingual/theme switching, searchable quick-add combobox,
 // arrow-key scheduling, and Gantt coordination.
 
-import { api, setBoardRev } from './api.js';
-import { computeKeyboardMove } from './calendar.js';
-import { GanttView } from './gantt.js';
+import { api, setBoardRev } from './core/api.js';
+import { computeKeyboardMove } from './core/calendar.js';
+import { GanttView } from './ui/gantt.js';
 import {
   getLang,
   getStatusInfo,
@@ -12,7 +12,7 @@ import {
   setLang,
   t,
   translateError,
-} from './i18n.js';
+} from './core/i18n.js';
 import {
   closeAllModals,
   hasOpenModal,
@@ -23,7 +23,7 @@ import {
   openReportModal,
   openTaskModal,
   openTemplatesModal,
-} from './modals.js';
+} from './ui/modals.js';
 
 const THEME_STORAGE_KEY = 'wbs_theme';
 const VIEW_PREFS_STORAGE_KEY = 'wbs_view_prefs';

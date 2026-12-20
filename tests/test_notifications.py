@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import json
 import urllib.error
-from datetime import date
 
 from fastapi.testclient import TestClient
-
 from tests.conftest import assert_error_code
 
 
@@ -112,9 +110,12 @@ def test_notification_channels_config_validation_and_preview(admin_client: TestC
     board = admin_client.get("/api/board").json()
     users = {u["username"]: u for u in board["users"]}
     type_id = board["task_types"][0]["id"]
-    assert admin_client.patch(
-        f"/api/users/{users['member_a']['id']}", json={"chat_handle": "@alice_mm"}
-    ).status_code == 200
+    assert (
+        admin_client.patch(
+            f"/api/users/{users['member_a']['id']}", json={"chat_handle": "@alice_mm"}
+        ).status_code
+        == 200
+    )
 
     t_with_handle = admin_client.post(
         "/api/tasks",
@@ -168,7 +169,7 @@ def test_notification_channels_config_validation_and_preview(admin_client: TestC
 
 
 def test_evaluate_due_reminders_working_day_aware_and_filters():
-    from backend.reminders import evaluate_due_reminders
+    from backend.domain.reminders import evaluate_due_reminders
 
     # Today = Fri 2028-06-02; Mon 2028-06-05 is a holiday -> 1 working day ahead is Tue 2028-06-06!
     holidays = {"2028-06-05"}
@@ -195,11 +196,13 @@ def test_evaluate_due_reminders_working_day_aware_and_filters():
         }
 
     tasks = [
-        _t("t_end_today", "2028-06-01", 2, status="in_progress"),    # ends 2028-06-02 -> end_today
-        _t("t_before_end", "2028-06-02", 2, status="in_progress"),   # ends 2028-06-06 (skips Sat/Sun/Mon holiday) -> before_end (1 wd)
-        _t("t_overdue", "2028-05-30", 2, status="in_progress"),      # ends 2028-05-31 < 06-02 -> overdue
-        _t("t_start_today", "2028-06-02", 3, status="todo"),         # starts 2028-06-02 & todo -> start_today
-        _t("t_done_skip", "2028-06-01", 2, status="done"),           # done -> skipped!
+        _t("t_end_today", "2028-06-01", 2, status="in_progress"),  # ends 2028-06-02 -> end_today
+        _t(
+            "t_before_end", "2028-06-02", 2, status="in_progress"
+        ),  # ends 2028-06-06 (skips Sat/Sun/Mon holiday) -> before_end (1 wd)
+        _t("t_overdue", "2028-05-30", 2, status="in_progress"),  # ends 2028-05-31 < 06-02 -> overdue
+        _t("t_start_today", "2028-06-02", 3, status="todo"),  # starts 2028-06-02 & todo -> start_today
+        _t("t_done_skip", "2028-06-01", 2, status="done"),  # done -> skipped!
         _t("t_disabled_skip", "2028-06-01", 2, status="todo", reminder_enabled=False),  # disabled -> skipped!
     ]
 
@@ -220,8 +223,14 @@ def test_evaluate_due_reminders_working_day_aware_and_filters():
 
 def test_notifications_run_idempotency_logs_test_send_and_rbac(app, monkeypatch):
     with TestClient(app) as admin_c, TestClient(app) as user_c:
-        assert admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200
-        assert user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code == 200
+        assert (
+            admin_c.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code
+            == 200
+        )
+        assert (
+            user_c.post("/api/auth/login", json={"username": "member_a", "password": "user123"}).status_code
+            == 200
+        )
 
         # Normal user gets 403 on all /api/notifications/* routes
         for resp in [
@@ -241,7 +250,8 @@ def test_notifications_run_idempotency_logs_test_send_and_rbac(app, monkeypatch)
         admin_id = next(u["id"] for u in board["users"] if u["username"] == "admin")
         type_id = board["task_types"][0]["id"]
 
-        # Create 3 tasks: one overdue (active, reminder on), one archived overdue (must skip), one disabled reminder (must skip)
+        # Create 3 tasks: overdue (active, reminder on),
+        # archived overdue (must skip), and disabled reminder (must skip)
         t_due = admin_c.post(
             "/api/tasks",
             json={
@@ -287,25 +297,28 @@ def test_notifications_run_idempotency_logs_test_send_and_rbac(app, monkeypatch)
         )
 
         # Configure Mattermost channel enabled
-        assert admin_c.put(
-            "/api/notifications/channels/default_mattermost",
-            json={
-                "enabled": True,
-                "config": {
-                    "webhook_url": "https://mm.example.com/hooks/live",
-                    "channel": "alerts",
-                    "username": "WBS",
+        assert (
+            admin_c.put(
+                "/api/notifications/channels/default_mattermost",
+                json={
+                    "enabled": True,
+                    "config": {
+                        "webhook_url": "https://mm.example.com/hooks/live",
+                        "channel": "alerts",
+                        "username": "WBS",
+                    },
+                    "schedule_time": "09:00",
+                    "days_before_end": 1,
+                    "events": ["overdue"],
                 },
-                "schedule_time": "09:00",
-                "days_before_end": 1,
-                "events": ["overdue"],
-            },
-        ).status_code == 200
+            ).status_code
+            == 200
+        )
 
         # Capture outgoing Mattermost webhook POST requests
         sent_requests: list[dict] = []
 
-        import backend.notifiers.mattermost as mm_mod
+        import backend.services.notifiers.mattermost as mm_mod
 
         def _fake_urlopen(req, timeout=10):
             payload = json.loads(req.data.decode("utf-8"))
@@ -341,7 +354,10 @@ def test_notifications_run_idempotency_logs_test_send_and_rbac(app, monkeypatch)
         # Logs contain both the sent overdue reminder and the test dispatch
         logs = admin_c.get("/api/notifications/logs").json()["logs"]
         assert len(logs) >= 2
-        assert any(lg["event_type"] == "overdue" and lg["status"] == "sent" and lg["task_id"] == t_due["id"] for lg in logs)
+        assert any(
+            lg["event_type"] == "overdue" and lg["status"] == "sent" and lg["task_id"] == t_due["id"]
+            for lg in logs
+        )
         assert any(lg["event_type"] == "test" and lg["status"] == "sent" for lg in logs)
 
         # Network error on test send -> 502 NOTIFICATION_SEND_FAILED and logged as failed
