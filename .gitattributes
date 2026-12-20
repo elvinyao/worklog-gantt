@@ -11,6 +11,7 @@
 *.md text eol=lf
 *.sh text eol=lf
 Dockerfile text eol=lf
+Makefile text eol=lf
 uv.lock text eol=lf
 
 *.db binary

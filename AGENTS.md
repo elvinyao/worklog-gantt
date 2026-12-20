@@ -21,6 +21,7 @@ worklog-gantt/
 │       └── ui/              # gantt.js, modals.js
 ├── tests/                   # Pytest suite (isolated temp DATA_DIR per test)
 ├── pyproject.toml           # Python 3.13, uv deps, pytest, ruff, and ty configuration
+├── Makefile                 # Quality gate, dev server, git pull & Docker lifecycle automation
 ├── Dockerfile               # python:3.13-slim + uv multi-stage copy
 └── docker-compose.yml       # Single-container deployment mounting ./data:/data
 ```
@@ -35,7 +36,7 @@ worklog-gantt/
 
 ## Mandatory Quality Gate (After Every Code Change)
 
-Execute all project commands through Docker via `bash .agent/run.sh` (never run Python/uv/pytest directly on the host):
+Execute all project commands through Docker via `bash .agent/run.sh` (never run Python/uv/pytest directly on the host; `make check` and `make cleanup` automatically route through `.agent/run.sh` when present):
 
 ```bash
 bash .agent/run.sh uv run ruff check backend tests
@@ -44,5 +45,7 @@ bash .agent/run.sh uv run ty check backend tests
 bash .agent/run.sh uv run pytest -v
 bash .agent/run.sh cleanup
 ```
+
+Shortcut equivalents: `make check` (runs `lint`, `fmt-check`, `ty`, `test`) and `make cleanup`.
 
 Every check must pass with **0 errors / 0 warnings**, and `bash .agent/run.sh cleanup` must confirm zero leftover ephemeral containers, verify images, or `.cache/e2e*` data before reporting done. Sync `README.md` whenever user-facing behavior, layout, configuration, or commands change.

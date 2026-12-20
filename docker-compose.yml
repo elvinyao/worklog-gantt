@@ -1,5 +1,6 @@
 services:
   wbs-gantt:
+    image: ${IMAGE_NAME:-worklog-gantt}:${IMAGE_TAG:-latest}
     build: .
     ports:
       - "${PORT:-8000}:8000"

@@ -10,6 +10,7 @@ __pycache__/
 .pytest_cache/
 tests/
 docker-compose.yml
+Makefile
 AGENTS.md
 README.md
 .env

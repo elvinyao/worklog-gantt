@@ -17,15 +17,16 @@ Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, an
 
 ```bash
 cp .env.example .env   # optional: customize port, timezone, admin password
-docker compose up -d
+make run               # or: docker compose up -d
 ```
 
 Open <http://localhost:8000> in your browser.
 
-To stop:
+To stop or remove:
 
 ```bash
-docker compose down
+make stop              # stop container (keeps container & ./data)
+make remove            # stop and remove container & network (preserves ./data)
 ```
 
 ## Default Login Credentials
@@ -88,15 +89,34 @@ frontend/
 tests/                       # pytest suite
 ```
 
+## Makefile Commands
+
+Run `make help` to list all targets (variables `PORT`, `IMAGE_NAME`, `IMAGE_TAG`, `GIT_REMOTE`, `GIT_BRANCH` can be overridden):
+
+| Target | Action |
+| --- | --- |
+| `make sync` | Install/sync Python 3.13 dependencies via `uv` |
+| `make lint` / `make fmt` / `make fmt-check` | Run Ruff lint, auto-format+fix, or format check |
+| `make ty` | Run `ty` static type checker on `backend` and `tests` |
+| `make test` | Run `pytest -v` test suite |
+| `make check` | Full quality gate (`lint`, `fmt-check`, `ty`, `test`) |
+| `make dev` | Start local `uvicorn` dev server with `--reload` on `PORT` |
+| `make pull` | Fast-forward `git pull` on current branch |
+| `make build` / `make build-nocache` | Build Docker image from local source (cached / no-cache) |
+| `make run` (`up`) / `make stop` / `make restart` | Start, stop, or restart service container |
+| `make logs` / `make ps` (`status`) | Follow container logs or check status |
+| `make deploy` | `git pull` → rebuild image → start/recreate container |
+| `make redeploy` | Rebuild image from local source and force-recreate container |
+| `make pull-redeploy` | `git pull` → no-cache rebuild → force-recreate container |
+| `make remove` (`down`) / `make purge` | Remove container & network (`purge` also removes local image; `./data` preserved) |
+| `make cleanup` | Clean ephemeral agent/test containers, verify images, and `.cache/e2e*` |
+
 ## Development & Testing (`uv` + Python 3.13)
 
 Requires Python 3.13 and [`uv`](https://docs.astral.sh/uv/):
 
 ```bash
-uv sync
-uv run uvicorn backend.main:app --reload
-uv run ruff check backend tests
-uv run ruff format --check backend tests
-uv run ty check backend tests
-uv run pytest -v
+make sync      # or: uv sync
+make dev       # or: uv run uvicorn backend.main:app --reload
+make check     # or: uv run ruff check / format --check / ty check / pytest -v
 ```
