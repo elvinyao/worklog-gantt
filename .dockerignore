@@ -9,6 +9,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 tests/
+extension/
 docker-compose.yml
 Makefile
 AGENTS.md

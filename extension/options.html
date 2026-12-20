@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Worklog Gantt Link Preview</title>
+  <link rel="stylesheet" href="options.css" />
+</head>
+<body>
+  <main class="wrap">
+    <header class="hdr">
+      <h1 id="title">Worklog Gantt Link Preview</h1>
+      <div class="lang-switch" role="group" aria-label="Language">
+        <button type="button" class="lang-btn is-active" data-lang="ja">日本語</button>
+        <button type="button" class="lang-btn" data-lang="zh">中文</button>
+      </div>
+    </header>
+
+    <form id="sites-form" class="card">
+      <div class="field">
+        <label for="gantt-url" id="lbl-gantt">Worklog Gantt URL</label>
+        <div class="row">
+          <input id="gantt-url" type="url" placeholder="https://gantt.example.com" />
+          <span id="perm-gantt" class="badge">—</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="jira-url" id="lbl-jira">Jira URL</label>
+        <div class="row">
+          <input id="jira-url" type="url" placeholder="https://jira.example.com" />
+          <span id="perm-jira" class="badge">—</span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="confluence-url" id="lbl-conf">Confluence URL</label>
+        <div class="row">
+          <input id="confluence-url" type="url" placeholder="https://confluence.example.com" />
+          <span id="perm-conf" class="badge">—</span>
+        </div>
+      </div>
+
+      <div id="status-msg" class="status-msg" hidden></div>
+
+      <div class="actions">
+        <button type="submit" id="btn-save" class="btn primary">保存して権限を許可</button>
+        <button type="button" id="btn-clear" class="btn">クリア</button>
+      </div>
+    </form>
+  </main>
+
+  <script type="module" src="options.js"></script>
+</body>
+</html>

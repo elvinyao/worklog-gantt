@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Worklog Gantt Link Preview",
+  "version": "1.0.0",
+  "description": "Zero-PAT inline Jira and Confluence link previews inside Worklog Gantt task modals.",
+  "minimum_chrome_version": "102",
+  "permissions": ["storage", "scripting"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "host_permissions": [],
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none';"
+  }
+}

@@ -810,6 +810,7 @@ export function openTaskModal({
         valCol.appendChild(valIn);
 
         if (cf.type === 'url') {
+          row.dataset.cfType = 'url';
           const linkA = el('a', 'icon-btn icon-btn-sm cf-ext-link', '↗');
           linkA.target = '_blank';
           linkA.rel = 'noopener noreferrer';
@@ -817,12 +818,17 @@ export function openTaskModal({
           linkA.setAttribute('aria-label', t('cfOpenLink'));
           const syncLink = () => {
             const v = (cf.value || '').trim();
+            row.dataset.cfUrl = v;
             const valid = /^https?:\/\//i.test(v);
             linkA.href = valid ? v : '#';
             linkA.hidden = !valid;
           };
           syncLink();
           valIn.addEventListener('input', () => {
+            cf.value = valIn.value;
+            syncLink();
+          });
+          valIn.addEventListener('change', () => {
             cf.value = valIn.value;
             syncLink();
           });

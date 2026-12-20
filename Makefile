@@ -7,23 +7,27 @@ PORT ?= 8000
 GIT_REMOTE ?= origin
 GIT_BRANCH ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)
 UV ?= uv
+NODE ?= node
 
 ifeq ($(wildcard /.dockerenv),)
 ifneq ($(wildcard .agent/run.sh),)
 USE_AGENT_RUNNER := 1
 UV_RUN := bash .agent/run.sh $(UV)
+NODE_RUN := bash .agent/run.sh $(NODE)
 else
 USE_AGENT_RUNNER := 0
 UV_RUN := $(UV)
+NODE_RUN := $(NODE)
 endif
 else
 USE_AGENT_RUNNER := 0
 UV_RUN := $(UV)
+NODE_RUN := $(NODE)
 endif
 
 COMPOSE_ENV = IMAGE_NAME=$(IMAGE_NAME) IMAGE_TAG=$(IMAGE_TAG) PORT=$(PORT)
 
-.PHONY: help sync lint fmt fmt-check ty test check dev \
+.PHONY: help sync lint fmt fmt-check ty test test-ext check dev \
 	pull build build-nocache run up stop restart logs ps status \
 	deploy redeploy pull-redeploy remove down purge cleanup
 
@@ -53,7 +57,10 @@ ty: ## Run ty static type checker on backend and tests
 test: ## Run pytest test suite
 	$(UV_RUN) run pytest -v
 
-check: lint fmt-check ty test ## Run full quality gate (lint, fmt-check, ty, test)
+test-ext: ## Run browser extension Node unit tests
+	$(NODE_RUN) --test extension/tests/*.test.mjs
+
+check: lint fmt-check ty test test-ext ## Run full quality gate (lint, fmt-check, ty, test, test-ext)
 
 dev: ## Start local uvicorn dev server with reload on PORT
 ifeq ($(USE_AGENT_RUNNER),1)

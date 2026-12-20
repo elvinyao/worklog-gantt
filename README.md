@@ -12,6 +12,7 @@ Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, an
 - **Structured Holidays & Conflict Repair**: Named `statutory` and `company` holidays (built-in 2025–2028 Japanese holidays), Shift_JIS / UTF-8 CSV import, 1-click Google Calendar iCal sync, and 1-click conflict repair if holiday changes cause drift.
 - **Recurring Cron Tasks & Templates**: Standard 5-field cron rules with live preview, automatic non-working-day snapping, and horizon materialization (`↻` badge), plus reusable `親タスク` + `子タスク` (`父任务` + `子任务`) templates (create/edit, save from existing `親タスク`, apply with a chosen start date).
 - **RBAC & Backups**: Admin full editing vs. read-only member access (members can customize their own color and password, and export reports), SQLite (WAL), live-reloaded `holidays.json`, daily rolling backups, and UI `.db` / portable JSON v2 backup & restore (backward-compatible with v1 backups).
+- **Jira / Confluence Preview Extension**: Optional zero-build, zero-PAT MV3 Chromium extension (`extension/`, see [`extension/README.md`](extension/README.md)) that renders inline Shadow DOM previews inside the Task Detail Modal using existing browser sessions (Jira 9.4.14 latest 2 comments, Confluence 7.19.17 page title & space).
 
 ## Quick Start (Docker Compose)
 
@@ -86,6 +87,7 @@ frontend/
     ├── app.js
     ├── core/                # api.js, calendar.js, i18n.js
     └── ui/                  # gantt.js, modals.js
+extension/                   # Optional zero-build MV3 Chromium extension (Jira/Confluence preview)
 tests/                       # pytest suite
 ```
 
@@ -99,7 +101,8 @@ Run `make help` to list all targets (variables `PORT`, `IMAGE_NAME`, `IMAGE_TAG`
 | `make lint` / `make fmt` / `make fmt-check` | Run Ruff lint, auto-format+fix, or format check |
 | `make ty` | Run `ty` static type checker on `backend` and `tests` |
 | `make test` | Run `pytest -v` test suite |
-| `make check` | Full quality gate (`lint`, `fmt-check`, `ty`, `test`) |
+| `make test-ext` | Run browser extension Node unit tests (`extension/tests/*.test.mjs`) |
+| `make check` | Full quality gate (`lint`, `fmt-check`, `ty`, `test`, `test-ext`) |
 | `make dev` | Start local `uvicorn` dev server with `--reload` on `PORT` |
 | `make pull` | Fast-forward `git pull` on current branch |
 | `make build` / `make build-nocache` | Build Docker image from local source (cached / no-cache) |
