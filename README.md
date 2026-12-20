@@ -5,12 +5,13 @@ Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, an
 ## Features
 
 - **WBS Gantt & Multi-Scale Timeline**: Parent tasks (`親タスク` / `父任务`) with child lanes (`子タスク` / `子任务`) and top-level temporary tasks, `日/週/月/四半期` (`日/周/月/季度`) timeline scales with sticky month/year headers, weekend/holiday hide toggles with gap dividers, overdue outline highlight, and live floating drag date pill.
-- **Scheduling & Keyboard UX**: Working-day scheduling with overlap & parent-containment validation, boundary flush-stop drag with silent amber container flash, arrow-key scheduling (`←/→` move, `Shift+←/→` resize, `↑/↓` row/lane), collapsible parent summary bars with completion progress, independently resizable left-table columns with double-click auto-fit, smart selection → quick-add target linkage, 1-click status cycling (`todo` → `in_progress` → `done`), legend click-to-highlight filtering, and `Ctrl/Cmd + wheel` zoom / `Shift + wheel` pan.
-- **Concurrency, Archive & Snapshots**: Optimistic concurrency (`board_rev`), soft archive with 2-click confirmation and Undo (plus Archived manager), automatic daily snapshots alongside manual Push snapshots, and atomic whole-board or single-task snapshot restore (automatically saving a `pre_restore` safety snapshot).
+- **Scheduling & Keyboard UX**: Working-day scheduling with overlap & parent-containment validation, boundary flush-stop drag with silent amber container flash, arrow-key scheduling (`←/→` move, `Shift+←/→` resize, `↑/↓` row/lane), collapsible parent summary bars with completion progress, independently resizable left-table columns with double-click auto-fit, smart selection → quick-add target linkage, 1-click status cycling (`todo` → `in_progress` → `done`), combinable Member × Type × Status legend filters with shareable URL query params (`?owner=...&status=...&type=...`), and `Ctrl/Cmd + wheel` zoom / `Shift + wheel` pan.
+- **Archive, Concurrency & Snapshots**: Optimistic concurrency (`board_rev`), n8n-style archive filter (`アーカイブ済み` / `已归档`, synced to `?archived=1`) showing archived tasks read-only in a dedicated bottom section with row-level Restore / Permanent Delete and a 2-action post-archive toast (`元に戻す` / `完全削除`), automatic daily snapshots alongside manual Push snapshots, and atomic whole-board or single-task snapshot restore (automatically saving a `pre_restore` safety snapshot).
+- **Custom Fields & Confluence Reports**: Per-task free-form custom fields (`text`, `date`, `datetime`, `url` with `+ Jira` / `+ Box` / `+ Confluence` quick presets, preserved in templates, snapshots, and JSON backup v2), plus a toolbar text report exporter (`レポート` / `报告`) with Unicode status symbols (`☐` / `◆` / `■`), Plain/Markdown and Confluence Wiki formats, 1-click copy, and `.txt` download.
+- **Pluggable Reminder Notifications**: Extensible notifier plugin registry (`backend/notifiers/`, built-in Mattermost Incoming Webhook using stdlib `urllib`, zero extra dependencies) with global daily schedule (`HH:MM`), unified message template, user `chat_handle` (`@mention`), per-task reminder toggle (default ON) & extra note, idempotent daily delivery (`end_today`, `before_end`, `overdue`, `start_today`), test send, and delivery logs.
 - **Structured Holidays & Conflict Repair**: Named `statutory` and `company` holidays (built-in 2025–2028 Japanese holidays), Shift_JIS / UTF-8 CSV import, 1-click Google Calendar iCal sync, and 1-click conflict repair if holiday changes cause drift.
-- **Recurring Cron Tasks**: Standard 5-field cron rules with live preview, automatic non-working-day snapping, and horizon materialization (`↻` badge).
-- **Parent-Child Templates**: Create/edit reusable `親タスク` + `子タスク` (`父任务` + `子任务`) templates, save any existing `親タスク` as a template, and apply with a chosen start date.
-- **RBAC & Backups**: Admin full editing vs. read-only member access (members can customize their own color and password), SQLite (WAL), live-reloaded `holidays.json`, daily rolling backups, and UI `.db` / portable JSON v2 backup & restore (backward-compatible with v1 backups).
+- **Recurring Cron Tasks & Templates**: Standard 5-field cron rules with live preview, automatic non-working-day snapping, and horizon materialization (`↻` badge), plus reusable `親タスク` + `子タスク` (`父任务` + `子任务`) templates (create/edit, save from existing `親タスク`, apply with a chosen start date).
+- **RBAC & Backups**: Admin full editing vs. read-only member access (members can customize their own color and password, and export reports), SQLite (WAL), live-reloaded `holidays.json`, daily rolling backups, and UI `.db` / portable JSON v2 backup & restore (backward-compatible with v1 backups).
 
 ## Quick Start (Docker Compose)
 
@@ -44,13 +45,13 @@ Change the default passwords (or set `ADMIN_PASSWORD` in `.env` before first lau
 
 All runtime state is stored under `./data` (mounted at `/data` in the container):
 
-- `./data/wbs.db` — SQLite database (WAL mode) storing users, sessions, task types, tasks (including archived & recurring metadata), snapshots, recurring cron rules, and parent-child templates (auto-migrated non-destructively on startup).
+- `./data/wbs.db` — SQLite database (WAL mode) storing users (including `chat_handle`), sessions, task types, tasks (including archived, recurring, reminder, and custom field metadata), snapshots, recurring cron rules, parent-child templates, and notification channels/logs (auto-migrated non-destructively on startup).
 - `./data/holidays.json` — Named `{statutory, company}` holiday store (also backward-compatible with legacy flat `["YYYY-MM-DD"]` arrays). Editable in Admin Settings (UI, CSV, Google sync, or raw JSON) or directly on the host; external edits take effect immediately.
 
 ## Backups & Restore
 
 - **Automatic daily rolling backups**: Saved in `./data/backups/` as `wbs-YYYY-MM-DD.db` and `holidays-YYYY-MM-DD.json`. Old backups are pruned automatically after `BACKUP_RETENTION_DAYS` (default `30`).
-- **UI Backup & Restore**: Admins can open **Admin Settings → Backup & Restore** to run an on-demand rolling backup, download a consistent SQLite `.db` or portable JSON export (`format_version: 2`, covering tasks, archived items, snapshots, recurring rules, templates, and named holidays), download rolling backup files, or upload `.db` / `.json` (supports both v1 and v2 JSON formats) to restore with an automatic pre-restore safety backup.
+- **UI Backup & Restore**: Admins can open **Admin Settings → Backup & Restore** to run an on-demand rolling backup, download a consistent SQLite `.db` or portable JSON export (`format_version: 2`, covering users/handles, tasks, custom fields, reminders, archived items, snapshots, recurring rules, templates, notification channels, and named holidays), download rolling backup files, or upload `.db` / `.json` (supports both v1 and v2 JSON formats) to restore with an automatic pre-restore safety backup.
 
 ## Environment Variables
 

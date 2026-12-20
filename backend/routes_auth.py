@@ -33,7 +33,7 @@ def login(body: LoginRequest, response: Response) -> dict[str, Any]:
 
     with get_connection() as conn:
         row = conn.execute(
-            "SELECT id, username, display_name, password_hash, role, color FROM users WHERE username = ?",
+            "SELECT id, username, display_name, password_hash, role, color, chat_handle FROM users WHERE username = ?",
             (username,),
         ).fetchone()
         if row is None or not verify_password(body.password, row["password_hash"]):
@@ -73,7 +73,7 @@ def update_my_color(
         conn.execute("UPDATE users SET color = ? WHERE id = ?", (color, user["id"]))
         conn.commit()
         row = conn.execute(
-            "SELECT id, username, display_name, role, color FROM users WHERE id = ?",
+            "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
             (user["id"],),
         ).fetchone()
         return {"user": row_to_user(row)}

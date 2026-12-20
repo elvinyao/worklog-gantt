@@ -12,6 +12,7 @@ from backend.db import (
     DB_LOCK,
     bump_board_rev,
     check_expected_rev,
+    count_archived_tasks,
     ensure_daily_snapshot,
     fetch_all_task_types,
     fetch_all_tasks,
@@ -47,6 +48,7 @@ from backend.schemas import (
     TaskCreateRequest,
     TaskMoveRequest,
     TaskPatchRequest,
+    validate_custom_fields,
     validate_status,
 )
 
@@ -121,7 +123,10 @@ def _pick_non_overlapping_lane(
 
 
 @router.get("/board")
-def get_board(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def get_board(
+    include_archived: bool = Query(default=False),
+    _user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
     hol_data = load_holidays_data()
     with DB_LOCK:
         with get_connection() as conn:
@@ -131,8 +136,10 @@ def get_board(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, An
             users = fetch_all_users(conn)
             task_types = fetch_all_task_types(conn)
             board_rev = get_board_rev(conn)
+            archived_count = count_archived_tasks(conn)
+            archived_tasks = fetch_archived_tasks(conn) if include_archived else None
     conflicts = detect_board_conflicts(tasks, hol_data["holidays"])
-    return {
+    resp: dict[str, Any] = {
         "tasks": tasks,
         "users": users,
         "task_types": task_types,
@@ -143,7 +150,11 @@ def get_board(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, An
         "timezone": get_tz_name(),
         "board_rev": board_rev,
         "conflicts": conflicts,
+        "archived_count": archived_count,
     }
+    if include_archived:
+        resp["archived_tasks"] = archived_tasks or []
+    return resp
 
 
 @router.post("/board/repair")
@@ -198,6 +209,9 @@ def create_task(
         raise AppError(400, "INVALID_INPUT", "Task name is required")
     status = validate_status(body.status)
     duration_days = validate_duration(body.duration_days)
+    custom_fields = validate_custom_fields(body.custom_fields)
+    reminder_enabled = bool(body.reminder_enabled)
+    reminder_note = body.reminder_note or ""
 
     if body.kind == "group" and body.parent_id is not None:
         raise AppError(400, "PARENT_IMMUTABLE", "Group cannot have a parent_id")
@@ -257,6 +271,9 @@ def create_task(
                 "lanes": 1,
                 "recurring_rule_id": None,
                 "occurrence_date": None,
+                "reminder_enabled": reminder_enabled,
+                "reminder_note": reminder_note,
+                "custom_fields": custom_fields,
             }
             tasks.append(new_task)
             validate_tasks_scoped(tasks, holidays, {task_id})
@@ -266,8 +283,10 @@ def create_task(
                 """
                 INSERT INTO tasks (
                     id, kind, parent_id, name, type_id, owner_id, status, note,
-                    start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    start_date, duration_days, row_index, lane_index, lanes,
+                    reminder_enabled, reminder_note, custom_fields_json,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_task["id"],
@@ -283,6 +302,9 @@ def create_task(
                     new_task["row_index"],
                     new_task["lane_index"],
                     new_task["lanes"],
+                    1 if reminder_enabled else 0,
+                    reminder_note,
+                    json.dumps(custom_fields, ensure_ascii=False),
                     now_iso,
                     now_iso,
                 ),
@@ -354,6 +376,18 @@ def patch_task(
             if "note" in fields and body.note is not None:
                 note = body.note
 
+            reminder_enabled = target.get("reminder_enabled", True)
+            if "reminder_enabled" in fields and body.reminder_enabled is not None:
+                reminder_enabled = bool(body.reminder_enabled)
+
+            reminder_note = target.get("reminder_note", "")
+            if "reminder_note" in fields and body.reminder_note is not None:
+                reminder_note = body.reminder_note
+
+            custom_fields = target.get("custom_fields", [])
+            if "custom_fields" in fields:
+                custom_fields = validate_custom_fields(body.custom_fields)
+
             if "duration_days" in fields and body.duration_days is not None:
                 dur_val = validate_duration(body.duration_days)
             else:
@@ -384,10 +418,23 @@ def patch_task(
             conn.execute(
                 """
                 UPDATE tasks
-                SET name = ?, type_id = ?, owner_id = ?, status = ?, note = ?, updated_at = ?
+                SET name = ?, type_id = ?, owner_id = ?, status = ?, note = ?,
+                    reminder_enabled = ?, reminder_note = ?, custom_fields_json = ?,
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (name, type_id, owner_id, status, note, now_iso, task_id),
+                (
+                    name,
+                    type_id,
+                    owner_id,
+                    status,
+                    note,
+                    1 if reminder_enabled else 0,
+                    reminder_note,
+                    json.dumps(custom_fields, ensure_ascii=False),
+                    now_iso,
+                    task_id,
+                ),
             )
             if updated_tasks is not None:
                 persist_task_layout(conn, updated_tasks, now_iso)
@@ -431,7 +478,11 @@ def move_task(
             board_rev = bump_board_rev(conn)
             ensure_daily_snapshot(conn)
             conn.commit()
-            return {"tasks": fetch_all_tasks(conn), "board_rev": board_rev}
+            return {
+                "tasks": fetch_all_tasks(conn),
+                "board_rev": board_rev,
+                "archived_count": count_archived_tasks(conn),
+            }
 
 
 @router.post("/tasks/{task_id}/archive")
@@ -479,6 +530,7 @@ def archive_task(
                 "archive_batch_id": batch_id,
                 "tasks": fetch_all_tasks(conn),
                 "board_rev": board_rev,
+                "archived_count": count_archived_tasks(conn),
             }
 
 
@@ -502,7 +554,9 @@ def unarchive_task(
                 """
                 SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
                        start_date, duration_days, row_index, lane_index, lanes,
-                       recurring_rule_id, occurrence_date, archived_at, archive_batch_id
+                       recurring_rule_id, occurrence_date,
+                       reminder_enabled, reminder_note, custom_fields_json,
+                       archived_at, archive_batch_id
                 FROM tasks
                 WHERE id = ? AND archived_at IS NOT NULL
                 """,
@@ -532,7 +586,8 @@ def unarchive_task(
                         """
                         SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
                                start_date, duration_days, row_index, lane_index, lanes,
-                               recurring_rule_id, occurrence_date
+                               recurring_rule_id, occurrence_date,
+                               reminder_enabled, reminder_note, custom_fields_json
                         FROM tasks
                         WHERE parent_id = ? AND archived_at IS NOT NULL AND archive_batch_id = ?
                         ORDER BY lane_index ASC, start_date ASC, id ASC
@@ -608,6 +663,7 @@ def unarchive_task(
                 "restored_ids": restored_ids,
                 "tasks": fetch_all_tasks(conn),
                 "board_rev": board_rev,
+                "archived_count": count_archived_tasks(conn),
             }
 
 
@@ -634,7 +690,11 @@ def delete_task(
             board_rev = bump_board_rev(conn)
             ensure_daily_snapshot(conn)
             conn.commit()
-            return {"tasks": fetch_all_tasks(conn), "board_rev": board_rev}
+            return {
+                "tasks": fetch_all_tasks(conn),
+                "board_rev": board_rev,
+                "archived_count": count_archived_tasks(conn),
+            }
 
 
 @router.get("/snapshots")
@@ -747,6 +807,9 @@ def _normalize_task_for_compare(t: dict[str, Any]) -> dict[str, Any]:
         "row_index": int(t.get("row_index", 0)),
         "lane_index": int(t.get("lane_index", 0)),
         "lanes": int(t.get("lanes", 1)),
+        "reminder_enabled": bool(t.get("reminder_enabled", True)),
+        "reminder_note": str(t.get("reminder_note") or ""),
+        "custom_fields": t.get("custom_fields") if isinstance(t.get("custom_fields"), list) else [],
     }
 
 
@@ -770,6 +833,10 @@ def _remap_task_fks(
     t["row_index"] = int(t.get("row_index", 0))
     t["lane_index"] = int(t.get("lane_index", 0))
     t["lanes"] = int(t.get("lanes", 1))
+    t["reminder_enabled"] = bool(t.get("reminder_enabled", True))
+    t["reminder_note"] = str(t.get("reminder_note") or "")
+    cfs = t.get("custom_fields")
+    t["custom_fields"] = cfs if isinstance(cfs, list) else []
     return t
 
 
@@ -864,8 +931,9 @@ def restore_snapshot(
                         id, kind, parent_id, name, type_id, owner_id, status, note,
                         start_date, duration_days, row_index, lane_index, lanes,
                         archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
+                        reminder_enabled, reminder_note, custom_fields_json,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         t["id"],
@@ -883,6 +951,9 @@ def restore_snapshot(
                         int(t["lanes"]),
                         t.get("recurring_rule_id"),
                         t.get("occurrence_date"),
+                        1 if t.get("reminder_enabled", True) else 0,
+                        str(t.get("reminder_note") or ""),
+                        json.dumps(t.get("custom_fields") or [], ensure_ascii=False),
                         now_iso,
                         now_iso,
                     ),
@@ -1016,8 +1087,9 @@ def restore_single_task_from_snapshot(
                         id, kind, parent_id, name, type_id, owner_id, status, note,
                         start_date, duration_days, row_index, lane_index, lanes,
                         archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
+                        reminder_enabled, reminder_note, custom_fields_json,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item["id"],
@@ -1035,6 +1107,9 @@ def restore_single_task_from_snapshot(
                         int(item["lanes"]),
                         item.get("recurring_rule_id"),
                         item.get("occurrence_date"),
+                        1 if item.get("reminder_enabled", True) else 0,
+                        str(item.get("reminder_note") or ""),
+                        json.dumps(item.get("custom_fields") or [], ensure_ascii=False),
                         now_iso,
                         now_iso,
                     ),

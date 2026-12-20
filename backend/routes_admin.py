@@ -30,6 +30,7 @@ from backend.schemas import (
     TaskTypePatchRequest,
     UserCreateRequest,
     UserPatchRequest,
+    normalize_chat_handle,
     validate_hex_color,
     validate_role,
 )
@@ -54,6 +55,7 @@ def create_user(
         raise AppError(400, "INVALID_INPUT", "username, display_name, and password are required")
     role = validate_role(body.role)
     color = validate_hex_color(body.color)
+    chat_handle = normalize_chat_handle(body.chat_handle)
     now_iso = now_iso_in_tz()
 
     with DB_LOCK:
@@ -61,17 +63,17 @@ def create_user(
             try:
                 cur = conn.execute(
                     """
-                    INSERT INTO users (username, display_name, password_hash, role, color, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO users (username, display_name, password_hash, role, color, chat_handle, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (username, display_name, hash_password(body.password), role, color, now_iso),
+                    (username, display_name, hash_password(body.password), role, color, chat_handle, now_iso),
                 )
                 uid = int(cur.lastrowid)
                 conn.commit()
             except sqlite3.IntegrityError as exc:
                 raise AppError(409, "USER_EXISTS", f"Username {username!r} already exists") from exc
             row = conn.execute(
-                "SELECT id, username, display_name, role, color FROM users WHERE id = ?",
+                "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
                 (uid,),
             ).fetchone()
             return {"user": row_to_user(row)}
@@ -87,7 +89,7 @@ def patch_user(
     with DB_LOCK:
         with get_connection() as conn:
             row = conn.execute(
-                "SELECT id, username, display_name, role, color FROM users WHERE id = ?",
+                "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
                 (user_id,),
             ).fetchone()
             if row is None:
@@ -114,19 +116,23 @@ def patch_user(
             if "color" in fields and body.color is not None:
                 color = validate_hex_color(body.color)
 
+            chat_handle = row["chat_handle"] or ""
+            if "chat_handle" in fields:
+                chat_handle = normalize_chat_handle(body.chat_handle)
+
             if "password" in fields and body.password:
                 conn.execute(
-                    "UPDATE users SET display_name = ?, role = ?, color = ?, password_hash = ? WHERE id = ?",
-                    (display_name, role, color, hash_password(body.password), user_id),
+                    "UPDATE users SET display_name = ?, role = ?, color = ?, chat_handle = ?, password_hash = ? WHERE id = ?",
+                    (display_name, role, color, chat_handle, hash_password(body.password), user_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE users SET display_name = ?, role = ?, color = ? WHERE id = ?",
-                    (display_name, role, color, user_id),
+                    "UPDATE users SET display_name = ?, role = ?, color = ?, chat_handle = ? WHERE id = ?",
+                    (display_name, role, color, chat_handle, user_id),
                 )
             conn.commit()
             updated = conn.execute(
-                "SELECT id, username, display_name, role, color FROM users WHERE id = ?",
+                "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
                 (user_id,),
             ).fetchone()
             return {"user": row_to_user(updated)}

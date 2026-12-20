@@ -115,7 +115,8 @@ export const api = {
     }),
 
   // Board & Tasks (send X-Board-Rev on board mutations for optimistic concurrency)
-  getBoard: () => request('/api/board'),
+  getBoard: ({ includeArchived = false } = {}) =>
+    request(includeArchived ? '/api/board?include_archived=true' : '/api/board'),
   createTask: (payload) =>
     request('/api/tasks', { method: 'POST', body: payload, sendRev: true }),
   updateTask: (taskId, payload) =>
@@ -246,6 +247,28 @@ export const api = {
       body: payload,
       sendRev: true,
     }),
+
+  // Notifications / Reminders (Admin)
+  listNotificationPlugins: () => request('/api/notifications/plugins'),
+  listNotificationChannels: () => request('/api/notifications/channels'),
+  updateNotificationChannel: (channelId, payload) =>
+    request(`/api/notifications/channels/${encodeURIComponent(channelId)}`, {
+      method: 'PUT',
+      body: payload,
+    }),
+  previewNotification: (channelId, payload = {}) =>
+    request(`/api/notifications/channels/${encodeURIComponent(channelId)}/preview`, {
+      method: 'POST',
+      body: payload,
+    }),
+  testNotification: (channelId, payload = {}) =>
+    request(`/api/notifications/channels/${encodeURIComponent(channelId)}/test`, {
+      method: 'POST',
+      body: payload,
+    }),
+  runNotificationsNow: () =>
+    request('/api/notifications/run', { method: 'POST' }),
+  listNotificationLogs: () => request('/api/notifications/logs'),
 
   // Backup & Restore (Admin)
   listBackups: () => request('/api/backup/list'),

@@ -23,9 +23,11 @@ from backend.config import (
 from backend.db import (
     DB_LOCK,
     ensure_db_ready,
+    ensure_default_notification_channel,
     get_board_rev,
     get_connection,
     mark_db_uninitialized,
+    row_to_notification_channel,
     run_migrations,
 )
 from backend.errors import AppError
@@ -243,10 +245,11 @@ def export_full_json() -> dict[str, Any]:
                 "password_hash": r["password_hash"],
                 "role": r["role"],
                 "color": r["color"],
+                "chat_handle": r["chat_handle"] or "",
                 "created_at": r["created_at"],
             }
             for r in conn.execute(
-                "SELECT id, username, display_name, password_hash, role, color, created_at FROM users ORDER BY id ASC"
+                "SELECT id, username, display_name, password_hash, role, color, chat_handle, created_at FROM users ORDER BY id ASC"
             ).fetchall()
         ]
         task_types = [
@@ -280,6 +283,9 @@ def export_full_json() -> dict[str, Any]:
                 "archive_batch_id": r["archive_batch_id"],
                 "recurring_rule_id": r["recurring_rule_id"],
                 "occurrence_date": r["occurrence_date"],
+                "reminder_enabled": bool(r["reminder_enabled"]),
+                "reminder_note": r["reminder_note"] or "",
+                "custom_fields": json.loads(r["custom_fields_json"]) if r["custom_fields_json"] else [],
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
@@ -288,6 +294,7 @@ def export_full_json() -> dict[str, Any]:
                 SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
                        start_date, duration_days, row_index, lane_index, lanes,
                        archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
+                       reminder_enabled, reminder_note, custom_fields_json,
                        created_at, updated_at
                 FROM tasks
                 ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END, row_index ASC, lane_index ASC, id ASC
@@ -338,11 +345,18 @@ def export_full_json() -> dict[str, Any]:
                 "group_duration_days": int(r["group_duration_days"]),
                 "default_owner_id": int(r["default_owner_id"]) if r["default_owner_id"] is not None else None,
                 "note": r["note"],
+                "group_reminder_enabled": bool(r["group_reminder_enabled"]),
+                "group_reminder_note": r["group_reminder_note"] or "",
+                "group_custom_fields": json.loads(r["group_custom_fields_json"]) if r["group_custom_fields_json"] else [],
                 "children": json.loads(r["children_json"]),
                 "created_at": r["created_at"],
                 "updated_at": r["updated_at"],
             }
             for r in conn.execute("SELECT * FROM task_templates ORDER BY created_at ASC, id ASC").fetchall()
+        ]
+        notification_channels = [
+            row_to_notification_channel(r)
+            for r in conn.execute("SELECT * FROM notification_channels ORDER BY id ASC").fetchall()
         ]
 
     return {
@@ -355,6 +369,7 @@ def export_full_json() -> dict[str, Any]:
         "snapshots": snapshots,
         "recurring_rules": recurring_rules,
         "task_templates": task_templates,
+        "notification_channels": notification_channels,
         "holidays": hol_data["holidays"],
         "holidays_structured": {
             "statutory": hol_data["statutory"],
@@ -466,7 +481,7 @@ def restore_db_bytes(
 
 def _validate_json_backup(
     payload: Any,
-) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict], list[dict], dict[str, Any], int]:
+) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict], list[dict], list[dict] | None, dict[str, Any], int]:
     if not isinstance(payload, dict):
         raise AppError(400, "INVALID_BACKUP", "Backup JSON must be an object")
     fmt_ver = payload.get("format_version")
@@ -553,6 +568,19 @@ def _validate_json_backup(
             if req not in tpl or tpl[req] is None:
                 raise AppError(400, "INVALID_BACKUP", f"Task template missing field: {req}")
 
+    notification_channels: list[dict] | None = None
+    if "notification_channels" in payload and payload["notification_channels"] is not None:
+        raw_chs = payload["notification_channels"]
+        if not isinstance(raw_chs, list):
+            raise AppError(400, "INVALID_BACKUP", "Invalid notification_channels field")
+        for ch in raw_chs:
+            if not isinstance(ch, dict):
+                raise AppError(400, "INVALID_BACKUP", "Invalid notification_channel entry")
+            for req in ("id", "plugin_type", "name"):
+                if req not in ch or ch[req] is None:
+                    raise AppError(400, "INVALID_BACKUP", f"Notification channel missing field: {req}")
+        notification_channels = raw_chs
+
     raw_hol = payload.get("holidays_structured") if payload.get("holidays_structured") is not None else payload.get("holidays")
     try:
         hol_parsed = parse_raw_holidays_file(raw_hol)
@@ -567,7 +595,17 @@ def _validate_json_backup(
         except (TypeError, ValueError):
             board_rev = 1
 
-    return users, task_types, tasks, snapshots, recurring_rules, task_templates, hol_parsed, board_rev
+    return (
+        users,
+        task_types,
+        tasks,
+        snapshots,
+        recurring_rules,
+        task_templates,
+        notification_channels,
+        hol_parsed,
+        board_rev,
+    )
 
 
 def restore_json_payload(
@@ -576,9 +614,17 @@ def restore_json_payload(
     session_token: str | None = None,
     current_user: dict[str, Any] | None = None,
 ) -> None:
-    users, task_types, tasks, snapshots, recurring_rules, task_templates, hol_parsed, board_rev = _validate_json_backup(
-        payload
-    )
+    (
+        users,
+        task_types,
+        tasks,
+        snapshots,
+        recurring_rules,
+        task_templates,
+        notification_channels,
+        hol_parsed,
+        board_rev,
+    ) = _validate_json_backup(payload)
     ensure_db_ready()
     now_iso = now_iso_in_tz()
 
@@ -599,8 +645,8 @@ def restore_json_payload(
                 for u in users:
                     conn.execute(
                         """
-                        INSERT INTO users (id, username, display_name, password_hash, role, color, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO users (id, username, display_name, password_hash, role, color, chat_handle, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             int(u["id"]),
@@ -609,6 +655,7 @@ def restore_json_payload(
                             str(u["password_hash"]),
                             str(u["role"]),
                             str(u["color"]),
+                            str(u.get("chat_handle") or "").strip().lstrip("@"),
                             str(u.get("created_at") or now_iso),
                         ),
                     )
@@ -630,14 +677,20 @@ def restore_json_payload(
 
                 ordered_tasks = sorted(tasks, key=lambda x: 0 if x.get("parent_id") is None else 1)
                 for t in ordered_tasks:
+                    cf_json = (
+                        t["custom_fields_json"]
+                        if isinstance(t.get("custom_fields_json"), str)
+                        else json.dumps(t.get("custom_fields") or [], ensure_ascii=False)
+                    )
                     conn.execute(
                         """
                         INSERT INTO tasks (
                             id, kind, parent_id, name, type_id, owner_id, status, note,
                             start_date, duration_days, row_index, lane_index, lanes,
                             archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
+                            reminder_enabled, reminder_note, custom_fields_json,
                             created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(t["id"]),
@@ -657,6 +710,9 @@ def restore_json_payload(
                             t.get("archive_batch_id"),
                             t.get("recurring_rule_id"),
                             t.get("occurrence_date"),
+                            1 if t.get("reminder_enabled", True) else 0,
+                            str(t.get("reminder_note") or ""),
+                            cf_json,
                             str(t.get("created_at") or now_iso),
                             str(t.get("updated_at") or now_iso),
                         ),
@@ -715,12 +771,18 @@ def restore_json_payload(
                         if isinstance(tpl.get("children_json"), str)
                         else json.dumps(tpl.get("children", []), ensure_ascii=False)
                     )
+                    gcf_json = (
+                        tpl["group_custom_fields_json"]
+                        if isinstance(tpl.get("group_custom_fields_json"), str)
+                        else json.dumps(tpl.get("group_custom_fields") or [], ensure_ascii=False)
+                    )
                     conn.execute(
                         """
                         INSERT INTO task_templates (
                             id, name, group_name, group_duration_days, default_owner_id,
-                            note, children_json, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            note, group_reminder_enabled, group_reminder_note, group_custom_fields_json,
+                            children_json, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(tpl["id"]),
@@ -729,11 +791,49 @@ def restore_json_payload(
                             int(tpl["group_duration_days"]),
                             int(tpl["default_owner_id"]) if tpl.get("default_owner_id") is not None else None,
                             str(tpl.get("note") or ""),
+                            1 if tpl.get("group_reminder_enabled", True) else 0,
+                            str(tpl.get("group_reminder_note") or ""),
+                            gcf_json,
                             cjson,
                             str(tpl.get("created_at") or now_iso),
                             str(tpl.get("updated_at") or now_iso),
                         ),
                     )
+
+                if notification_channels is not None:
+                    conn.execute("DELETE FROM notification_channels")
+                    for ch in notification_channels:
+                        cfg_json = (
+                            ch["config_json"]
+                            if isinstance(ch.get("config_json"), str)
+                            else json.dumps(ch.get("config") or {}, ensure_ascii=False)
+                        )
+                        ev_json = (
+                            ch["events_json"]
+                            if isinstance(ch.get("events_json"), str)
+                            else json.dumps(ch.get("events") or ["end_today", "before_end", "overdue"], ensure_ascii=False)
+                        )
+                        conn.execute(
+                            """
+                            INSERT INTO notification_channels (
+                                id, plugin_type, name, enabled, config_json, schedule_time,
+                                days_before_end, events_json, template_text, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                str(ch["id"]),
+                                str(ch["plugin_type"]),
+                                str(ch["name"]),
+                                1 if ch.get("enabled", False) else 0,
+                                cfg_json,
+                                str(ch.get("schedule_time") or "09:00"),
+                                int(ch.get("days_before_end", 1)),
+                                ev_json,
+                                str(ch.get("template_text") or ""),
+                                str(ch.get("updated_at") or now_iso),
+                            ),
+                        )
+                    ensure_default_notification_channel(conn)
 
                 conn.execute(
                     "INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', ?)",

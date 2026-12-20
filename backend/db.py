@@ -26,6 +26,20 @@ from backend.scheduler import compact_board, prev_working_day, shift_working_day
 DB_LOCK = threading.RLock()
 _INITIALIZED_PATHS: set[Path] = set()
 
+DEFAULT_REMINDER_TEMPLATE = (
+    "**[{event}] {task_name}**\n"
+    "親タスク: {parent_name} | 担当: {owner_mention} | 期間: {start_date} 〜 {end_date}"
+    "{reminder_note_line}{links_line}"
+)
+
+DEFAULT_MATTERMOST_CONFIG = {
+    "webhook_url": "",
+    "channel": "",
+    "username": "WBS Bot",
+    "icon_emoji": "",
+    "board_url": "",
+}
+
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -39,6 +53,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
     color TEXT NOT NULL,
+    chat_handle TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -76,6 +91,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     archive_batch_id TEXT NULL,
     recurring_rule_id TEXT NULL,
     occurrence_date TEXT NULL,
+    reminder_enabled INTEGER NOT NULL DEFAULT 1,
+    reminder_note TEXT NOT NULL DEFAULT '',
+    custom_fields_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE,
@@ -120,21 +138,74 @@ CREATE TABLE IF NOT EXISTS task_templates (
     group_duration_days INTEGER NOT NULL CHECK (group_duration_days >= 1),
     default_owner_id INTEGER NULL,
     note TEXT NOT NULL DEFAULT '',
+    group_reminder_enabled INTEGER NOT NULL DEFAULT 1,
+    group_reminder_note TEXT NOT NULL DEFAULT '',
+    group_custom_fields_json TEXT NOT NULL DEFAULT '[]',
     children_json TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (default_owner_id) REFERENCES users(id) ON DELETE SET NULL
 );
 
+CREATE TABLE IF NOT EXISTS notification_channels (
+    id TEXT PRIMARY KEY,
+    plugin_type TEXT NOT NULL,
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    schedule_time TEXT NOT NULL DEFAULT '09:00',
+    days_before_end INTEGER NOT NULL DEFAULT 1,
+    events_json TEXT NOT NULL DEFAULT '["end_today","before_end","overdue"]',
+    template_text TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notification_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    fire_date TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('sent', 'failed')),
+    message_preview TEXT NOT NULL DEFAULT '',
+    error_detail TEXT NOT NULL DEFAULT '',
+    sent_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_date ON snapshots(snapshot_date DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_notif_logs_sent_at ON notification_logs(id DESC);
 """
+
+
+def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
+    cnt = conn.execute("SELECT COUNT(*) FROM notification_channels").fetchone()[0]
+    if cnt == 0:
+        conn.execute(
+            """
+            INSERT INTO notification_channels (
+                id, plugin_type, name, enabled, config_json, schedule_time,
+                days_before_end, events_json, template_text, updated_at
+            ) VALUES (?, 'mattermost', 'Mattermost', 0, ?, '09:00', 1, ?, ?, ?)
+            """,
+            (
+                "default_mattermost",
+                json.dumps(DEFAULT_MATTERMOST_CONFIG, ensure_ascii=False),
+                json.dumps(["end_today", "before_end", "overdue"]),
+                DEFAULT_REMINDER_TEMPLATE,
+                now_iso_in_tz(),
+            ),
+        )
 
 
 def run_migrations(conn: sqlite3.Connection) -> None:
     """Non-destructive schema upgrades for existing databases."""
     conn.executescript(SCHEMA_SQL)
+
+    user_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+    if "chat_handle" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN chat_handle TEXT NOT NULL DEFAULT ''")
 
     task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
     for col_name, col_def in (
@@ -142,6 +213,9 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         ("archive_batch_id", "TEXT NULL"),
         ("recurring_rule_id", "TEXT NULL"),
         ("occurrence_date", "TEXT NULL"),
+        ("reminder_enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("reminder_note", "TEXT NOT NULL DEFAULT ''"),
+        ("custom_fields_json", "TEXT NOT NULL DEFAULT '[]'"),
     ):
         if col_name not in task_cols:
             conn.execute(f"ALTER TABLE tasks ADD COLUMN {col_name} {col_def}")
@@ -149,6 +223,15 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
     if "kind" not in snap_cols:
         conn.execute("ALTER TABLE snapshots ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'")
+
+    tpl_cols = {row[1] for row in conn.execute("PRAGMA table_info(task_templates)").fetchall()}
+    for col_name, col_def in (
+        ("group_reminder_enabled", "INTEGER NOT NULL DEFAULT 1"),
+        ("group_reminder_note", "TEXT NOT NULL DEFAULT ''"),
+        ("group_custom_fields_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ):
+        if col_name not in tpl_cols:
+            conn.execute(f"ALTER TABLE task_templates ADD COLUMN {col_name} {col_def}")
 
     conn.execute(
         """
@@ -158,7 +241,15 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_archived ON tasks(archived_at)")
+    conn.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_notif_idempotent
+        ON notification_logs(channel_id, task_id, event_type, fire_date)
+        WHERE status = 'sent' AND event_type != 'test'
+        """
+    )
     conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
+    ensure_default_notification_channel(conn)
 
 
 def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
@@ -170,12 +261,14 @@ def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
 
 
 def row_to_user(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": int(row["id"]),
         "username": row["username"],
         "display_name": row["display_name"],
         "role": row["role"],
         "color": row["color"],
+        "chat_handle": row["chat_handle"] if ("chat_handle" in keys and row["chat_handle"] is not None) else "",
     }
 
 
@@ -187,6 +280,16 @@ def row_to_task_type(row: sqlite3.Row) -> dict[str, Any]:
         "color": row["color"],
         "sort_order": int(row["sort_order"]),
     }
+
+
+def _parse_custom_fields_json(raw: str | None) -> list[dict[str, str]]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except (ValueError, TypeError):
+        return []
 
 
 def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
@@ -207,6 +310,21 @@ def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
         "lanes": int(row["lanes"]),
         "recurring_rule_id": row["recurring_rule_id"] if "recurring_rule_id" in keys else None,
         "occurrence_date": row["occurrence_date"] if "occurrence_date" in keys else None,
+        "reminder_enabled": (
+            bool(row["reminder_enabled"])
+            if ("reminder_enabled" in keys and row["reminder_enabled"] is not None)
+            else True
+        ),
+        "reminder_note": (
+            row["reminder_note"]
+            if ("reminder_note" in keys and row["reminder_note"] is not None)
+            else ""
+        ),
+        "custom_fields": (
+            _parse_custom_fields_json(row["custom_fields_json"])
+            if "custom_fields_json" in keys
+            else []
+        ),
     }
 
 
@@ -238,6 +356,7 @@ def row_to_snapshot_full(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def row_to_template(row: sqlite3.Row) -> dict[str, Any]:
+    keys = row.keys()
     return {
         "id": row["id"],
         "name": row["name"],
@@ -245,6 +364,21 @@ def row_to_template(row: sqlite3.Row) -> dict[str, Any]:
         "group_duration_days": int(row["group_duration_days"]),
         "default_owner_id": int(row["default_owner_id"]) if row["default_owner_id"] is not None else None,
         "note": row["note"],
+        "group_reminder_enabled": (
+            bool(row["group_reminder_enabled"])
+            if ("group_reminder_enabled" in keys and row["group_reminder_enabled"] is not None)
+            else True
+        ),
+        "group_reminder_note": (
+            row["group_reminder_note"]
+            if ("group_reminder_note" in keys and row["group_reminder_note"] is not None)
+            else ""
+        ),
+        "group_custom_fields": (
+            _parse_custom_fields_json(row["group_custom_fields_json"])
+            if "group_custom_fields_json" in keys
+            else []
+        ),
         "children": json.loads(row["children_json"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
@@ -268,9 +402,46 @@ def row_to_recurring_rule(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def row_to_notification_channel(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        cfg = json.loads(row["config_json"]) if row["config_json"] else {}
+    except (ValueError, TypeError):
+        cfg = {}
+    try:
+        events = json.loads(row["events_json"]) if row["events_json"] else []
+    except (ValueError, TypeError):
+        events = []
+    return {
+        "id": row["id"],
+        "plugin_type": row["plugin_type"],
+        "name": row["name"],
+        "enabled": bool(row["enabled"]),
+        "config": cfg if isinstance(cfg, dict) else {},
+        "schedule_time": row["schedule_time"],
+        "days_before_end": int(row["days_before_end"]),
+        "events": events if isinstance(events, list) else [],
+        "template_text": row["template_text"],
+        "updated_at": row["updated_at"],
+    }
+
+
+def row_to_notification_log(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "channel_id": row["channel_id"],
+        "task_id": row["task_id"],
+        "event_type": row["event_type"],
+        "fire_date": row["fire_date"],
+        "status": row["status"],
+        "message_preview": row["message_preview"],
+        "error_detail": row["error_detail"],
+        "sent_at": row["sent_at"],
+    }
+
+
 def fetch_all_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT id, username, display_name, role, color FROM users ORDER BY id ASC"
+        "SELECT id, username, display_name, role, color, chat_handle FROM users ORDER BY id ASC"
     ).fetchall()
     return [row_to_user(r) for r in rows]
 
@@ -288,7 +459,8 @@ def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         """
         SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
                start_date, duration_days, row_index, lane_index, lanes,
-               recurring_rule_id, occurrence_date
+               recurring_rule_id, occurrence_date,
+               reminder_enabled, reminder_note, custom_fields_json
         FROM tasks
         WHERE archived_at IS NULL
         ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END,
@@ -303,13 +475,19 @@ def fetch_archived_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
         """
         SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
                start_date, duration_days, row_index, lane_index, lanes,
-               recurring_rule_id, occurrence_date, archived_at, archive_batch_id
+               recurring_rule_id, occurrence_date,
+               reminder_enabled, reminder_note, custom_fields_json,
+               archived_at, archive_batch_id
         FROM tasks
         WHERE archived_at IS NOT NULL
         ORDER BY archived_at DESC, id ASC
         """
     ).fetchall()
     return [row_to_archived_task(r) for r in rows]
+
+
+def count_archived_tasks(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) FROM tasks WHERE archived_at IS NOT NULL").fetchone()[0])
 
 
 def get_board_rev(conn: sqlite3.Connection) -> int:
@@ -421,8 +599,8 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
 
     cur = conn.execute(
         """
-        INSERT INTO users (username, display_name, password_hash, role, color, created_at)
-        VALUES (?, ?, ?, 'admin', '#e5484d', ?)
+        INSERT INTO users (username, display_name, password_hash, role, color, chat_handle, created_at)
+        VALUES (?, ?, ?, 'admin', '#e5484d', '', ?)
         """,
         (admin_user, "Kang", hash_password(admin_pass), now_iso),
     )
@@ -441,8 +619,8 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
     for uname, dname, phash, role, color in demo_members:
         c = conn.execute(
             """
-            INSERT INTO users (username, display_name, password_hash, role, color, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO users (username, display_name, password_hash, role, color, chat_handle, created_at)
+            VALUES (?, ?, ?, ?, ?, '', ?)
             """,
             (uname, dname, phash, role, color, now_iso),
         )

@@ -17,8 +17,10 @@ import {
   closeAllModals,
   hasOpenModal,
   openAdminModal,
+  openConfirmModal,
   openPasswordModal,
   openRecurringModal,
+  openReportModal,
   openTaskModal,
   openTemplatesModal,
 } from './modals.js';
@@ -50,6 +52,8 @@ const state = {
   user: null,
   board: {
     tasks: [],
+    archived_tasks: [],
+    archived_count: 0,
     users: [],
     task_types: [],
     holidays: [],
@@ -62,6 +66,7 @@ const state = {
   activeSnapshot: null, // null = live editing; object = read-only snapshot with payload
   selectedTaskId: null,
   legendFilter: null, // null | { typeId: number|null, status: string|null, ownerId: number|null }
+  showArchived: false,
   urlFiltersLoaded: false,
   scale:
     savedPrefs?.scale && ['day', 'week', 'month', 'quarter'].includes(savedPrefs.scale)
@@ -111,6 +116,8 @@ function getEffectiveBoard() {
   if (state.activeSnapshot?.payload) {
     return {
       tasks: state.activeSnapshot.payload.tasks || [],
+      archived_tasks: [],
+      archived_count: 0,
       users: state.activeSnapshot.payload.users || [],
       task_types: state.activeSnapshot.payload.task_types || [],
       holidays: state.activeSnapshot.payload.holidays || [],
@@ -133,7 +140,7 @@ function formatTimestamp(ts, fallbackDate) {
   return String(ts).replace('T', ' ').slice(0, 16);
 }
 
-function showToast(message, type = 'info', action = null) {
+function showToast(message, type = 'info', actions = null) {
   const root = $('toast-root');
   if (!root) return;
   const toast = document.createElement('div');
@@ -152,22 +159,33 @@ function showToast(message, type = 'info', action = null) {
     setTimeout(() => toast.remove(), 220);
   };
 
-  if (action && action.label && action.onClick) {
-    const actBtn = document.createElement('button');
-    actBtn.type = 'button';
-    actBtn.className = 'toast-action-btn';
-    actBtn.textContent = action.label;
-    actBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      dismiss();
-      action.onClick();
-    });
-    toast.appendChild(actBtn);
+  const actionList = Array.isArray(actions)
+    ? actions.filter((a) => a && a.label && a.onClick)
+    : actions && actions.label && actions.onClick
+      ? [actions]
+      : [];
+
+  if (actionList.length > 0) {
+    const actsWrap = document.createElement('div');
+    actsWrap.className = 'toast-actions';
+    for (const act of actionList) {
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = `toast-action-btn${act.danger ? ' toast-action-danger' : ''}`;
+      actBtn.textContent = act.label;
+      actBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismiss();
+        act.onClick();
+      });
+      actsWrap.appendChild(actBtn);
+    }
+    toast.appendChild(actsWrap);
   }
 
   toast.addEventListener('click', dismiss);
   root.appendChild(toast);
-  setTimeout(dismiss, action ? 8000 : 4200);
+  setTimeout(dismiss, actionList.length > 0 ? 8500 : 4200);
 }
 
 function handleApiError(err, fallbackShowToast = true) {
@@ -481,6 +499,7 @@ function enterLoginScreen() {
   state.activeSnapshot = null;
   state.selectedTaskId = null;
   state.legendFilter = null;
+  state.showArchived = false;
   state.urlFiltersLoaded = false;
   state.suggestedTarget = null;
   // IMPORTANT: Do NOT touch window.location.search so shared filter URLs survive login!
@@ -496,6 +515,7 @@ async function enterAppShell(user) {
   state.activeSnapshot = null;
   state.selectedTaskId = null;
   state.legendFilter = null;
+  state.showArchived = false;
   state.urlFiltersLoaded = false;
   state.suggestedTarget = null;
   $('login-screen').hidden = true;
@@ -508,12 +528,19 @@ async function enterAppShell(user) {
 
 async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
   try {
+    if (!state.urlFiltersLoaded) {
+      state.showArchived = parseShowArchivedFromUrl();
+    }
     const [boardRes, snapRes] = await Promise.all([
-      api.getBoard(),
+      api.getBoard({ includeArchived: state.showArchived }),
       api.listSnapshots(),
     ]);
     state.board = {
       tasks: boardRes.tasks || [],
+      archived_tasks: state.showArchived ? boardRes.archived_tasks || [] : [],
+      archived_count: Number.isInteger(boardRes.archived_count)
+        ? boardRes.archived_count
+        : (boardRes.archived_tasks?.length ?? 0),
       users: boardRes.users || [],
       task_types: boardRes.task_types || [],
       holidays: boardRes.holidays || [],
@@ -799,6 +826,11 @@ function normalizeLegendFilter(f) {
   return { typeId, status, ownerId };
 }
 
+function parseShowArchivedFromUrl() {
+  const raw = new URLSearchParams(window.location.search).get('archived');
+  return raw === '1' || raw === 'true';
+}
+
 function parseFilterFromUrl(board) {
   const params = new URLSearchParams(window.location.search);
   const users = board.users || [];
@@ -864,6 +896,12 @@ function syncFilterToUrl() {
     params.delete('type');
   }
 
+  if (state.showArchived) {
+    params.set('archived', '1');
+  } else {
+    params.delete('archived');
+  }
+
   const qs = params.toString();
   const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
   const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -907,9 +945,22 @@ function toggleLegendFilter(dim, value) {
 
 function clearLegendFilter() {
   state.legendFilter = null;
+  state.showArchived = false;
   syncFilterToUrl();
   renderLegend();
-  gantt?.setLegendFilter(null);
+  syncGanttData();
+}
+
+async function toggleShowArchived() {
+  if (state.activeSnapshot !== null) return;
+  state.showArchived = !state.showArchived;
+  syncFilterToUrl();
+  renderLegend();
+  if (state.showArchived) {
+    await loadBoardAndSnapshots({ fitToToday: false });
+  } else {
+    syncGanttData();
+  }
 }
 
 function renderLegend() {
@@ -985,6 +1036,26 @@ function renderLegend() {
   }
 
   bar.append(typesWrap, statusWrap, ownersWrap);
+
+  if (state.activeSnapshot === null) {
+    const archWrap = document.createElement('div');
+    archWrap.className = 'legend-group legend-archived-group';
+    const archBtn = document.createElement('button');
+    archBtn.type = 'button';
+    archBtn.id = 'btn-filter-archived';
+    archBtn.className = `legend-item legend-filter-btn${state.showArchived ? ' is-active' : ''}`;
+    archBtn.dataset.filterKind = 'archived';
+    archBtn.setAttribute('aria-pressed', String(state.showArchived));
+    archBtn.title = t('archivedFilterTooltip');
+    const count = Number(state.board.archived_count) || 0;
+    archBtn.textContent =
+      count > 0
+        ? `${t('archivedFilterLabel')} (${count})`
+        : t('archivedFilterLabel');
+    archBtn.addEventListener('click', toggleShowArchived);
+    archWrap.appendChild(archBtn);
+    bar.appendChild(archWrap);
+  }
 }
 
 function syncGanttData() {
@@ -993,6 +1064,7 @@ function syncGanttData() {
   gantt.setData(board, {
     canEdit: canEditBoard(),
     canRestoreSingleTask: isAdmin() && state.activeSnapshot !== null,
+    showArchived: state.showArchived && state.activeSnapshot === null,
     selectedTaskId: state.selectedTaskId,
     hideWeekends: state.hideWeekends,
     hideHolidays: state.hideHolidays,
@@ -1003,46 +1075,110 @@ function syncGanttData() {
 // ---------------------------------------------------------------------------
 // Actions (Detail, Delete, Move, Status Cycle, Arrow-Key Scheduling, Snapshots)
 // ---------------------------------------------------------------------------
-function showArchiveUndoToast(archivedTask) {
-  showToast(t('taskArchived', { name: archivedTask.name }), 'info', {
-    label: t('undoBtn'),
-    onClick: async () => {
-      try {
-        const res = await api.unarchiveTask(archivedTask.id);
-        state.board.tasks = res.tasks;
-        state.selectedTaskId = archivedTask.id;
-        renderAll();
-        gantt?.ensureTaskVisibleX(archivedTask.id);
-        showToast(t('taskRestored'), 'success');
-      } catch (err) {
-        handleApiError(err);
-      }
-    },
+async function applyArchiveMutationResult(
+  res,
+  { selectTaskId, ensureVisibleId = null } = {}
+) {
+  if (Array.isArray(res?.tasks)) {
+    state.board.tasks = res.tasks;
+  }
+  if (Number.isInteger(res?.archived_count)) {
+    state.board.archived_count = res.archived_count;
+  }
+  if (selectTaskId !== undefined) {
+    state.selectedTaskId = selectTaskId;
+  }
+  state.armedArchiveTaskId = null;
+  if (state.showArchived) {
+    await loadBoardAndSnapshots({ fitToToday: false });
+  } else {
+    renderAll();
+  }
+  syncQuickAddTargetForSelection(state.selectedTaskId);
+  if (ensureVisibleId) {
+    gantt?.ensureTaskVisibleX(ensureVisibleId);
+  }
+}
+
+async function handleUnarchiveTask(item) {
+  if (!canEditBoard() || !item) return;
+  try {
+    const res = await api.unarchiveTask(item.id);
+    await applyArchiveMutationResult(res, {
+      selectTaskId: item.id,
+      ensureVisibleId: item.id,
+    });
+    showToast(t('taskRestored'), 'success');
+  } catch (err) {
+    handleApiError(err);
+  }
+}
+
+async function handlePurgeArchivedTask(item) {
+  if (!canEditBoard() || !item) return;
+  const ok = await openConfirmModal({
+    message: t('confirmPurgeTask', { name: item.name }),
+    danger: true,
   });
+  if (!ok) return;
+  try {
+    const res = await api.deleteTask(item.id);
+    await applyArchiveMutationResult(res, {});
+    showToast(t('taskDeleted'), 'success');
+  } catch (err) {
+    handleApiError(err);
+  }
+}
+
+function showArchiveUndoToast(archivedTask) {
+  showToast(t('taskArchived', { name: archivedTask.name }), 'info', [
+    {
+      label: t('undoBtn'),
+      onClick: () => handleUnarchiveTask(archivedTask),
+    },
+    {
+      label: t('archivePurgeBtn'),
+      danger: true,
+      onClick: () => handlePurgeArchivedTask(archivedTask),
+    },
+  ]);
 }
 
 function openDetailForTask(taskId) {
   const board = getEffectiveBoard();
-  const task = board.tasks.find((item) => item.id === taskId);
+  let task = board.tasks.find((item) => item.id === taskId);
+  let isArchived = false;
+  if (!task && state.activeSnapshot === null) {
+    task = (state.board.archived_tasks || []).find((item) => item.id === taskId);
+    isArchived = Boolean(task);
+  }
   if (!task) return;
 
   openTaskModal({
     task,
     board,
-    canEdit: canEditBoard(),
+    canEdit: !isArchived && canEditBoard(),
+    isAdminUser: isAdmin() && state.activeSnapshot === null,
+    isArchived,
     onSaved: (updatedTasks) => {
       state.board.tasks = updatedTasks;
       renderQuickAddControls();
       syncGanttData();
     },
-    onArchived: (updatedTasks, archivedTask) => {
-      state.board.tasks = updatedTasks;
-      state.selectedTaskId = null;
-      state.armedArchiveTaskId = null;
-      renderQuickAddControls();
-      syncQuickAddTargetForSelection(null);
-      syncGanttData();
+    onArchived: async (res, archivedTask) => {
+      await applyArchiveMutationResult(res, { selectTaskId: null });
       showArchiveUndoToast(archivedTask);
+    },
+    onUnarchived: async (res, restoredTask) => {
+      await applyArchiveMutationResult(res, {
+        selectTaskId: restoredTask.id,
+        ensureVisibleId: restoredTask.id,
+      });
+      showToast(t('taskRestored'), 'success');
+    },
+    onPurged: async (res) => {
+      await applyArchiveMutationResult(res, {});
+      showToast(t('taskDeleted'), 'success');
     },
     onToast: showToast,
   });
@@ -1062,11 +1198,7 @@ async function handleArchiveSelected(immediate = false) {
   state.armedArchiveTaskId = null;
   try {
     const res = await api.archiveTask(task.id);
-    state.board.tasks = res.tasks;
-    state.selectedTaskId = null;
-    renderQuickAddControls();
-    syncQuickAddTargetForSelection(null);
-    syncGanttData();
+    await applyArchiveMutationResult(res, { selectTaskId: null });
     showArchiveUndoToast(task);
   } catch (err) {
     updateSelectionButtons();
@@ -1378,6 +1510,14 @@ function bindEvents() {
   $('btn-back-latest').addEventListener('click', exitSnapshotMode);
   $('btn-restore-snapshot')?.addEventListener('click', handleRestoreActiveSnapshot);
   $('btn-repair')?.addEventListener('click', handleRepairBoard);
+  $('btn-report')?.addEventListener('click', () => {
+    if (!state.user) return;
+    openReportModal({
+      board: getEffectiveBoard(),
+      activeFilter: getEffectiveFilter(),
+      onToast: showToast,
+    });
+  });
 
   // Templates & Recurring Cron modals
   $('btn-templates')?.addEventListener('click', () => {
@@ -1604,7 +1744,7 @@ function bindEvents() {
         e.preventDefault();
         state.armedRestoreSnapshotId = null;
         renderSnapshotBanner();
-      } else if (state.legendFilter) {
+      } else if (state.legendFilter || state.showArchived) {
         e.preventDefault();
         clearLegendFilter();
       } else if (state.selectedTaskId) {
@@ -1632,11 +1772,18 @@ function bindEvents() {
   });
 
   // Sync filters when navigating browser history (back/forward)
-  window.addEventListener('popstate', () => {
+  window.addEventListener('popstate', async () => {
     if (!state.user) return;
     state.legendFilter = parseFilterFromUrl(getEffectiveBoard());
-    renderLegend();
-    syncGanttData();
+    const nextShowArchived = parseShowArchivedFromUrl();
+    const needFetch = nextShowArchived && !state.showArchived;
+    state.showArchived = nextShowArchived;
+    if (needFetch && state.activeSnapshot === null) {
+      await loadBoardAndSnapshots({ fitToToday: false });
+    } else {
+      renderLegend();
+      syncGanttData();
+    }
   });
 }
 
@@ -1669,10 +1816,21 @@ async function bootstrap() {
         syncQuickAddTargetForSelection(taskId);
       },
       onOpenDetail: (taskId) => {
-        state.selectedTaskId = taskId;
-        updateSelectionButtons();
-        syncQuickAddTargetForSelection(taskId);
+        const isArch = (state.board.archived_tasks || []).some(
+          (x) => x.id === taskId
+        );
+        if (!isArch) {
+          state.selectedTaskId = taskId;
+          updateSelectionButtons();
+          syncQuickAddTargetForSelection(taskId);
+        }
         openDetailForTask(taskId);
+      },
+      onUnarchiveTask: (item) => {
+        handleUnarchiveTask(item);
+      },
+      onPurgeArchivedTask: (item) => {
+        handlePurgeArchivedTask(item);
       },
       onCommitMove: (movePayload, origTasks) => {
         handleCommitMove(movePayload, origTasks);

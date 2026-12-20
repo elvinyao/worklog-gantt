@@ -279,6 +279,9 @@ def materialize_recurring_rules(
                 "lanes": 1,
                 "recurring_rule_id": rule["id"],
                 "occurrence_date": occ["occurrence_date"],
+                "reminder_enabled": True,
+                "reminder_note": "",
+                "custom_fields": [],
             }
             conn.execute(
                 """

@@ -37,6 +37,7 @@ from backend.schemas import (
     TemplateCreateRequest,
     TemplateFromGroupRequest,
     TemplatePatchRequest,
+    validate_custom_fields,
 )
 
 router = APIRouter(prefix="/api/templates", tags=["templates"])
@@ -120,6 +121,10 @@ def _validate_template_children(
                 )
         by_lane.setdefault(lane, []).append((off, end_off))
 
+        child_cfs = validate_custom_fields(item.get("custom_fields")) if item.get("custom_fields") is not None else []
+        child_rem_en = bool(item.get("reminder_enabled", True))
+        child_rem_note = str(item.get("reminder_note") or "")
+
         normalized.append(
             {
                 "name": cname,
@@ -129,6 +134,9 @@ def _validate_template_children(
                 "duration_days": dur,
                 "lane_index": lane,
                 "note": str(item.get("note") or ""),
+                "reminder_enabled": child_rem_en,
+                "reminder_note": child_rem_note,
+                "custom_fields": child_cfs,
             }
         )
 
@@ -161,6 +169,9 @@ def create_template(
     if not name or not group_name:
         raise AppError(400, "TEMPLATE_INVALID", "Template name and group_name are required")
     group_duration_days = _validate_group_duration(body.group_duration_days)
+    group_custom_fields = validate_custom_fields(body.group_custom_fields)
+    group_reminder_enabled = bool(body.group_reminder_enabled)
+    group_reminder_note = body.group_reminder_note or ""
     now_iso = now_iso_in_tz()
 
     with DB_LOCK:
@@ -175,8 +186,9 @@ def create_template(
                 """
                 INSERT INTO task_templates (
                     id, name, group_name, group_duration_days, default_owner_id,
-                    note, children_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    note, group_reminder_enabled, group_reminder_note, group_custom_fields_json,
+                    children_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tpl_id,
@@ -185,6 +197,9 @@ def create_template(
                     group_duration_days,
                     body.default_owner_id,
                     body.note or "",
+                    1 if group_reminder_enabled else 0,
+                    group_reminder_note,
+                    json.dumps(group_custom_fields, ensure_ascii=False),
                     json.dumps(children, ensure_ascii=False),
                     now_iso,
                     now_iso,
@@ -233,6 +248,9 @@ def create_template_from_group(
                         "duration_days": dur,
                         "lane_index": int(c["lane_index"]),
                         "note": c["note"],
+                        "reminder_enabled": bool(c.get("reminder_enabled", True)),
+                        "reminder_note": str(c.get("reminder_note") or ""),
+                        "custom_fields": c.get("custom_fields") or [],
                     }
                 )
 
@@ -247,6 +265,9 @@ def create_template_from_group(
                 by_lane.setdefault(ln, []).append((off, end_off))
 
             validated_children = _validate_template_children(conn, group_duration_days, children)
+            group_custom_fields = validate_custom_fields(group.get("custom_fields") or [])
+            group_reminder_enabled = bool(group.get("reminder_enabled", True))
+            group_reminder_note = str(group.get("reminder_note") or "")
             tpl_name = (body.name.strip() if body and body.name and body.name.strip() else group["name"])
             tpl_id = f"tpl_{uuid.uuid4().hex[:8]}"
 
@@ -254,8 +275,9 @@ def create_template_from_group(
                 """
                 INSERT INTO task_templates (
                     id, name, group_name, group_duration_days, default_owner_id,
-                    note, children_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    note, group_reminder_enabled, group_reminder_note, group_custom_fields_json,
+                    children_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     tpl_id,
@@ -264,6 +286,9 @@ def create_template_from_group(
                     group_duration_days,
                     group["owner_id"],
                     group["note"],
+                    1 if group_reminder_enabled else 0,
+                    group_reminder_note,
+                    json.dumps(group_custom_fields, ensure_ascii=False),
                     json.dumps(validated_children, ensure_ascii=False),
                     now_iso,
                     now_iso,
@@ -317,6 +342,18 @@ def patch_template(
             if "note" in fields and body.note is not None:
                 note = body.note
 
+            group_reminder_enabled = current.get("group_reminder_enabled", True)
+            if "group_reminder_enabled" in fields and body.group_reminder_enabled is not None:
+                group_reminder_enabled = bool(body.group_reminder_enabled)
+
+            group_reminder_note = current.get("group_reminder_note", "")
+            if "group_reminder_note" in fields and body.group_reminder_note is not None:
+                group_reminder_note = body.group_reminder_note
+
+            group_custom_fields = current.get("group_custom_fields", [])
+            if "group_custom_fields" in fields:
+                group_custom_fields = validate_custom_fields(body.group_custom_fields)
+
             raw_children = body.children if ("children" in fields and body.children is not None) else current["children"]
             children = _validate_template_children(conn, group_duration_days, raw_children)
 
@@ -324,7 +361,8 @@ def patch_template(
                 """
                 UPDATE task_templates
                 SET name = ?, group_name = ?, group_duration_days = ?, default_owner_id = ?,
-                    note = ?, children_json = ?, updated_at = ?
+                    note = ?, group_reminder_enabled = ?, group_reminder_note = ?,
+                    group_custom_fields_json = ?, children_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -333,6 +371,9 @@ def patch_template(
                     group_duration_days,
                     default_owner_id,
                     note,
+                    1 if group_reminder_enabled else 0,
+                    group_reminder_note,
+                    json.dumps(group_custom_fields, ensure_ascii=False),
                     json.dumps(children, ensure_ascii=False),
                     now_iso,
                     template_id,
@@ -416,6 +457,22 @@ def apply_template(
             children_spec = tpl["children"]
             group_lanes = max(1, len({int(c.get("lane_index", 0)) for c in children_spec})) if children_spec else 1
 
+            def _clone_cfs(cfs_raw: Any) -> list[dict[str, str]]:
+                if not isinstance(cfs_raw, list):
+                    return []
+                out: list[dict[str, str]] = []
+                for cf in cfs_raw:
+                    if isinstance(cf, dict):
+                        out.append(
+                            {
+                                "id": f"cf_{uuid.uuid4().hex[:8]}",
+                                "label": str(cf.get("label") or ""),
+                                "type": str(cf.get("type") or "text"),
+                                "value": str(cf.get("value") or ""),
+                            }
+                        )
+                return out
+
             new_group = {
                 "id": group_id,
                 "kind": "group",
@@ -432,6 +489,9 @@ def apply_template(
                 "lanes": group_lanes,
                 "recurring_rule_id": None,
                 "occurrence_date": None,
+                "reminder_enabled": bool(tpl.get("group_reminder_enabled", True)),
+                "reminder_note": str(tpl.get("group_reminder_note") or ""),
+                "custom_fields": _clone_cfs(tpl.get("group_custom_fields")),
             }
             created_items = [new_group]
             created_ids = [group_id]
@@ -457,6 +517,9 @@ def apply_template(
                     "lanes": 1,
                     "recurring_rule_id": None,
                     "occurrence_date": None,
+                    "reminder_enabled": bool(c.get("reminder_enabled", True)),
+                    "reminder_note": str(c.get("reminder_note") or ""),
+                    "custom_fields": _clone_cfs(c.get("custom_fields")),
                 }
                 created_items.append(child_task)
                 created_ids.append(cid)
@@ -470,8 +533,10 @@ def apply_template(
                     """
                     INSERT INTO tasks (
                         id, kind, parent_id, name, type_id, owner_id, status, note,
-                        start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        start_date, duration_days, row_index, lane_index, lanes,
+                        reminder_enabled, reminder_note, custom_fields_json,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item["id"],
@@ -487,6 +552,9 @@ def apply_template(
                         item["row_index"],
                         item["lane_index"],
                         item["lanes"],
+                        1 if item["reminder_enabled"] else 0,
+                        item["reminder_note"],
+                        json.dumps(item["custom_fields"], ensure_ascii=False),
                         now_iso,
                         now_iso,
                     ),

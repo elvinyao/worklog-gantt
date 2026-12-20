@@ -161,6 +161,7 @@ export class GanttView {
 
     this.board = {
       tasks: [],
+      archived_tasks: [],
       users: [],
       task_types: [],
       holidays: [],
@@ -168,6 +169,7 @@ export class GanttView {
       conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
       timezone: 'Asia/Tokyo',
     };
+    this.showArchived = false;
     this.holidaySet = new Set();
     this.holidayNames = {};
     this.conflictOutOfBounds = new Set();
@@ -749,7 +751,7 @@ export class GanttView {
 
       const taskId = barEl.dataset.taskId;
       const task = this.board.tasks.find((item) => item.id === taskId);
-      if (!task) return;
+      if (!task) return; // archived tasks are read-only & non-draggable
 
       if (this.selectedTaskId !== taskId) {
         this.selectedTaskId = taskId;
@@ -827,9 +829,12 @@ export class GanttView {
       const target = e.target.closest('[data-task-id]');
       if (!target) return;
       const taskId = target.dataset.taskId;
-      const task = this.board.tasks.find((item) => item.id === taskId);
+      const task =
+        this.board.tasks.find((item) => item.id === taskId) ||
+        this.board.archived_tasks.find((item) => item.id === taskId);
       if (!task) return;
       if (
+        !task.archived_at &&
         task.kind === 'group' &&
         !e.target.closest('.g-group-head, .g-group-collapsed')
       ) {
@@ -872,8 +877,8 @@ export class GanttView {
 
       // Freeze base layout WITHOUT adding extra vertical bands (zero jump!)
       const baseLayout = this._computeRowLayout(drag.origTasks);
-      drag.baseRowLayouts = baseLayout.rows;
-      drag.baseTopRowCount = baseLayout.rows.filter((r) => !r.isSpareRow).length;
+      drag.baseRowLayouts = baseLayout.rows.filter((r) => !r.isArchivedSection);
+      drag.baseTopRowCount = drag.baseRowLayouts.filter((r) => !r.isSpareRow).length;
       if (!drag.verticalOnly) {
         this._updateDragDatePill(
           drag.taskId,
@@ -1175,6 +1180,7 @@ export class GanttView {
   setData(board, options = {}) {
     this.board = {
       tasks: board.tasks || [],
+      archived_tasks: board.archived_tasks || [],
       users: board.users || [],
       task_types: board.task_types || [],
       holidays: board.holidays || [],
@@ -1200,6 +1206,8 @@ export class GanttView {
     if (options.canEdit !== undefined) this.canEdit = options.canEdit;
     if (options.canRestoreSingleTask !== undefined)
       this.canRestoreSingleTask = options.canRestoreSingleTask;
+    if (options.showArchived !== undefined)
+      this.showArchived = Boolean(options.showArchived);
     if (options.selectedTaskId !== undefined)
       this.selectedTaskId = options.selectedTaskId;
     if (options.hideWeekends !== undefined)
@@ -1339,7 +1347,9 @@ export class GanttView {
   }
 
   ensureTaskVisibleX(taskId) {
-    const task = this.board.tasks.find((item) => item.id === taskId);
+    const task =
+      this.board.tasks.find((item) => item.id === taskId) ||
+      this.board.archived_tasks.find((item) => item.id === taskId);
     if (!task) return;
     const s = parseIsoDay(task.start_date);
     if (s === null) return;
@@ -1879,6 +1889,62 @@ export class GanttView {
       currentY += SPARE_ROW_H;
     }
 
+    // Bottom read-only Archived section (when archived filter toggle is ON)
+    const archivedList = this.showArchived ? this.board.archived_tasks || [] : [];
+    if (archivedList.length > 0) {
+      const headerBand = {
+        kind: 'archived-header',
+        bandKey: 'arch:header',
+        y: currentY,
+        height: 28,
+        count: archivedList.length,
+      };
+      rows.push({
+        rowIndex: -1,
+        y: currentY,
+        height: 28,
+        hasGroup: false,
+        hasExpandedGroup: false,
+        isSpareRow: false,
+        isArchivedSection: true,
+        groups: [],
+        expandedGroups: [],
+        collapsedGroups: [],
+        tempTasks: [],
+        archivedTask: null,
+        lanesCount: 0,
+        bands: [headerBand],
+      });
+      currentY += 28;
+
+      for (const aTask of archivedList) {
+        const archBand = {
+          kind: 'archived-row',
+          bandKey: `arch:${aTask.id}`,
+          y: currentY,
+          height: SINGLE_ROW_H,
+          task: aTask,
+        };
+        rows.push({
+          rowIndex: -1,
+          y: currentY,
+          height: SINGLE_ROW_H,
+          hasGroup: false,
+          hasExpandedGroup: false,
+          isSpareRow: false,
+          isArchivedSection: true,
+          groups: [],
+          expandedGroups: [],
+          collapsedGroups: [],
+          tempTasks: [],
+          archivedTask: aTask,
+          lanesCount: 0,
+          bands: [archBand],
+        });
+        currentY += SINGLE_ROW_H;
+      }
+    }
+
     return { rows, totalHeight: currentY, childrenByParent };
   }
 
@@ -1935,7 +2001,9 @@ export class GanttView {
     this.totalBodyHeight = Math.max(totalHeight, 120);
 
     if (emptyState) {
-      emptyState.hidden = tasks.length > 0;
+      const hasArchivedVisible =
+        this.showArchived && (this.board.archived_tasks || []).length > 0;
+      emptyState.hidden = tasks.length > 0 || hasArchivedVisible;
     }
 
     // 1. Render Left Table (#LT)
@@ -1964,6 +2032,94 @@ export class GanttView {
         if (band.kind === 'drop-lane') {
           const hint = el('div', 'lt-drop-hint lt-indent', t('newLaneDropHint'));
           tr.appendChild(hint);
+          ltFrag.appendChild(tr);
+          continue;
+        }
+
+        if (band.kind === 'archived-header') {
+          const hdr = el(
+            'div',
+            'lt-archived-header',
+            `${t('archivedSectionTitle')} (${band.count})`
+          );
+          tr.appendChild(hdr);
+          ltFrag.appendChild(tr);
+          continue;
+        }
+
+        if (band.kind === 'archived-row') {
+          const item = band.task;
+          const owner = this.userMap.get(item.owner_id);
+          const ownerColor = owner?.color || '#64748b';
+          const ownerName = owner?.display_name || '?';
+          const dayText = formatDays(item.duration_days);
+          const dimmed = !this._isTaskMatchingFilter(item, childrenByParent);
+
+          const cTask = el('div', 'lt-td lt-col-task');
+          const cOwner = el('div', 'lt-td lt-col-owner');
+          const cDays = el('div', 'lt-td lt-col-days');
+          const cTaskInner = el('div', 'lt-cell-inner');
+          const cOwnerInner = el('div', 'lt-cell-inner');
+          const cDaysInner = el('div', 'lt-cell-inner');
+
+          const nameBtn = el('span', 'lt-item lt-item-archived');
+          nameBtn.dataset.taskId = item.id;
+          if (dimmed) nameBtn.classList.add('is-dimmed');
+          nameBtn.title = `${item.name} (${item.start_date} · ${dayText})`;
+          nameBtn.append(
+            el('span', 'arch-icon', '📦'),
+            el('span', 'lt-archived-name', item.name)
+          );
+          nameBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._blurActiveControl();
+            this.ensureTaskVisibleX(item.id);
+          });
+          nameBtn.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            this.cb.onOpenDetail?.(item.id);
+          });
+          cTaskInner.appendChild(nameBtn);
+
+          if (this.canEdit) {
+            const actWrap = el('span', 'lt-arch-actions');
+            const resBtn = el('button', 'btn btn-xxs btn-secondary', t('archiveUnarchiveBtn'));
+            resBtn.type = 'button';
+            resBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+            resBtn.addEventListener('dblclick', (ev) => ev.stopPropagation());
+            resBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              this.cb.onUnarchiveTask?.(item);
+            });
+
+            const purgeBtn = el('button', 'btn btn-xxs btn-danger-outline', t('archivePurgeBtn'));
+            purgeBtn.type = 'button';
+            purgeBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+            purgeBtn.addEventListener('dblclick', (ev) => ev.stopPropagation());
+            purgeBtn.addEventListener('click', (ev) => {
+              ev.stopPropagation();
+              this.cb.onPurgeArchivedTask?.(item);
+            });
+            actWrap.append(resBtn, purgeBtn);
+            cTask.append(cTaskInner, actWrap);
+          } else {
+            cTask.appendChild(cTaskInner);
+          }
+
+          const ownerChip = el('span', 'lt-owner-chip');
+          if (dimmed) ownerChip.classList.add('is-dimmed');
+          const dot = el('span', 'owner-dot');
+          dot.style.backgroundColor = ownerColor;
+          ownerChip.append(dot, document.createTextNode(ownerName));
+          cOwnerInner.appendChild(ownerChip);
+
+          const daysSpan = el('span', 'lt-days-val', dayText);
+          if (dimmed) daysSpan.classList.add('is-dimmed');
+          cDaysInner.appendChild(daysSpan);
+
+          cOwner.appendChild(cOwnerInner);
+          cDays.appendChild(cDaysInner);
+          tr.append(cTask, cOwner, cDays);
           ltFrag.appendChild(tr);
           continue;
         }
@@ -2318,6 +2474,17 @@ export class GanttView {
         const barEl = this._createTaskBar(temp, barY, 28, childrenByParent);
         if (barEl) tasksLayer.appendChild(barEl);
       }
+
+      // Read-only hatched archived task bar
+      if (row.archivedTask) {
+        const barEl = this._createArchivedBar(
+          row.archivedTask,
+          row.y + 5,
+          28,
+          childrenByParent
+        );
+        if (barEl) tasksLayer.appendChild(barEl);
+      }
     }
 
     gFrag.appendChild(tasksLayer);
@@ -2494,6 +2661,10 @@ export class GanttView {
     );
     this._attachStatusCycle(stSpan, task);
 
+    const hasLink = (task.custom_fields || []).some(
+      (cf) => cf.type === 'url' && typeof cf.value === 'string' && cf.value.trim()
+    );
+
     if (isTiny) {
       if (widthPx >= 18) content.appendChild(stSpan);
     } else if (isNarrow) {
@@ -2514,7 +2685,11 @@ export class GanttView {
         if (task.occurrence_date) rb.title = task.occurrence_date;
         content.appendChild(rb);
       }
-      content.append(nameSpan, durSpan);
+      content.appendChild(nameSpan);
+      if (hasLink) {
+        content.appendChild(el('span', 'g-link-badge', '↗'));
+      }
+      content.appendChild(durSpan);
     }
     bar.appendChild(content);
 
@@ -2523,6 +2698,50 @@ export class GanttView {
       if (!span.clippedRight) bar.appendChild(el('div', 'g-handle-r'));
     }
 
+    return bar;
+  }
+
+  _createArchivedBar(task, topPx, heightPx, childrenByParent) {
+    const s = parseIsoDay(task.start_date);
+    if (s === null) return null;
+    const e = endDay(s, task.duration_days, this.holidaySet);
+    const span = mapSpanToColumns(s, e, this.visibleDays);
+    if (!span) return null;
+
+    const owner = this.userMap.get(task.owner_id);
+    const ownerColor = owner?.color || '#64748b';
+    const typeObj = this.typeMap.get(task.type_id);
+    const dimmed = !this._isTaskMatchingFilter(task, childrenByParent);
+
+    const bar = el('div', 'g-bar g-bar-archived');
+    bar.dataset.taskId = task.id;
+    if (task.id === this.hoveredTaskId) bar.classList.add('is-hovered');
+    if (dimmed) bar.classList.add('is-dimmed');
+    if (span.clippedLeft) bar.classList.add('is-clipped-left');
+    if (span.clippedRight) bar.classList.add('is-clipped-right');
+
+    const padX = this.scale === 'day' ? 2 : 1;
+    const leftPx = Math.round(span.startCol * this.dayWidth) + padX;
+    const widthPx = Math.max(
+      14,
+      Math.round(span.colSpan * this.dayWidth) - padX * 2
+    );
+
+    bar.style.left = `${leftPx}px`;
+    bar.style.top = `${topPx}px`;
+    bar.style.width = `${widthPx}px`;
+    bar.style.height = `${heightPx}px`;
+    bar.style.borderLeftColor = ownerColor;
+    bar.title = this._formatTaskTooltip(task, e, owner, typeObj);
+
+    const content = el('div', 'g-bar-content');
+    if (widthPx >= 36) {
+      content.appendChild(el('span', 'g-bar-name', task.name));
+    }
+    if (widthPx >= 84) {
+      content.appendChild(el('span', 'g-bar-dur', formatDays(task.duration_days)));
+    }
+    bar.appendChild(content);
     return bar;
   }
 
@@ -2538,6 +2757,12 @@ export class GanttView {
     ];
     if (typeObj) {
       lines.push(`${t('typeLabel')}: ${getTypeName(typeObj)}`);
+    }
+    for (const cf of task.custom_fields || []) {
+      const val = (cf.value || '').trim();
+      if (val) {
+        lines.push(`${cf.label || cf.type}: ${val}`);
+      }
     }
     if (task.note) {
       lines.push(task.note.slice(0, 120));

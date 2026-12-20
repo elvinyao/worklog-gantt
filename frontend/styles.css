@@ -246,6 +246,13 @@ body.is-col-resizing {
   height: 28px;
 }
 
+.btn-xxs {
+  font-size: 11px;
+  padding: 2px 6px;
+  height: 22px;
+  line-height: 1.2;
+}
+
 .btn-primary {
   background: var(--accent);
   color: #ffffff;
@@ -1151,6 +1158,63 @@ body.is-col-resizing {
   border-bottom: 1px dashed var(--accent);
 }
 
+.lt-band-archived-header {
+  border-top: 2px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.lt-archived-header {
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lt-band-archived-row {
+  background: rgba(148, 163, 184, 0.05);
+}
+
+.lt-band-archived-row .lt-cell-inner {
+  flex: 1;
+  width: auto;
+}
+
+.lt-item-archived {
+  color: var(--text-muted);
+}
+
+.arch-icon {
+  display: inline-block;
+  margin-right: 4px;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.lt-archived-name {
+  text-decoration: line-through;
+  opacity: 0.85;
+}
+
+.lt-arch-actions {
+  display: none;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  margin-left: 4px;
+}
+
+.lt-row:hover .lt-arch-actions,
+.lt-row.is-band-hovered .lt-arch-actions,
+.lt-row:focus-within .lt-arch-actions {
+  display: inline-flex;
+}
+
 .lt-drag-grip {
   display: inline-flex;
   align-items: center;
@@ -1552,6 +1616,16 @@ body.is-col-resizing {
   border-bottom: 1px dashed var(--accent);
 }
 
+.g-band-archived-header {
+  border-top: 2px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.g-band-archived-row {
+  background: rgba(148, 163, 184, 0.05);
+}
+
 .g-today-line {
   position: absolute;
   top: 0;
@@ -1766,6 +1840,49 @@ body.is-col-resizing {
 
 .g-bar.is-done {
   opacity: 0.84;
+}
+
+.g-bar-archived {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.16),
+    rgba(148, 163, 184, 0.16) 6px,
+    rgba(148, 163, 184, 0.06) 6px,
+    rgba(148, 163, 184, 0.06) 12px
+  );
+  color: var(--text-muted);
+  border-top: 1px dashed var(--border-strong);
+  border-right: 1px dashed var(--border-strong);
+  border-bottom: 1px dashed var(--border-strong);
+  border-left-width: 4px;
+  box-shadow: none;
+  opacity: 0.82;
+  cursor: pointer;
+}
+:root[data-theme="dark"] .g-bar-archived {
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.22),
+    rgba(148, 163, 184, 0.22) 6px,
+    rgba(148, 163, 184, 0.07) 6px,
+    rgba(148, 163, 184, 0.07) 12px
+  );
+}
+.g-bar-archived .g-bar-name {
+  text-decoration: line-through;
+}
+.g-bar-archived:hover,
+.g-bar-archived.is-hovered {
+  opacity: 0.98;
+  filter: none;
+}
+
+.g-link-badge {
+  font-size: 10px;
+  font-weight: 700;
+  opacity: 0.82;
+  flex-shrink: 0;
+  line-height: 1;
 }
 
 .g-bar.is-clipped-left {
@@ -2200,11 +2317,183 @@ body.is-col-resizing {
   align-items: center;
 }
 
+.admin-add-grid-users {
+  grid-template-columns: 1fr 1fr 0.95fr 1fr 88px 38px auto;
+}
+
 .admin-add-grid-types {
   display: grid;
   grid-template-columns: 1fr 1fr 40px 76px auto;
   gap: 8px;
   align-items: center;
+}
+
+/* Task Modal: Custom Fields & Per-Task Reminder */
+.cf-section,
+.rem-section {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.cf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cf-presets {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.cf-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.cf-row {
+  display: grid;
+  grid-template-columns: 64px 116px 1fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.cf-type-badge {
+  justify-content: center;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.cf-val-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.cf-val-in {
+  flex: 1;
+  min-width: 0;
+}
+
+.cf-ext-link {
+  text-decoration: none;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.rem-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rem-controls .form-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Admin Notifications Tab */
+.notif-cfg-grid {
+  display: grid;
+  grid-template-columns: 2fr 104px 1fr 1fr;
+  gap: 10px;
+}
+
+.notif-cfg-grid .form-row {
+  margin-bottom: 0;
+}
+
+.notif-events-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.notif-days-in {
+  width: 52px;
+  text-align: right;
+  margin-left: 4px;
+}
+
+.notif-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.notif-tpl-area {
+  min-height: 92px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.notif-preview-box {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  min-height: 44px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.notif-log-detail {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.badge-sent {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.badge-failed {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* Report Export Modal */
+.report-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin-bottom: 10px;
+}
+
+.report-fmt-sel {
+  width: auto;
+  min-width: 170px;
+}
+
+.report-textarea {
+  min-height: 320px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow-x: auto;
 }
 
 /* Structured Holidays, Templates & Recurring Panels */
@@ -2401,7 +2690,7 @@ body.is-col-resizing {
   flex-direction: column;
   gap: 8px;
   z-index: 1200;
-  max-width: 360px;
+  max-width: 440px;
 }
 
 .toast {
@@ -2424,6 +2713,12 @@ body.is-col-resizing {
   flex: 1;
   min-width: 0;
 }
+.toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .toast-action-btn {
   border: 1px solid rgba(255, 255, 255, 0.45);
   background: rgba(255, 255, 255, 0.14);
@@ -2439,6 +2734,13 @@ body.is-col-resizing {
 }
 .toast-action-btn:hover {
   background: rgba(255, 255, 255, 0.26);
+}
+.toast-action-danger {
+  border-color: rgba(254, 202, 202, 0.72);
+  background: rgba(220, 38, 38, 0.3);
+}
+.toast-action-danger:hover {
+  background: rgba(220, 38, 38, 0.5);
 }
 .toast.is-leaving {
   opacity: 0;
@@ -2473,7 +2775,12 @@ body.is-col-resizing {
     grid-template-columns: 1fr;
   }
   .admin-add-grid,
-  .admin-add-grid-types {
+  .admin-add-grid-users,
+  .admin-add-grid-types,
+  .notif-cfg-grid {
     grid-template-columns: 1fr 1fr;
+  }
+  .cf-row {
+    grid-template-columns: 58px 96px 1fr auto;
   }
 }

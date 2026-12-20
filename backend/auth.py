@@ -92,7 +92,7 @@ def get_current_user(request: Request) -> dict[str, Any]:
     with get_connection() as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.display_name, u.role, u.color, s.expires_at
+            SELECT u.id, u.username, u.display_name, u.role, u.color, u.chat_handle, s.expires_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ?

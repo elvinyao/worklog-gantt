@@ -15,10 +15,12 @@ from backend.config import get_backups_dir, today_in_tz
 from backend.db import DB_LOCK, ensure_daily_snapshot, get_connection, init_db
 from backend.errors import AppError
 from backend.recurring import materialize_recurring_rules
+from backend.reminders import run_reminder_check
 from backend.routes_admin import router as admin_router
 from backend.routes_auth import router as auth_router
 from backend.routes_backup import router as backup_router
 from backend.routes_board import router as board_router
+from backend.routes_notifications import router as notifications_router
 from backend.routes_recurring import router as recurring_router
 from backend.routes_templates import router as templates_router
 
@@ -60,19 +62,35 @@ async def _daily_backup_loop() -> None:
         await asyncio.sleep(3600)
 
 
+async def _reminder_loop() -> None:
+    # Wait 60s before first tick so short-lived test clients never race with background sends.
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await asyncio.to_thread(run_reminder_check, force=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Reminder check loop failed")
+        await asyncio.sleep(60)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     init_db()
     _materialize_on_startup()
-    task = asyncio.create_task(_daily_backup_loop())
+    backup_task = asyncio.create_task(_daily_backup_loop())
+    reminder_task = asyncio.create_task(_reminder_loop())
     try:
         yield
     finally:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        backup_task.cancel()
+        reminder_task.cancel()
+        for t in (backup_task, reminder_task):
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="WBS Gantt Kanban", lifespan=lifespan)
@@ -97,6 +115,7 @@ app.include_router(admin_router)
 app.include_router(backup_router)
 app.include_router(recurring_router)
 app.include_router(templates_router)
+app.include_router(notifications_router)
 
 
 @app.get("/")

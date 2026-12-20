@@ -173,3 +173,62 @@ def test_archive_rbac_normal_user_can_list_but_cannot_mutate(app):
         assert user_c.get("/api/tasks/archived").status_code == 200
         assert_error_code(user_c.post(f"/api/tasks/{task['id']}/archive"), "FORBIDDEN", 403)
         assert_error_code(user_c.post(f"/api/tasks/{task['id']}/unarchive"), "FORBIDDEN", 403)
+
+
+def test_board_archived_count_and_include_archived_query_param(admin_client: TestClient):
+    _clear_board(admin_client)
+    users, type_ids = _ids(admin_client)
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+
+    t1 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Active Task",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2028-06-05",
+            "duration_days": 2,
+            "row_index": 0,
+        },
+    ).json()["task"]
+    t2 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Soon Archived Task",
+            "type_id": type_ids[1],
+            "owner_id": users["member_a"],
+            "start_date": "2028-06-05",
+            "duration_days": 2,
+            "row_index": 1,
+        },
+    ).json()["task"]
+
+    # Initially archived_count == 0 and no archived_tasks key unless requested
+    b0 = admin_client.get("/api/board").json()
+    assert b0["archived_count"] == 0
+    assert "archived_tasks" not in b0
+
+    # Archive t2 -> archive response includes archived_count == 1
+    arch = admin_client.post(f"/api/tasks/{t2['id']}/archive").json()
+    assert arch["archived_count"] == 1
+
+    # Default GET /api/board has archived_count == 1, active tasks only, no archived_tasks
+    b1 = admin_client.get("/api/board").json()
+    assert b1["archived_count"] == 1
+    assert "archived_tasks" not in b1
+    assert [t["id"] for t in b1["tasks"]] == [t1["id"]]
+
+    # GET /api/board?include_archived=true returns archived_tasks separately while keeping active tasks & conflicts clean
+    b2 = admin_client.get("/api/board?include_archived=true").json()
+    assert b2["archived_count"] == 1
+    assert [t["id"] for t in b2["tasks"]] == [t1["id"]]
+    assert [t["id"] for t in b2["archived_tasks"]] == [t2["id"]]
+    assert b2["archived_tasks"][0]["archived_at"]
+    assert b2["conflicts"] == {"out_of_bounds": [], "overflowing_groups": [], "overlaps": []}
+
+    # Permanent delete of archived task decrements archived_count back to 0
+    del_r = admin_client.delete(f"/api/tasks/{t2['id']}").json()
+    assert del_r["archived_count"] == 0
+    assert admin_client.get("/api/board").json()["archived_count"] == 0

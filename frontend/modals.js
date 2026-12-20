@@ -129,18 +129,27 @@ export function openTaskModal({
   task,
   board,
   canEdit,
+  isAdminUser = false,
+  isArchived = false,
   onSaved,
   onArchived,
+  onUnarchived,
+  onPurged,
   onTemplateSaved,
   onToast,
 }) {
   const holidaySet = new Set(board.holidays || []);
   const isGroup = task.kind === 'group';
+  const allPool = isArchived
+    ? [...(board.tasks || []), ...(board.archived_tasks || [])]
+    : board.tasks || [];
   const parentTask = task.parent_id
-    ? (board.tasks || []).find((item) => item.id === task.parent_id)
+    ? allPool.find((item) => item.id === task.parent_id)
     : null;
   const childTasks = isGroup
-    ? (board.tasks || []).filter((item) => item.parent_id === task.id)
+    ? (isArchived ? board.archived_tasks || [] : board.tasks || []).filter(
+        (item) => item.parent_id === task.id
+      )
     : [];
 
   const overlay = el('div', 'modal-overlay');
@@ -311,11 +320,146 @@ export function openTaskModal({
   const noteRow = el('div', 'form-row');
   noteRow.appendChild(el('label', 'form-label', t('fieldNote')));
   const noteInput = el('textarea', 'form-textarea');
-  noteInput.rows = 4;
+  noteInput.rows = 3;
   noteInput.value = task.note || '';
   noteInput.disabled = !canEdit;
   noteRow.appendChild(noteInput);
   body.appendChild(noteRow);
+
+  // Custom Fields (Free-form text / date / datetime / url with quick presets)
+  const cfState = (task.custom_fields || []).map((cf) => ({
+    id: cf.id || `cf_${Math.random().toString(36).slice(2, 9)}`,
+    label: cf.label || '',
+    type: cf.type || 'text',
+    value: cf.value || '',
+  }));
+
+  const cfSection = el('div', 'form-row cf-section');
+  const cfHeader = el('div', 'cf-header');
+  cfHeader.appendChild(el('label', 'form-label', t('fieldCustomFields')));
+
+  if (canEdit) {
+    const presetsWrap = el('div', 'cf-presets');
+    const presets = [
+      { text: '+ Jira', label: 'Jira', type: 'url' },
+      { text: '+ Box', label: 'Box', type: 'url' },
+      { text: '+ Confluence', label: 'Confluence', type: 'url' },
+      { text: '+ Text', label: '', type: 'text' },
+      { text: '+ Date', label: '', type: 'date' },
+      { text: '+ DateTime', label: '', type: 'datetime' },
+    ];
+    for (const p of presets) {
+      const chip = el('button', 'btn btn-xxs btn-secondary', p.text);
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        cfState.push({
+          id: `cf_${Math.random().toString(36).slice(2, 9)}`,
+          label: p.label,
+          type: p.type,
+          value: '',
+        });
+        renderCustomFields();
+      });
+      presetsWrap.appendChild(chip);
+    }
+    cfHeader.appendChild(presetsWrap);
+  }
+  cfSection.appendChild(cfHeader);
+
+  const cfList = el('div', 'cf-list');
+  const renderCustomFields = () => {
+    cfList.innerHTML = '';
+    cfState.forEach((cf, idx) => {
+      const row = el('div', 'cf-row');
+      const badge = el('span', 'badge badge-neutral cf-type-badge', cf.type);
+
+      const lblIn = el('input', 'form-input form-input-sm cf-label-in');
+      lblIn.value = cf.label;
+      lblIn.placeholder = t('cfLabelPlaceholder');
+      lblIn.disabled = !canEdit;
+      lblIn.addEventListener('input', () => {
+        cf.label = lblIn.value;
+      });
+
+      const valWrap = el('div', 'cf-val-wrap');
+      const valIn = el('input', 'form-input form-input-sm cf-val-in');
+      if (cf.type === 'date') valIn.type = 'date';
+      else if (cf.type === 'datetime') valIn.type = 'datetime-local';
+      else if (cf.type === 'url') {
+        valIn.type = 'url';
+        valIn.placeholder = 'https://...';
+      } else {
+        valIn.type = 'text';
+        valIn.placeholder = t('cfValuePlaceholder');
+      }
+      valIn.value = cf.value;
+      valIn.disabled = !canEdit;
+      valWrap.appendChild(valIn);
+
+      let linkA = null;
+      if (cf.type === 'url') {
+        linkA = el('a', 'icon-btn icon-btn-sm cf-ext-link', '↗');
+        linkA.target = '_blank';
+        linkA.rel = 'noopener noreferrer';
+        linkA.title = t('cfOpenLink');
+        linkA.setAttribute('aria-label', t('cfOpenLink'));
+        const syncLink = () => {
+          const v = (cf.value || '').trim();
+          const valid = /^https?:\/\//i.test(v);
+          linkA.href = valid ? v : '#';
+          linkA.hidden = !valid;
+        };
+        syncLink();
+        valIn.addEventListener('input', () => {
+          cf.value = valIn.value;
+          syncLink();
+        });
+        valWrap.appendChild(linkA);
+      } else {
+        valIn.addEventListener('input', () => {
+          cf.value = valIn.value;
+        });
+      }
+
+      row.append(badge, lblIn, valWrap);
+      if (canEdit) {
+        const rmBtn = el('button', 'icon-btn icon-btn-sm', '×');
+        rmBtn.type = 'button';
+        rmBtn.title = t('deleteBtn');
+        rmBtn.addEventListener('click', () => {
+          cfState.splice(idx, 1);
+          renderCustomFields();
+        });
+        row.appendChild(rmBtn);
+      }
+      cfList.appendChild(row);
+    });
+  };
+  renderCustomFields();
+  if (canEdit || cfState.length > 0) {
+    cfSection.appendChild(cfList);
+    body.appendChild(cfSection);
+  }
+
+  // Per-Task Reminder Controls
+  const remRow = el('div', 'form-row rem-section');
+  remRow.appendChild(el('label', 'form-label', t('fieldReminder')));
+  const remControls = el('div', 'rem-controls');
+  const remChkLabel = el('label', 'tb-check');
+  const remChk = el('input');
+  remChk.type = 'checkbox';
+  remChk.checked = task.reminder_enabled !== false;
+  remChk.disabled = !canEdit;
+  remChkLabel.append(remChk, el('span', '', t('reminderEnabledLabel')));
+
+  const remNoteIn = el('input', 'form-input form-input-sm');
+  remNoteIn.type = 'text';
+  remNoteIn.value = task.reminder_note || '';
+  remNoteIn.placeholder = t('reminderNotePlaceholder');
+  remNoteIn.disabled = !canEdit;
+  remControls.append(remChkLabel, remNoteIn);
+  remRow.appendChild(remControls);
+  body.appendChild(remRow);
 
   // Footer
   const footer = el('div', 'modal-footer modal-footer-split');
@@ -340,7 +484,7 @@ export function openTaskModal({
       try {
         const res = await api.archiveTask(task.id);
         close();
-        onArchived?.(res.tasks, task);
+        onArchived?.(res, task);
       } catch (err) {
         armed = false;
         archiveBtn.textContent = t('archiveBtn');
@@ -378,6 +522,42 @@ export function openTaskModal({
     saveBtn.type = 'submit';
     footerRight.append(cancelBtn, saveBtn);
   } else {
+    if (isArchived && isAdminUser) {
+      const restoreBtn = el('button', 'btn btn-primary', t('archiveUnarchiveBtn'));
+      restoreBtn.type = 'button';
+      restoreBtn.addEventListener('click', async () => {
+        restoreBtn.disabled = true;
+        try {
+          const res = await api.unarchiveTask(task.id);
+          close();
+          onUnarchived?.(res, task);
+        } catch (err) {
+          restoreBtn.disabled = false;
+          showErr(err);
+        }
+      });
+
+      const purgeBtn = el('button', 'btn btn-danger-outline', t('archivePurgeBtn'));
+      purgeBtn.type = 'button';
+      purgeBtn.addEventListener('click', async () => {
+        const ok = await openConfirmModal({
+          message: t('confirmPurgeTask', { name: task.name }),
+          danger: true,
+        });
+        if (!ok) return;
+        purgeBtn.disabled = true;
+        try {
+          const res = await api.deleteTask(task.id);
+          close();
+          onPurged?.(res, task);
+        } catch (err) {
+          purgeBtn.disabled = false;
+          showErr(err);
+        }
+      });
+      footerLeft.append(restoreBtn, purgeBtn);
+    }
+
     const closeBtn = el('button', 'btn btn-secondary', t('closeBtn'));
     closeBtn.type = 'button';
     closeBtn.addEventListener('click', () => close());
@@ -416,6 +596,16 @@ export function openTaskModal({
       start_date: startInput.value,
       duration_days: dur,
       note: noteInput.value,
+      reminder_enabled: remChk.checked,
+      reminder_note: remNoteIn.value.trim(),
+      custom_fields: cfState
+        .filter((cf) => (cf.label || '').trim() || (cf.value || '').trim())
+        .map((cf) => ({
+          id: cf.id,
+          label: (cf.label || '').trim() || cf.type,
+          type: cf.type,
+          value: (cf.value || '').trim(),
+        })),
     };
     if (!isGroup && typeSelect) {
       payload.type_id = Number(typeSelect.value);
@@ -562,6 +752,7 @@ export function openAdminModal({
     { id: 'holidays', label: t('tabHolidays') },
     { id: 'templates', label: t('tabTemplates') },
     { id: 'recurring', label: t('tabRecurring') },
+    { id: 'notifications', label: t('tabNotifications') },
     { id: 'archive', label: t('tabArchive') },
     { id: 'backup', label: t('tabBackup') },
   ];
@@ -640,6 +831,8 @@ export function openAdminModal({
         onBoardTasksUpdated: (tasks) => onBoardTasksUpdated?.(tasks),
         onToast,
       });
+    } else if (activeTab === 'notifications') {
+      await renderNotificationsTab();
     } else if (activeTab === 'archive') {
       await renderArchiveTab();
     } else if (activeTab === 'backup') {
@@ -666,6 +859,7 @@ export function openAdminModal({
         <tr>
           <th>${t('colUsername')}</th>
           <th>${t('colDisplayName')}</th>
+          <th>${t('colChatHandle')}</th>
           <th>${t('colColor')}</th>
           <th>${t('colRole')}</th>
           <th>${t('colResetPassword')}</th>
@@ -683,6 +877,12 @@ export function openAdminModal({
       const nameIn = el('input', 'form-input form-input-sm');
       nameIn.value = u.display_name;
       tdName.appendChild(nameIn);
+
+      const tdHandle = el('td');
+      const handleIn = el('input', 'form-input form-input-sm mono');
+      handleIn.value = u.chat_handle || '';
+      handleIn.placeholder = t('chatHandlePlaceholder');
+      tdHandle.appendChild(handleIn);
 
       const tdColor = el('td');
       const colorIn = el('input', 'color-input');
@@ -713,6 +913,7 @@ export function openAdminModal({
         setErr(null);
         const payload = {
           display_name: nameIn.value.trim(),
+          chat_handle: handleIn.value.trim().replace(/^@+/, ''),
           color: colorIn.value,
           role: roleSel.value,
         };
@@ -756,7 +957,7 @@ export function openAdminModal({
       });
 
       tdAct.append(saveBtn, delBtn);
-      tr.append(tdUser, tdName, tdColor, tdRole, tdPw, tdAct);
+      tr.append(tdUser, tdName, tdHandle, tdColor, tdRole, tdPw, tdAct);
       tbody.appendChild(tr);
     }
 
@@ -766,7 +967,7 @@ export function openAdminModal({
 
     // Add new user form
     const addBox = el('form', 'admin-add-card');
-    const grid = el('div', 'admin-add-grid');
+    const grid = el('div', 'admin-add-grid admin-add-grid-users');
 
     const uIn = el('input', 'form-input form-input-sm');
     uIn.placeholder = t('colUsername');
@@ -775,6 +976,9 @@ export function openAdminModal({
     const dIn = el('input', 'form-input form-input-sm');
     dIn.placeholder = t('colDisplayName');
     dIn.required = true;
+
+    const hIn = el('input', 'form-input form-input-sm mono');
+    hIn.placeholder = t('chatHandlePlaceholder');
 
     const pIn = el('input', 'form-input form-input-sm');
     pIn.type = 'password';
@@ -795,7 +999,7 @@ export function openAdminModal({
     const addBtn = el('button', 'btn btn-sm btn-primary', t('addBtn'));
     addBtn.type = 'submit';
 
-    grid.append(uIn, dIn, pIn, rSel, cIn, addBtn);
+    grid.append(uIn, dIn, hIn, pIn, rSel, cIn, addBtn);
     addBox.appendChild(grid);
 
     addBox.addEventListener('submit', async (e) => {
@@ -806,6 +1010,7 @@ export function openAdminModal({
         await api.createUser({
           username: uIn.value.trim(),
           display_name: dIn.value.trim(),
+          chat_handle: hIn.value.trim().replace(/^@+/, ''),
           password: pIn.value,
           role: rSel.value,
           color: cIn.value,
@@ -1207,7 +1412,297 @@ export function openAdminModal({
     tabContent.appendChild(wrap);
   }
 
-  // --- Tab 4: Archived Tasks ---
+  // --- Tab 6: Notifications / Reminders (Mattermost Webhook Plugin) ---
+  async function renderNotificationsTab() {
+    let channels = [];
+    let logs = [];
+    try {
+      const [chRes, logRes] = await Promise.all([
+        api.listNotificationChannels(),
+        api.listNotificationLogs(),
+      ]);
+      channels = chRes.channels || [];
+      logs = logRes.logs || [];
+    } catch (err) {
+      setErr(err);
+      return;
+    }
+
+    const ch = channels[0] || {
+      id: 'default_mattermost',
+      plugin_type: 'mattermost',
+      name: 'Mattermost',
+      enabled: false,
+      config: {},
+      schedule_time: '09:00',
+      days_before_end: 1,
+      events: ['end_today', 'before_end', 'overdue'],
+      template_text: '',
+    };
+    const cfg = ch.config || {};
+
+    const wrap = el('div', 'admin-section');
+    const form = el('form', 'admin-section');
+
+    // Top bar: Plugin badge, global enable toggle, Test, Check Now, Save
+    const topBar = el('div', 'holidays-top-bar');
+    const leftCtl = el('div', 'holidays-top-actions');
+    leftCtl.appendChild(el('span', 'badge badge-neutral', ch.name || 'Mattermost'));
+
+    const enLabel = el('label', 'tb-check');
+    const enChk = el('input');
+    enChk.type = 'checkbox';
+    enChk.checked = Boolean(ch.enabled);
+    enLabel.append(enChk, el('span', '', t('notifEnabled')));
+    leftCtl.appendChild(enLabel);
+
+    const rightCtl = el('div', 'holidays-top-actions');
+    const testBtn = el('button', 'btn btn-sm btn-secondary', t('notifTestBtn'));
+    testBtn.type = 'button';
+    const runBtn = el('button', 'btn btn-sm btn-secondary', t('notifRunBtn'));
+    runBtn.type = 'button';
+    const saveBtn = el('button', 'btn btn-sm btn-primary', t('saveBtn'));
+    saveBtn.type = 'submit';
+    rightCtl.append(testBtn, runBtn, saveBtn);
+    topBar.append(leftCtl, rightCtl);
+    form.appendChild(topBar);
+
+    // Config Grid
+    const cfgGrid = el('div', 'notif-cfg-grid');
+
+    const whRow = el('div', 'form-row notif-wh-col');
+    whRow.appendChild(el('label', 'form-label', t('notifWebhookUrl')));
+    const whIn = el('input', 'form-input form-input-sm mono');
+    whIn.type = 'url';
+    whIn.placeholder = 'https://mattermost.example.com/hooks/...';
+    whIn.value = cfg.webhook_url || '';
+    whRow.appendChild(whIn);
+
+    const timeRow = el('div', 'form-row');
+    timeRow.appendChild(el('label', 'form-label', t('notifScheduleTime')));
+    const timeIn = el('input', 'form-input form-input-sm mono');
+    timeIn.type = 'time';
+    timeIn.value = ch.schedule_time || '09:00';
+    timeRow.appendChild(timeIn);
+
+    const chanRow = el('div', 'form-row');
+    chanRow.appendChild(el('label', 'form-label', t('notifChannel')));
+    const chanIn = el('input', 'form-input form-input-sm');
+    chanIn.value = cfg.channel || '';
+    chanRow.appendChild(chanIn);
+
+    const userRow = el('div', 'form-row');
+    userRow.appendChild(el('label', 'form-label', t('notifUsername')));
+    const userIn = el('input', 'form-input form-input-sm');
+    userIn.value = cfg.username || '';
+    userRow.appendChild(userIn);
+
+    cfgGrid.append(whRow, timeRow, chanRow, userRow);
+    form.appendChild(cfgGrid);
+
+    // Trigger Events
+    const evSet = new Set(ch.events || []);
+    const eventsBar = el('div', 'notif-events-bar');
+
+    const mkEventChk = (evKey, labelText, withDaysInput = false) => {
+      const lbl = el('label', 'tb-check');
+      const chk = el('input');
+      chk.type = 'checkbox';
+      chk.checked = evSet.has(evKey);
+      chk.dataset.eventKey = evKey;
+      lbl.append(chk, el('span', '', labelText));
+      if (withDaysInput) {
+        const daysIn = el('input', 'form-input form-input-xs notif-days-in mono');
+        daysIn.type = 'number';
+        daysIn.min = '1';
+        daysIn.max = '30';
+        daysIn.value = String(ch.days_before_end || 1);
+        daysIn.addEventListener('click', (e) => e.stopPropagation());
+        lbl.appendChild(daysIn);
+        return { lbl, chk, daysIn };
+      }
+      return { lbl, chk };
+    };
+
+    const evEndToday = mkEventChk('end_today', t('notifEventEndToday'));
+    const evBeforeEnd = mkEventChk('before_end', t('notifEventBeforeEnd'), true);
+    const evOverdue = mkEventChk('overdue', t('notifEventOverdue'));
+    const evStartToday = mkEventChk('start_today', t('notifEventStartToday'));
+    eventsBar.append(evEndToday.lbl, evBeforeEnd.lbl, evOverdue.lbl, evStartToday.lbl);
+    form.appendChild(eventsBar);
+
+    // Template + Placeholder chips + Live preview
+    const tplRow = el('div', 'form-row');
+    tplRow.appendChild(el('label', 'form-label', t('notifTemplate')));
+
+    const chipsRow = el('div', 'notif-chips-row');
+    const placeholders = [
+      '{event}',
+      '{task_name}',
+      '{parent_name}',
+      '{owner}',
+      '{owner_mention}',
+      '{start_date}',
+      '{end_date}',
+      '{duration}',
+      '{reminder_note_line}',
+      '{links_line}',
+    ];
+
+    const tplArea = el('textarea', 'form-textarea mono notif-tpl-area');
+    tplArea.rows = 4;
+    tplArea.value = ch.template_text || '';
+
+    for (const ph of placeholders) {
+      const chip = el('button', 'btn btn-xxs btn-secondary mono', ph);
+      chip.type = 'button';
+      chip.addEventListener('click', () => {
+        const start = tplArea.selectionStart ?? tplArea.value.length;
+        const end = tplArea.selectionEnd ?? start;
+        tplArea.value =
+          tplArea.value.slice(0, start) + ph + tplArea.value.slice(end);
+        tplArea.selectionStart = tplArea.selectionEnd = start + ph.length;
+        tplArea.focus();
+        triggerPreview();
+      });
+      chipsRow.appendChild(chip);
+    }
+
+    const previewBox = el('pre', 'notif-preview-box mono');
+    previewBox.title = t('notifPreview');
+    previewBox.setAttribute('aria-label', t('notifPreview'));
+    tplRow.append(chipsRow, tplArea, previewBox);
+    form.appendChild(tplRow);
+
+    let prevTimer = null;
+    const triggerPreview = () => {
+      clearTimeout(prevTimer);
+      prevTimer = setTimeout(async () => {
+        try {
+          const res = await api.previewNotification(ch.id, {
+            template_text: tplArea.value,
+            event_type: 'end_today',
+          });
+          previewBox.textContent = res.rendered_text || '';
+        } catch {
+          previewBox.textContent = '';
+        }
+      }, 220);
+    };
+    tplArea.addEventListener('input', triggerPreview);
+    triggerPreview();
+
+    const collectPayload = () => {
+      const events = [];
+      for (const item of [evEndToday, evBeforeEnd, evOverdue, evStartToday]) {
+        if (item.chk.checked) events.push(item.chk.dataset.eventKey);
+      }
+      return {
+        enabled: enChk.checked,
+        schedule_time: timeIn.value || '09:00',
+        days_before_end: Math.max(1, Math.min(30, parseInt(evBeforeEnd.daysIn.value, 10) || 1)),
+        events,
+        template_text: tplArea.value,
+        config: {
+          ...cfg,
+          webhook_url: whIn.value.trim(),
+          channel: chanIn.value.trim(),
+          username: userIn.value.trim(),
+          board_url: cfg.board_url || window.location.origin,
+        },
+      };
+    };
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setErr(null);
+      saveBtn.disabled = true;
+      try {
+        await api.updateNotificationChannel(ch.id, collectPayload());
+        onToast?.(t('notifSaved'), 'success');
+        await renderActiveTab();
+      } catch (err) {
+        setErr(err);
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    testBtn.addEventListener('click', async () => {
+      setErr(null);
+      testBtn.disabled = true;
+      try {
+        await api.updateNotificationChannel(ch.id, collectPayload());
+        await api.testNotification(ch.id, { event_type: 'end_today' });
+        onToast?.(t('notifTestSent'), 'success');
+        await renderActiveTab();
+      } catch (err) {
+        setErr(err);
+      } finally {
+        testBtn.disabled = false;
+      }
+    });
+
+    runBtn.addEventListener('click', async () => {
+      setErr(null);
+      runBtn.disabled = true;
+      try {
+        const res = await api.runNotificationsNow();
+        onToast?.(
+          t('notifRunDone', {
+            sent: res.sent ?? 0,
+            failed: res.failed ?? 0,
+            skipped: res.skipped ?? 0,
+          }),
+          'success'
+        );
+        await renderActiveTab();
+      } catch (err) {
+        setErr(err);
+      } finally {
+        runBtn.disabled = false;
+      }
+    });
+
+    wrap.appendChild(form);
+
+    // Recent Delivery Logs
+    const logsCard = el('div', 'admin-card');
+    logsCard.appendChild(el('h4', 'admin-sub-title', t('notifLogs')));
+    if (logs.length === 0) {
+      logsCard.appendChild(el('p', 'admin-help', t('notifNoLogs')));
+    } else {
+      const tableWrap = el('div', 'admin-table-wrap holiday-table-scroll');
+      const table = el('table', 'admin-table');
+      const tbody = el('tbody');
+      for (const lg of logs.slice(0, 20)) {
+        const tr = el('tr');
+        const ts = (lg.sent_at || '').replace('T', ' ').slice(0, 16);
+        const stBadge = el(
+          'span',
+          `badge ${lg.status === 'sent' ? 'badge-sent' : 'badge-failed'}`,
+          lg.status
+        );
+        const tdSt = el('td');
+        tdSt.appendChild(stBadge);
+        const detailText = lg.error_detail || lg.message_preview || '';
+        tr.append(
+          el('td', 'mono', ts),
+          el('td', 'mono', lg.event_type || ''),
+          tdSt,
+          el('td', 'notif-log-detail', detailText.slice(0, 120))
+        );
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      logsCard.appendChild(tableWrap);
+    }
+    wrap.appendChild(logsCard);
+    tabContent.appendChild(wrap);
+  }
+
+  // --- Tab 7: Archived Tasks ---
   async function renderArchiveTab() {
     let archived = [];
     try {
@@ -1283,6 +1778,7 @@ export function openAdminModal({
         try {
           await api.deleteTask(item.id);
           onToast?.(t('taskDeleted'), 'success');
+          await onBoardChanged?.();
           await renderActiveTab();
         } catch (err) {
           setErr(err);
@@ -2257,4 +2753,277 @@ export function openRecurringModal({ board, currentUser, onBoardTasksUpdated, on
     onBoardTasksUpdated,
     onToast,
   });
+}
+
+// ---------------------------------------------------------------------------
+// 7. Confluence / Text Report Export Modal (Accessible to ALL Logged-In Users)
+// ---------------------------------------------------------------------------
+function reportStatusSymbol(status) {
+  if (status === 'done') return '■';
+  if (status === 'in_progress') return '◆';
+  return '☐';
+}
+
+function buildReportText(board, { format, includeDone, includeCustom, filteredOnly, filter }) {
+  const holidaySet = new Set(board.holidays || []);
+  const userMap = new Map((board.users || []).map((u) => [u.id, u]));
+  const tasks = board.tasks || [];
+
+  const childrenByParent = new Map();
+  for (const item of tasks) {
+    if (item.parent_id) {
+      if (!childrenByParent.has(item.parent_id)) {
+        childrenByParent.set(item.parent_id, []);
+      }
+      childrenByParent.get(item.parent_id).push(item);
+    }
+  }
+
+  const hasFilter =
+    filteredOnly &&
+    filter &&
+    ((filter.typeId !== null && filter.typeId !== undefined) ||
+      Boolean(filter.status) ||
+      (filter.ownerId !== null && filter.ownerId !== undefined));
+
+  const leafMatchesFilter = (item) => {
+    if (!hasFilter) return true;
+    if (filter.typeId !== null && filter.typeId !== undefined && item.type_id !== filter.typeId) {
+      return false;
+    }
+    if (filter.status && item.status !== filter.status) return false;
+    if (filter.ownerId !== null && filter.ownerId !== undefined && item.owner_id !== filter.ownerId) {
+      return false;
+    }
+    return true;
+  };
+
+  const leafVisible = (item) => {
+    if (!includeDone && item.status === 'done') return false;
+    return leafMatchesFilter(item);
+  };
+
+  const groupMatchesSelf = (g) => {
+    if (!includeDone && g.status === 'done') return false;
+    if (!hasFilter) return true;
+    if (filter.typeId !== null && filter.typeId !== undefined) return false;
+    if (filter.status && g.status !== filter.status) return false;
+    if (filter.ownerId !== null && filter.ownerId !== undefined && g.owner_id !== filter.ownerId) {
+      return false;
+    }
+    return true;
+  };
+
+  const formatOwner = (ownerId) => {
+    const u = userMap.get(ownerId);
+    return u?.display_name || u?.username || '';
+  };
+  const formatSpan = (item) => {
+    const end = endIso(item.start_date, item.duration_days, holidaySet);
+    return `${item.start_date}〜${end || item.start_date}`;
+  };
+
+  const formatCustomFieldLines = (item, isWiki, indentText, wikiStars) => {
+    if (!includeCustom) return [];
+    const out = [];
+    for (const cf of item.custom_fields || []) {
+      const val = (cf.value || '').trim();
+      if (!val) continue;
+      const lbl = (cf.label || cf.type || '').trim();
+      if (isWiki) {
+        if (cf.type === 'url' && /^https?:\/\//i.test(val)) {
+          out.push(`${wikiStars} [${lbl || val}|${val}]`);
+        } else {
+          out.push(`${wikiStars} ${lbl ? `${lbl}: ` : ''}${val}`);
+        }
+      } else {
+        out.push(`${indentText}- ${lbl ? `${lbl}: ` : ''}${val}`);
+      }
+    }
+    return out;
+  };
+
+  const groups = tasks
+    .filter((x) => x.kind === 'group' && !x.parent_id)
+    .sort((a, b) => a.row_index - b.row_index || a.start_date.localeCompare(b.start_date));
+
+  const temps = tasks
+    .filter((x) => x.kind !== 'group' && !x.parent_id)
+    .sort((a, b) => a.row_index - b.row_index || a.start_date.localeCompare(b.start_date));
+
+  const isWiki = format === 'wiki';
+  const lines = [];
+
+  for (const g of groups) {
+    const allKids = (childrenByParent.get(g.id) || []).sort(
+      (a, b) => a.lane_index - b.lane_index || a.start_date.localeCompare(b.start_date)
+    );
+    const visKids = allKids.filter(leafVisible);
+    const showGroup = visKids.length > 0 || groupMatchesSelf(g);
+    if (!showGroup) continue;
+
+    const gSym = reportStatusSymbol(g.status);
+    const gOwner = formatOwner(g.owner_id);
+    const gSpan = formatSpan(g);
+    if (isWiki) {
+      lines.push(`* ${gSym} *${g.name}*（${gSpan}）${gOwner ? ` ${gOwner}` : ''}`);
+      lines.push(...formatCustomFieldLines(g, true, '', '**'));
+    } else {
+      lines.push(`${gSym} ${g.name}（${gSpan}）${gOwner ? ` ${gOwner}` : ''}`);
+      lines.push(...formatCustomFieldLines(g, false, '  ', ''));
+    }
+
+    for (const c of visKids) {
+      const cSym = reportStatusSymbol(c.status);
+      const cOwner = formatOwner(c.owner_id);
+      const cSpan = formatSpan(c);
+      if (isWiki) {
+        lines.push(`** ${cSym} *${c.name}*（${cSpan}）${cOwner ? ` ${cOwner}` : ''}`);
+        lines.push(...formatCustomFieldLines(c, true, '', '***'));
+      } else {
+        lines.push(`  ${cSym} ${c.name}（${cSpan}）${cOwner ? ` ${cOwner}` : ''}`);
+        lines.push(...formatCustomFieldLines(c, false, '    ', ''));
+      }
+    }
+    if (!isWiki) lines.push('');
+  }
+
+  const visTemps = temps.filter(leafVisible);
+  if (visTemps.length > 0) {
+    if (lines.length > 0 && lines[lines.length - 1] !== '') {
+      lines.push('');
+    }
+    if (isWiki) {
+      lines.push(`* *${t('reportTempSection')}*`);
+      for (const item of visTemps) {
+        const sym = reportStatusSymbol(item.status);
+        const owner = formatOwner(item.owner_id);
+        const span = formatSpan(item);
+        lines.push(`** ${sym} *${item.name}*（${span}）${owner ? ` ${owner}` : ''}`);
+        lines.push(...formatCustomFieldLines(item, true, '', '***'));
+      }
+    } else {
+      lines.push(t('reportTempSection'));
+      for (const item of visTemps) {
+        const sym = reportStatusSymbol(item.status);
+        const owner = formatOwner(item.owner_id);
+        const span = formatSpan(item);
+        lines.push(`${sym} ${item.name}（${span}）${owner ? ` ${owner}` : ''}`);
+        lines.push(...formatCustomFieldLines(item, false, '  ', ''));
+      }
+    }
+  }
+
+  while (lines.length > 0 && lines[lines.length - 1] === '') {
+    lines.pop();
+  }
+  return lines.join('\n');
+}
+
+export function openReportModal({ board, activeFilter, onToast }) {
+  const overlay = el('div', 'modal-overlay');
+  const dialog = el('div', 'modal-dialog modal-lg');
+
+  const header = el('div', 'modal-header');
+  header.appendChild(el('h3', 'modal-title', t('reportTitle')));
+  const closeX = el('button', 'icon-btn modal-close', '×');
+  closeX.type = 'button';
+  header.appendChild(closeX);
+
+  const body = el('div', 'modal-body');
+  const controls = el('div', 'report-controls');
+
+  const fmtSel = el('select', 'form-select form-select-sm report-fmt-sel');
+  const optText = el('option', '', t('reportFormatText'));
+  optText.value = 'text';
+  const optWiki = el('option', '', t('reportFormatWiki'));
+  optWiki.value = 'wiki';
+  fmtSel.append(optText, optWiki);
+
+  const mkChk = (labelText, checked) => {
+    const lbl = el('label', 'tb-check');
+    const inp = el('input');
+    inp.type = 'checkbox';
+    inp.checked = checked;
+    lbl.append(inp, el('span', '', labelText));
+    return { lbl, inp };
+  };
+
+  const hasActiveFilter = Boolean(activeFilter);
+  const doneChk = mkChk(t('reportIncludeDone'), true);
+  const cfChk = mkChk(t('reportIncludeCustom'), true);
+  const filtChk = mkChk(t('reportFilteredOnly'), hasActiveFilter);
+  if (!hasActiveFilter) {
+    filtChk.inp.disabled = true;
+  }
+
+  controls.append(fmtSel, doneChk.lbl, cfChk.lbl, filtChk.lbl);
+
+  const previewArea = el('textarea', 'form-textarea mono report-textarea');
+  previewArea.rows = 16;
+  previewArea.readOnly = true;
+
+  const refresh = () => {
+    previewArea.value = buildReportText(board, {
+      format: fmtSel.value,
+      includeDone: doneChk.inp.checked,
+      includeCustom: cfChk.inp.checked,
+      filteredOnly: filtChk.inp.checked,
+      filter: activeFilter,
+    });
+  };
+
+  fmtSel.addEventListener('change', refresh);
+  doneChk.inp.addEventListener('change', refresh);
+  cfChk.inp.addEventListener('change', refresh);
+  filtChk.inp.addEventListener('change', refresh);
+  refresh();
+
+  body.append(controls, previewArea);
+
+  const footer = el('div', 'modal-footer modal-footer-split');
+  const leftBtns = el('div', 'modal-footer-group');
+  const copyBtn = el('button', 'btn btn-sm btn-primary', t('reportCopyBtn'));
+  copyBtn.type = 'button';
+  copyBtn.addEventListener('click', async () => {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(previewArea.value);
+      } else {
+        previewArea.select();
+        document.execCommand('copy');
+      }
+      onToast?.(t('reportCopied'), 'success');
+    } catch {
+      previewArea.select();
+      document.execCommand('copy');
+      onToast?.(t('reportCopied'), 'success');
+    }
+  });
+
+  const dlBtn = el('button', 'btn btn-sm btn-secondary', t('reportDownloadBtn'));
+  dlBtn.type = 'button';
+  dlBtn.addEventListener('click', () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([previewArea.value], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `wbs-report-${today}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  });
+  leftBtns.append(copyBtn, dlBtn);
+
+  const closeBtn = el('button', 'btn btn-secondary', t('closeBtn'));
+  closeBtn.type = 'button';
+  footer.append(leftBtns, closeBtn);
+
+  dialog.append(header, body, footer);
+  overlay.appendChild(dialog);
+  const close = pushModal(overlay);
+  closeX.addEventListener('click', () => close());
+  closeBtn.addEventListener('click', () => close());
 }
