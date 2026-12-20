@@ -194,7 +194,10 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
                 board_url=board_url,
             )
 
-            ok, err = plugin.send(rendered, ch["config"])
+            try:
+                ok, err = plugin.send(rendered, ch["config"])
+            except Exception as exc:
+                ok, err = False, str(exc)
             log_status = "sent" if ok else "failed"
             preview = rendered[:500]
             sent_at = now_iso_in_tz()

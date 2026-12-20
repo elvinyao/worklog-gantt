@@ -85,6 +85,9 @@ async function request(path, options = {}) {
     if (!errorCode && res.status === 401) errorCode = 'AUTH_REQUIRED';
     if (!errorCode && res.status === 403) errorCode = 'FORBIDDEN';
     if (!errorCode && res.status === 404) errorCode = 'NOT_FOUND';
+    if (!errorCode && res.status === 405) errorCode = 'METHOD_NOT_ALLOWED';
+    if (!errorCode && res.status === 422) errorCode = 'INVALID_INPUT';
+    if (!errorCode && res.status >= 500) errorCode = 'INTERNAL_ERROR';
     if (errorCode === 'BOARD_CONFLICT' && Number.isInteger(data?.board_rev)) {
       currentBoardRev = data.board_rev;
     }

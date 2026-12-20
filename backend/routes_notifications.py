@@ -260,7 +260,10 @@ def test_channel(
         ch["template_text"], task, parent, owner, event_type, e_iso, board_url=board_url
     )
 
-    ok, err = plugin.send(rendered, validated_config)
+    try:
+        ok, err = plugin.send(rendered, validated_config)
+    except Exception as exc:
+        ok, err = False, str(exc)
     with DB_LOCK:
         with get_connection() as conn:
             conn.execute(

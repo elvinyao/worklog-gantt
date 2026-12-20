@@ -7,8 +7,11 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.backup import run_rolling_backup
 from backend.config import get_backups_dir, today_in_tz
@@ -102,6 +105,54 @@ async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
     if exc.extra:
         content.update(exc.extra)
     return JSONResponse(status_code=exc.status_code, content=content)
+
+
+_HTTP_STATUS_TO_ERROR_CODE = {
+    400: "INVALID_INPUT",
+    401: "AUTH_REQUIRED",
+    403: "FORBIDDEN",
+    404: "NOT_FOUND",
+    405: "METHOD_NOT_ALLOWED",
+    422: "INVALID_INPUT",
+}
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    errors = jsonable_encoder(exc.errors())
+    parts: list[str] = []
+    for err in errors:
+        loc = ".".join(str(x) for x in err.get("loc", ()) if x != "body")
+        msg = str(err.get("msg") or "Invalid input")
+        parts.append(f"{loc}: {msg}" if loc else msg)
+    detail = "; ".join(parts) or "Invalid request payload"
+    return JSONResponse(
+        status_code=422,
+        content={"detail": detail, "error_code": "INVALID_INPUT", "errors": errors},
+    )
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    error_code = _HTTP_STATUS_TO_ERROR_CODE.get(
+        exc.status_code,
+        "INTERNAL_ERROR" if exc.status_code >= 500 else "INVALID_INPUT",
+    )
+    detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": detail, "error_code": error_code},
+        headers=exc.headers,
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error", "error_code": "INTERNAL_ERROR"},
+    )
 
 
 @app.get("/api/health")

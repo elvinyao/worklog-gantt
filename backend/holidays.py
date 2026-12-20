@@ -183,7 +183,7 @@ def load_holidays_data(path: Path | None = None) -> dict[str, Any]:
 
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise AppError(400, "INVALID_HOLIDAYS", f"Failed to parse holidays.json: {exc}") from exc
 
         parsed = parse_raw_holidays_file(raw)
