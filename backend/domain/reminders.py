@@ -30,6 +30,18 @@ EVENT_LABELS: dict[str, str] = {
     "test": "テスト通知",
 }
 
+EVENT_ORDER = ("overdue", "end_today", "before_end", "start_today")
+
+EVENT_ICONS: dict[str, str] = {
+    "overdue": "🚨",
+    "end_today": "📌",
+    "before_end": "⏳",
+    "start_today": "🚀",
+}
+
+DAILY_DIGEST_TASK_ID = "__daily_digest__"
+DAILY_DIGEST_EVENT = "daily_digest"
+
 STATUS_LABELS: dict[str, str] = {
     "todo": "未着手",
     "in_progress": "進行中",
@@ -84,6 +96,39 @@ def evaluate_due_reminders(
     return due
 
 
+def _format_owner_mention(owner: dict[str, Any] | None) -> str:
+    if not owner:
+        return ""
+    chat_handle = (owner.get("chat_handle") or "").strip().lstrip("@")
+    return f"@{chat_handle}" if chat_handle else str(owner.get("display_name") or "")
+
+
+def _format_task_display_name(task: dict[str, Any]) -> str:
+    raw = str(task.get("name") or "")
+    return f"🚩 {raw}" if task.get("is_milestone") else raw
+
+
+def _format_parent_info(
+    parent_task: dict[str, Any] | None,
+    users_by_id: dict[int, dict[str, Any]] | None,
+    holidays: set[str] | None,
+) -> str:
+    if not parent_task:
+        return "-"
+    p_name = str(parent_task.get("name") or "")
+    parts: list[str] = []
+    if holidays is not None and parent_task.get("start_date"):
+        _, p_end = task_span(parent_task, holidays)
+        parts.append(f"{parent_task['start_date']}〜{p_end.isoformat()}")
+    p_prog = int(parent_task.get("progress", 0))
+    parts.append(f"進捗 {p_prog}%")
+    if users_by_id is not None:
+        p_owner = users_by_id.get(parent_task.get("owner_id", -1))
+        if p_owner:
+            parts.append(f"担当: {p_owner.get('display_name') or p_owner.get('username') or ''}")
+    return f"{p_name}（{' · '.join(parts)}）" if parts else p_name
+
+
 def render_reminder_message(
     template_text: str,
     task: dict[str, Any],
@@ -92,11 +137,15 @@ def render_reminder_message(
     event_type: str,
     end_date_val: str | date,
     board_url: str = "",
+    *,
+    users_by_id: dict[int, dict[str, Any]] | None = None,
+    holidays: set[str] | None = None,
 ) -> str:
     end_str = end_date_val.isoformat() if isinstance(end_date_val, date) else str(end_date_val)
     owner_name = owner["display_name"] if owner else ""
-    chat_handle = (owner.get("chat_handle") or "").strip().lstrip("@") if owner else ""
-    owner_mention = f"@{chat_handle}" if chat_handle else owner_name
+    owner_mention = _format_owner_mention(owner)
+    display_name = _format_task_display_name(task)
+    parent_info = _format_parent_info(parent_task, users_by_id, holidays)
 
     reminder_note = (task.get("reminder_note") or "").strip()
     reminder_note_line = f"\nメモ: {reminder_note}" if reminder_note else ""
@@ -112,13 +161,16 @@ def render_reminder_message(
     links_line = f"\nリンク: {links}" if links else ""
 
     status_raw = str(task.get("status") or "todo")
+    progress_pct = int(task.get("progress", 0))
     replacements = {
         "event": EVENT_LABELS.get(event_type, event_type),
-        "task_name": str(task.get("name") or ""),
+        "task_name": display_name,
         "parent_name": str(parent_task["name"]) if parent_task else "-",
+        "parent_info": parent_info,
         "owner": owner_name,
         "owner_mention": owner_mention,
         "status": STATUS_LABELS.get(status_raw, status_raw),
+        "progress": f"{progress_pct}%",
         "start_date": str(task.get("start_date") or ""),
         "end_date": end_str,
         "duration": f"{task.get('duration_days', 1)}日",
@@ -133,8 +185,80 @@ def render_reminder_message(
     return _PLACEHOLDER_RE.sub(lambda m: replacements.get(m.group(1), m.group(0)), template)
 
 
+def render_daily_digest(
+    due_items: list[dict[str, Any]],
+    tasks_by_id: dict[str, dict[str, Any]],
+    users_by_id: dict[int, dict[str, Any]],
+    holidays: set[str],
+    today_iso: str,
+    *,
+    board_url: str = "",
+) -> str:
+    """Render all due reminders for the day as a single grouped Mattermost digest post."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for item in due_items:
+        grouped.setdefault(item["event_type"], []).append(item)
+
+    header = f"### 📅 WBS リマインド ({today_iso} · {len(due_items)}件)"
+    clean_board_url = str(board_url or "").strip()
+    if clean_board_url:
+        header += f"  [ボードを開く]({clean_board_url})"
+    lines: list[str] = [header]
+
+    ordered_events = [ev for ev in EVENT_ORDER if ev in grouped] + [
+        ev for ev in grouped if ev not in EVENT_ORDER
+    ]
+    for ev in ordered_events:
+        ev_items = grouped[ev]
+        icon = EVENT_ICONS.get(ev, "•")
+        label = EVENT_LABELS.get(ev, ev)
+        lines.append("")
+        lines.append(f"#### {icon} {label} ({len(ev_items)}件)")
+        for item in ev_items:
+            task = item["task"]
+            parent_task = tasks_by_id.get(task["parent_id"]) if task.get("parent_id") else None
+            owner = users_by_id.get(task["owner_id"])
+            owner_mention = _format_owner_mention(owner)
+            display_name = _format_task_display_name(task)
+            s_str = str(task.get("start_date") or "")
+            e_str = str(item["end_date"])
+            span = s_str if s_str == e_str else f"{s_str} 〜 {e_str}"
+            prog = int(task.get("progress", 0))
+
+            task_link_sep = "&" if "?" in clean_board_url else "?"
+            task_link_name = (
+                f"[{display_name}]({clean_board_url}{task_link_sep}task={task['id']})"
+                if clean_board_url
+                else f"**{display_name}**"
+            )
+            head_parts = [f"{task_link_name}（{span} · 進捗 {prog}%）"]
+            if owner_mention:
+                head_parts.append(f"担当: {owner_mention}")
+            lines.append(f"- {' / '.join(head_parts)}")
+
+            if parent_task is not None:
+                parent_info = _format_parent_info(parent_task, users_by_id, holidays)
+                lines.append(f"  - 親タスク: {parent_info}")
+
+            rem_note = (task.get("reminder_note") or "").strip()
+            if rem_note:
+                lines.append(f"  - メモ: {rem_note}")
+
+            url_links: list[str] = []
+            for cf in task.get("custom_fields") or []:
+                if isinstance(cf, dict) and cf.get("type") == "url":
+                    val = str(cf.get("value") or "").strip()
+                    if val:
+                        lbl = str(cf.get("label") or "").strip() or val
+                        url_links.append(f"[{lbl}]({val})")
+            if url_links:
+                lines.append(f"  - リンク: {', '.join(url_links)}")
+
+    return "\n".join(lines)
+
+
 def run_reminder_check(*, force: bool = False, today_override: str | None = None) -> dict[str, int]:
-    """Evaluate enabled notification channels and dispatch due reminders idempotently."""
+    """Evaluate enabled notification channels and dispatch a single daily digest per channel."""
     now_dt = datetime.now(get_tz())
     today_iso = today_override or now_dt.date().isoformat()
     now_hhmm = now_dt.strftime("%H:%M")
@@ -177,49 +301,84 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
             ch["events"],
             int(ch["days_before_end"]),
         )
-        board_url = str((ch["config"] or {}).get("board_url") or "")
+        if not due_items:
+            continue
 
+        # Scheduled runs fire at most once per day per channel (prevents fragmented follow-ups)
+        digest_key = (ch["id"], DAILY_DIGEST_TASK_ID, DAILY_DIGEST_EVENT)
+        if not force and digest_key in sent_keys:
+            skipped += len(due_items)
+            continue
+
+        pending_items: list[dict[str, Any]] = []
         for item in due_items:
-            task = item["task"]
-            event_type = item["event_type"]
-            key = (ch["id"], task["id"], event_type)
+            key = (ch["id"], item["task"]["id"], item["event_type"])
             if key in sent_keys:
                 skipped += 1
-                continue
+            else:
+                pending_items.append(item)
 
-            parent_task = tasks_by_id.get(task["parent_id"]) if task.get("parent_id") else None
-            owner = users_by_id.get(task["owner_id"])
-            rendered = render_reminder_message(
-                ch["template_text"],
-                task,
-                parent_task,
-                owner,
-                event_type,
-                item["end_date"],
-                board_url=board_url,
-            )
+        if not pending_items:
+            continue
 
-            try:
-                ok, err = plugin.send(rendered, ch["config"])
-            except Exception as exc:
-                ok, err = False, str(exc)
-            log_status = "sent" if ok else "failed"
-            preview = rendered[:500]
-            sent_at = now_iso_in_tz()
+        board_url = str((ch["config"] or {}).get("board_url") or "")
+        digest_text = render_daily_digest(
+            pending_items,
+            tasks_by_id,
+            users_by_id,
+            holidays,
+            today_iso,
+            board_url=board_url,
+        )
 
-            with DB_LOCK, get_connection() as conn:
+        try:
+            ok, err = plugin.send(digest_text, ch["config"])
+        except Exception as exc:
+            ok, err = False, str(exc)
+
+        log_status = "sent" if ok else "failed"
+        preview = digest_text[:500]
+        sent_at = now_iso_in_tz()
+
+        with DB_LOCK, get_connection() as conn:
+            if ok:
                 try:
                     conn.execute(
                         """
-                            INSERT INTO notification_logs (
-                                channel_id, task_id, event_type, fire_date, status,
-                                message_preview, error_detail, sent_at
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
+                        INSERT INTO notification_logs (
+                            channel_id, task_id, event_type, fire_date, status,
+                            message_preview, error_detail, sent_at
+                        ) VALUES (?, ?, ?, ?, 'sent', ?, '', ?)
+                        """,
+                        (
+                            ch["id"],
+                            DAILY_DIGEST_TASK_ID,
+                            DAILY_DIGEST_EVENT,
+                            today_iso,
+                            preview,
+                            sent_at,
+                        ),
+                    )
+                    sent_keys.add(digest_key)
+                except sqlite3.IntegrityError:
+                    sent_keys.add(digest_key)
+
+            for item in pending_items:
+                task = item["task"]
+                ev = item["event_type"]
+                key = (ch["id"], task["id"], ev)
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO notification_logs (
+                            channel_id, task_id, event_type, fire_date, status,
+                            message_preview, error_detail, sent_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
                         (
                             ch["id"],
                             task["id"],
-                            event_type,
+                            ev,
                             today_iso,
                             log_status,
                             preview,
@@ -227,17 +386,16 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
                             sent_at,
                         ),
                     )
-                    conn.commit()
                 except sqlite3.IntegrityError:
-                    # Another concurrent run already logged a 'sent' delivery for this key today
                     skipped += 1
                     sent_keys.add(key)
                     continue
 
-            if ok:
-                sent += 1
-                sent_keys.add(key)
-            else:
-                failed += 1
+                if ok:
+                    sent += 1
+                    sent_keys.add(key)
+                else:
+                    failed += 1
+            conn.commit()
 
     return {"sent": sent, "failed": failed, "skipped": skipped}

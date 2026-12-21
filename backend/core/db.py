@@ -30,7 +30,7 @@ _INITIALIZED_PATHS: set[Path] = set()
 
 DEFAULT_REMINDER_TEMPLATE = (
     "**[{event}] {task_name}**\n"
-    "親タスク: {parent_name} | 担当: {owner_mention} | 期間: {start_date} 〜 {end_date}"
+    "親タスク: {parent_info} | 担当: {owner_mention} | 期間: {start_date} 〜 {end_date} | 進捗: {progress}"
     "{reminder_note_line}{links_line}"
 )
 
@@ -84,6 +84,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     owner_id INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
     progress INTEGER NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 100),
+    is_milestone INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
     start_date TEXT NOT NULL,
     duration_days INTEGER NOT NULL CHECK (duration_days >= 1),
@@ -227,6 +228,8 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     if "progress" not in task_cols:
         conn.execute("ALTER TABLE tasks ADD COLUMN progress INTEGER NOT NULL DEFAULT 0")
         conn.execute("UPDATE tasks SET progress = 100 WHERE status = 'done'")
+    if "is_milestone" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN is_milestone INTEGER NOT NULL DEFAULT 0")
     for col_name, col_def in (
         ("archived_at", "TEXT NULL"),
         ("archive_batch_id", "TEXT NULL"),
@@ -330,6 +333,11 @@ def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
         "owner_id": int(row["owner_id"]),
         "status": row["status"],
         "progress": progress,
+        "is_milestone": (
+            bool(row["is_milestone"])
+            if ("is_milestone" in keys and row["is_milestone"] is not None)
+            else False
+        ),
         "note": row["note"],
         "start_date": row["start_date"],
         "duration_days": int(row["duration_days"]),
@@ -612,7 +620,7 @@ def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Fetch all active (non-archived) tasks ordered deterministically."""
     rows = conn.execute(
         """
-        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
+        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                start_date, duration_days, row_index, lane_index, lanes,
                recurring_rule_id, occurrence_date,
                reminder_enabled, reminder_note, custom_fields_json
@@ -628,7 +636,7 @@ def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 def fetch_archived_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
+        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                start_date, duration_days, row_index, lane_index, lanes,
                recurring_rule_id, occurrence_date,
                reminder_enabled, reminder_note, custom_fields_json,

@@ -426,31 +426,42 @@ def test_mattermost_network_timeout_batch_resilience_and_retry_recovery(
         def __exit__(self, *a):
             return False
 
-    # First run: Task 1 times out, Task 2 succeeds (batch MUST NOT abort on Task 1 failure!)
+    # First run: Daily Digest combines both overdue tasks into 1 webhook POST;
+    # when that request times out, both tasks log failed and the day is NOT marked sent.
     calls: list[str] = []
 
-    def _flaky_urlopen(req, timeout=10):
+    def _timeout_urlopen(req, timeout=10):
         text = json.loads(req.data.decode("utf-8"))["text"]
         calls.append(text)
-        if "Batch Task 1" in text:
-            raise TimeoutError("read timed out")
-        return _OkResp()
+        raise TimeoutError("read timed out")
 
-    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _flaky_urlopen)
+    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _timeout_urlopen)
     run1 = admin_client.post("/api/notifications/run")
     assert run1.status_code == 200, run1.text
-    assert run1.json() == {"sent": 1, "failed": 1, "skipped": 0}
+    assert run1.json() == {"sent": 0, "failed": 2, "skipped": 0}
+    assert len(calls) == 1
+    assert "Batch Task 1" in calls[0]
+    assert "Batch Task 2" in calls[0]
 
-    # Verify failed log recorded for t1 and sent log for t2
+    # Verify failed logs recorded for both t1 and t2
     logs1 = admin_client.get("/api/notifications/logs").json()["logs"]
     assert any(lg["task_id"] == t1["id"] and lg["status"] == "failed" for lg in logs1)
-    assert any(lg["task_id"] == t2["id"] and lg["status"] == "sent" for lg in logs1)
+    assert any(lg["task_id"] == t2["id"] and lg["status"] == "failed" for lg in logs1)
 
-    # Second run when webhook recovers: t1 retries and SUCCEEDS, t2 is SKIPPED (idempotency)!
-    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", lambda req, timeout=10: _OkResp())
+    # Second run when webhook recovers: both retry together in 1 digest and SUCCEED!
+    recovered_calls: list[str] = []
+
+    def _ok_urlopen(req, timeout=10):
+        recovered_calls.append(json.loads(req.data.decode("utf-8"))["text"])
+        return _OkResp()
+
+    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _ok_urlopen)
     run2 = admin_client.post("/api/notifications/run")
     assert run2.status_code == 200, run2.text
-    assert run2.json() == {"sent": 1, "failed": 0, "skipped": 1}
+    assert run2.json() == {"sent": 2, "failed": 0, "skipped": 0}
+    assert len(recovered_calls) == 1
+    assert "Batch Task 1" in recovered_calls[0]
+    assert "Batch Task 2" in recovered_calls[0]
 
     # Third run: both skipped!
     run3 = admin_client.post("/api/notifications/run")

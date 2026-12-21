@@ -279,6 +279,7 @@ def export_full_json() -> dict[str, Any]:
                 "owner_id": int(r["owner_id"]),
                 "status": r["status"],
                 "progress": int(r["progress"]) if r["progress"] is not None else 0,
+                "is_milestone": bool(r["is_milestone"]) if r["is_milestone"] is not None else False,
                 "note": r["note"],
                 "start_date": r["start_date"],
                 "duration_days": int(r["duration_days"]),
@@ -297,7 +298,7 @@ def export_full_json() -> dict[str, Any]:
             }
             for r in conn.execute(
                 """
-                SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
+                SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                        start_date, duration_days, row_index, lane_index, lanes,
                        archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                        reminder_enabled, reminder_note, custom_fields_json,
@@ -730,15 +731,16 @@ def restore_json_payload(
                         prog_val = 100 if status_val == "done" else 0
                     else:
                         prog_val = max(0, min(100, int(raw_prog)))
+                    is_ms = 1 if (bool(t.get("is_milestone", False)) and str(t["kind"]) != "group") else 0
                     conn.execute(
                         """
                         INSERT INTO tasks (
-                            id, kind, parent_id, name, type_id, owner_id, status, progress, note,
-                            start_date, duration_days, row_index, lane_index, lanes,
+                            id, kind, parent_id, name, type_id, owner_id, status, progress,
+                            is_milestone, note, start_date, duration_days, row_index, lane_index, lanes,
                             archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                             reminder_enabled, reminder_note, custom_fields_json,
                             created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(t["id"]),
@@ -749,6 +751,7 @@ def restore_json_payload(
                             int(t["owner_id"]),
                             status_val,
                             prog_val,
+                            is_ms,
                             str(t.get("note") or ""),
                             str(t["start_date"]),
                             int(t["duration_days"]),

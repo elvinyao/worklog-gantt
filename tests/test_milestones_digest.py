@@ -1,0 +1,319 @@
+"""Tests for milestones, today-anchored child placement, Mattermost daily digest, and no-cache headers."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+
+from backend.core.config import today_in_tz
+from backend.domain.reminders import run_reminder_check
+from backend.domain.scheduler import end_date, next_working_day, parse_date, place_child, shift_working_days
+from fastapi.testclient import TestClient
+
+
+class _OkHttpResp:
+    status = 200
+
+    def read(self, n: int = -1) -> bytes:
+        return b"ok"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+def _clear_board(admin_client: TestClient) -> None:
+    board = admin_client.get("/api/board").json()
+    for t in [x for x in board["tasks"] if x["parent_id"] is None]:
+        assert admin_client.delete(f"/api/tasks/{t['id']}").status_code == 200
+
+
+def _ids(admin_client: TestClient) -> tuple[dict[str, int], list[int]]:
+    board = admin_client.get("/api/board").json()
+    users = {u["username"]: u["id"] for u in board["users"]}
+    type_ids = [tp["id"] for tp in board["task_types"]]
+    return users, type_ids
+
+
+def test_static_assets_and_index_have_no_cache_headers(client: TestClient):
+    for path in ("/", "/static/js/app.js", "/static/styles/main.css"):
+        resp = client.get(path)
+        assert resp.status_code == 200, f"{path} failed: {resp.status_code}"
+        cc = resp.headers.get("cache-control", "").lower()
+        assert "no-cache" in cc, f"Expected Cache-Control: no-cache on {path}, got {cc!r}"
+
+
+def test_place_child_anchors_to_today_clamped_within_parent():
+    holidays: set[str] = set()
+    parent = {
+        "id": "g1",
+        "kind": "group",
+        "parent_id": None,
+        "start_date": "2028-06-05",  # Mon
+        "duration_days": 10,  # Mon 2028-06-05 .. Fri 2028-06-16
+        "lanes": 1,
+    }
+
+    # Case 1: anchor (today) inside parent -> starts at anchor (snapped to next working day)
+    lane, s = place_child([parent], "g1", 2, holidays, anchor_date=date(2028, 6, 8), prefer_bottom=True)
+    assert lane == 0
+    assert s == date(2028, 6, 8)
+
+    # Case 1b: anchor falls on Saturday -> snaps to Monday inside parent
+    _, s_weekend = place_child([parent], "g1", 2, holidays, anchor_date=date(2028, 6, 10), prefer_bottom=True)
+    assert s_weekend == date(2028, 6, 12)
+
+    # Case 2: anchor before parent start -> starts at parent start
+    _, s_future_parent = place_child(
+        [parent], "g1", 3, holidays, anchor_date=date(2028, 5, 20), prefer_bottom=True
+    )
+    assert s_future_parent == date(2028, 6, 5)
+
+    # Case 3: anchor after parent end (or insufficient tail room) -> latest valid start inside parent
+    _, s_past_parent = place_child(
+        [parent], "g1", 3, holidays, anchor_date=date(2028, 7, 1), prefer_bottom=True
+    )
+    # Last 3 working days of [06-05..06-16] are Wed 06-14, Thu 06-15, Fri 06-16
+    assert s_past_parent == date(2028, 6, 14)
+
+
+def test_api_create_child_defaults_start_date_to_today_not_old_parent_start(admin_client: TestClient):
+    _clear_board(admin_client)
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+    users, type_ids = _ids(admin_client)
+
+    today = today_in_tz()
+    today_wd = next_working_day(today, set())
+    parent_start = shift_working_days(today_wd, -5, set())
+
+    g = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "Spanning Parent",
+            "owner_id": users["admin"],
+            "start_date": parent_start.isoformat(),
+            "duration_days": 12,
+        },
+    ).json()["task"]
+
+    # Create child without specifying start_date -> should anchor at today (not parent_start!)
+    child = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g["id"],
+            "name": "New Child Today",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "duration_days": 2,
+        },
+    ).json()["task"]
+    assert child["start_date"] == today_wd.isoformat()
+    assert child["start_date"] != parent_start.isoformat()
+
+
+def test_milestone_crud_templates_and_legacy_backup_compat(admin_client: TestClient):
+    _clear_board(admin_client)
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+    users, type_ids = _ids(admin_client)
+
+    g = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "RLS Release Group",
+            "owner_id": users["admin"],
+            "start_date": "2028-06-05",
+            "duration_days": 5,
+            "is_milestone": True,  # groups are forced to is_milestone=False
+        },
+    ).json()["task"]
+    assert g["is_milestone"] is False
+
+    ms = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g["id"],
+            "name": "RLS当日",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2028-06-09",
+            "duration_days": 1,
+            "is_milestone": True,
+        },
+    ).json()["task"]
+    assert ms["is_milestone"] is True
+
+    # Toggle off and back on via PATCH
+    ms_off = admin_client.patch(f"/api/tasks/{ms['id']}", json={"is_milestone": False}).json()["task"]
+    assert ms_off["is_milestone"] is False
+    ms_on = admin_client.patch(f"/api/tasks/{ms['id']}", json={"is_milestone": True}).json()["task"]
+    assert ms_on["is_milestone"] is True
+
+    # Save parent group as template and apply it -> child keeps is_milestone=True
+    tpl = admin_client.post(
+        f"/api/templates/from-group/{g['id']}",
+        json={"name": "RLS Template"},
+    ).json()["template"]
+    assert tpl["children"][0]["is_milestone"] is True
+
+    applied = admin_client.post(
+        f"/api/templates/{tpl['id']}/apply",
+        json={"start_date": "2028-06-19"},
+    ).json()
+    new_group = applied["group"]
+    new_children = [t for t in applied["tasks"] if t["parent_id"] == new_group["id"]]
+    assert len(new_children) == 1
+    assert new_children[0]["is_milestone"] is True
+
+    # JSON v2 export preserves is_milestone; legacy JSON missing is_milestone restores safely as False
+    exported_resp = admin_client.get("/api/backup/json")
+    assert exported_resp.status_code == 200, exported_resp.text
+    exported = exported_resp.json()
+    ms_in_export = next(t for t in exported["tasks"] if t["id"] == ms["id"])
+    assert ms_in_export["is_milestone"] is True
+
+    legacy_payload = json.loads(json.dumps(exported))
+    for t in legacy_payload["tasks"]:
+        t.pop("is_milestone", None)
+    restore_r = admin_client.post(
+        "/api/backup/restore/json",
+        files={"file": ("legacy.json", json.dumps(legacy_payload).encode("utf-8"), "application/json")},
+    )
+    assert restore_r.status_code == 200, restore_r.text
+    restored_board = admin_client.get("/api/board").json()
+    assert all(t["is_milestone"] is False for t in restored_board["tasks"])
+
+
+def test_mattermost_daily_digest_single_post_parent_info_milestone_and_once_per_day(
+    admin_client: TestClient, monkeypatch
+):
+    import backend.services.notifiers.mattermost as mm_mod
+
+    _clear_board(admin_client)
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+    users, type_ids = _ids(admin_client)
+
+    assert (
+        admin_client.patch(
+            f"/api/users/{users['member_a']}",
+            json={"chat_handle": "@alice_rls"},
+        ).status_code
+        == 200
+    )
+
+    # Parent group spanning 2025-01-06 .. 2025-01-10 (5 wd)
+    parent = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "指摘一括登録メッセージ改善",
+            "owner_id": users["admin"],
+            "start_date": "2025-01-06",
+            "duration_days": 5,
+        },
+    ).json()["task"]
+    parent_end = end_date(parse_date(parent["start_date"]), parent["duration_days"], set()).isoformat()
+
+    # Overdue child milestone + overdue regular child under the same parent
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": parent["id"],
+            "name": "RLS当日",
+            "type_id": type_ids[0],
+            "owner_id": users["member_a"],
+            "start_date": "2025-01-10",
+            "duration_days": 1,
+            "status": "in_progress",
+            "progress": 20,
+            "is_milestone": True,
+            "reminder_note": "18:00までにリリース確認",
+        },
+    )
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": parent["id"],
+            "name": "開発 (HTTPClient)",
+            "type_id": type_ids[1],
+            "owner_id": users["admin"],
+            "start_date": "2025-01-06",
+            "duration_days": 3,
+            "status": "in_progress",
+            "progress": 60,
+        },
+    )
+
+    assert (
+        admin_client.put(
+            "/api/notifications/channels/default_mattermost",
+            json={
+                "enabled": True,
+                "config": {
+                    "webhook_url": "https://mm.example.com/hooks/digest",
+                    "board_url": "https://wbs.example.com",
+                },
+                "schedule_time": "00:00",
+                "events": ["overdue", "end_today"],
+            },
+        ).status_code
+        == 200
+    )
+
+    sent_texts: list[str] = []
+
+    def _capture_urlopen(req, timeout=10):
+        sent_texts.append(json.loads(req.data.decode("utf-8"))["text"])
+        return _OkHttpResp()
+
+    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _capture_urlopen)
+
+    # Scheduled check (force=False): combines parent + 2 children into 1 single digest POST!
+    res1 = run_reminder_check(force=False, today_override="2026-12-21")
+    assert res1["sent"] == 3
+    assert res1["failed"] == 0
+    assert len(sent_texts) == 1
+
+    msg = sent_texts[0]
+    assert "WBS リマインド (2026-12-21 · 3件)" in msg
+    assert "🚨 期限超過" in msg
+    assert "🚩 RLS当日" in msg
+    assert "@alice_rls" in msg
+    assert "開発 (HTTPClient)" in msg
+    # Child tasks carry rich parent task info (name, dates, progress, owner)
+    assert f"親タスク: 指摘一括登録メッセージ改善（2025-01-06〜{parent_end}" in msg
+    assert "進捗 40%" in msg
+    assert "18:00までにリリース確認" in msg
+
+    # Adding another overdue task later the SAME day MUST NOT trigger a 2nd scheduled message!
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Late Added Overdue Task",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2025-01-08",
+            "duration_days": 1,
+            "status": "in_progress",
+        },
+    )
+    res2 = run_reminder_check(force=False, today_override="2026-12-21")
+    assert res2["sent"] == 0
+    assert res2["skipped"] >= 4
+    assert len(sent_texts) == 1  # Still strictly 1 post for the day!
+
+    # Manual check (force=True) still lets admin send just the unsent new task in 1 post
+    res3 = run_reminder_check(force=True, today_override="2026-12-21")
+    assert res3["sent"] == 1
+    assert res3["skipped"] == 3
+    assert len(sent_texts) == 2
+    assert "Late Added Overdue Task" in sent_texts[1]
+    assert "RLS当日" not in sent_texts[1]

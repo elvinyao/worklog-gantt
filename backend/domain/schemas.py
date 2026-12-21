@@ -229,6 +229,7 @@ class TaskCreateRequest(BaseModel):
     owner_id: int
     status: str = "todo"
     progress: Any = 0
+    is_milestone: bool = False
     note: str = ""
     start_date: str | None = None
     duration_days: Any
@@ -248,6 +249,7 @@ class TaskPatchRequest(BaseModel):
     owner_id: int | None = None
     status: str | None = None
     progress: Any = None
+    is_milestone: bool | None = None
     note: str | None = None
     start_date: str | None = None
     duration_days: Any = None

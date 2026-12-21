@@ -59,25 +59,45 @@ const COL_DEFAULTS = { task: 176, owner: 86, days: 62 };
 const COL_MINS = { task: 72, owner: 48, days: 44 };
 const COL_MAX = 640;
 
-function buildProgressBackground(progress) {
+// Direction A: base color is the task type color; completed portion (0%..progress%) is faded
+// with a 50% white translucent mask, while remaining work stays vivid in the base color.
+function buildTaskProgressBackground(baseColor, progress) {
+  const c = baseColor || '#94a3b8';
   const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
   if (pct <= 0) {
-    return 'var(--bar-bg-empty)';
+    return c;
   }
   if (pct >= 100) {
-    return 'var(--bar-bg-done)';
+    return `linear-gradient(90deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.5) 100%), ${c}`;
   }
-  return `linear-gradient(90deg, var(--bar-bg-fill-start) 0%, var(--bar-bg-fill-end) ${pct}%, var(--bar-bg-empty) ${pct}%, var(--bar-bg-empty) 100%)`;
+  return `linear-gradient(90deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.5) ${pct}%, transparent ${pct}%, transparent 100%), ${c}`;
 }
 
-function getProgressTextColor(progress) {
+function getTaskContrastTextColor(hex, progress = 0) {
+  if (!hex || typeof hex !== 'string') return '#0f172a';
+  const clean = hex.replace('#', '').trim();
+  if (clean.length !== 6) return '#0f172a';
+  let r = parseInt(clean.slice(0, 2), 16);
+  let g = parseInt(clean.slice(2, 4), 16);
+  let b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return '#0f172a';
   const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
-  return pct >= 100 ? 'var(--bar-text-done)' : 'var(--bar-text)';
+  if (pct >= 75) {
+    // 50% white overlay covers most/all of the bar -> evaluate blended luminance
+    r = Math.round((r + 255) / 2);
+    g = Math.round((g + 255) / 2);
+    b = Math.round((b + 255) / 2);
+  }
+  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
+  return yiq >= 125 ? '#0f172a' : '#ffffff';
 }
 
-function buildSubtleTypeBorder(typeColor) {
-  const c = typeColor || '#94a3b8';
-  return `1px solid color-mix(in srgb, ${c} 58%, transparent)`;
+function buildGroupProgressBackground(progress) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
+  if (pct <= 0) {
+    return 'var(--bg-group-collapsed)';
+  }
+  return `linear-gradient(90deg, color-mix(in srgb, var(--accent) 18%, var(--bg-group-collapsed)) 0%, color-mix(in srgb, var(--accent) 18%, var(--bg-group-collapsed)) ${pct}%, var(--bg-group-collapsed) ${pct}%, var(--bg-group-collapsed) 100%)`;
 }
 
 function el(tag, className, text) {
@@ -2431,14 +2451,18 @@ export class GanttView {
             const nameBtn = el('span', 'lt-item');
             nameBtn.dataset.taskId = item.id;
             if (item.kind === 'group') nameBtn.classList.add('lt-item-group');
+            if (item.is_milestone) nameBtn.classList.add('lt-item-milestone');
             if (item.status === 'done') nameBtn.classList.add('is-done');
             if (item.id === this.selectedTaskId) nameBtn.classList.add('is-selected');
             if (item.id === this.hoveredTaskId) nameBtn.classList.add('is-hovered');
             if (dimmed) nameBtn.classList.add('is-dimmed');
-            nameBtn.title = `${status.icon} ${item.name} (${dayText})`;
+            nameBtn.title = `${status.icon} ${item.is_milestone ? '🚩 ' : ''}${item.name} (${dayText})`;
 
             const stSpan = el('span', `status-icon status-${status.key}`, status.icon);
             nameBtn.appendChild(stSpan);
+            if (item.is_milestone) {
+              nameBtn.appendChild(el('span', 'ms-badge', '🚩'));
+            }
             if (item.recurring_rule_id) {
               const rb = el('span', 'rec-badge', '↻');
               if (item.occurrence_date) rb.title = item.occurrence_date;
@@ -2675,6 +2699,10 @@ export class GanttView {
 
         const kids = childrenByParent.get(group.id) || [];
         for (const child of kids) {
+          if (child.is_milestone) {
+            const guide = this._createMilestoneGuide(child, topPx, heightPx);
+            if (guide) tasksLayer.appendChild(guide);
+          }
           const barY = row.y + GROUP_HEADER_H + child.lane_index * LANE_H + 4;
           const barEl = this._createTaskBar(child, barY, 26, childrenByParent);
           if (barEl) tasksLayer.appendChild(barEl);
@@ -2694,6 +2722,10 @@ export class GanttView {
 
       // Temporary top-level tasks
       for (const temp of row.tempTasks) {
+        if (temp.is_milestone) {
+          const guide = this._createMilestoneGuide(temp, row.y, row.height);
+          if (guide) tasksLayer.appendChild(guide);
+        }
         const barY = row.y + 5;
         const barEl = this._createTaskBar(temp, barY, 28, childrenByParent);
         if (barEl) tasksLayer.appendChild(barEl);
@@ -2765,8 +2797,8 @@ export class GanttView {
     bar.style.top = `${topPx}px`;
     bar.style.width = `${widthPx}px`;
     bar.style.height = `${heightPx}px`;
-    bar.style.background = buildProgressBackground(gProg);
-    bar.style.color = getProgressTextColor(gProg);
+    bar.style.background = buildGroupProgressBackground(gProg);
+    bar.style.color = 'var(--text-primary)';
     bar.style.borderLeftColor = ownerColor;
     bar.title = this._formatTaskTooltip(
       group,
@@ -2827,6 +2859,20 @@ export class GanttView {
     return bar;
   }
 
+  _createMilestoneGuide(task, topPx, heightPx) {
+    const s = parseIsoDay(task.start_date);
+    if (s === null) return null;
+    const e = endDay(s, task.duration_days, this.holidaySet);
+    const span = mapSpanToColumns(s, e, this.visibleDays);
+    if (!span) return null;
+    const centerX = Math.round((span.startCol + span.colSpan / 2) * this.dayWidth);
+    const guide = el('div', 'g-milestone-guide');
+    guide.style.left = `${centerX}px`;
+    guide.style.top = `${topPx}px`;
+    guide.style.height = `${heightPx}px`;
+    return guide;
+  }
+
   _createTaskBar(task, topPx, heightPx, childrenByParent) {
     const s = parseIsoDay(task.start_date);
     if (s === null) return null;
@@ -2844,6 +2890,44 @@ export class GanttView {
     const isOverdue = task.status !== 'done' && e < this.todayDay;
     const isConflict =
       this.conflictOutOfBounds.has(task.id) || this.conflictOverlaps.has(task.id);
+
+    // Distinct Milestone marker (red flag + crimson diamond + overflowing right label)
+    if (task.is_milestone) {
+      const ms = el('div', 'g-bar g-milestone');
+      ms.dataset.taskId = task.id;
+      if (task.id === this.selectedTaskId) ms.classList.add('is-selected');
+      if (task.id === this.hoveredTaskId) ms.classList.add('is-hovered');
+      if (task.status === 'done' || progress >= 100) ms.classList.add('is-done');
+      if (isOverdue) ms.classList.add('is-overdue');
+      if (isConflict) ms.classList.add('is-conflict');
+      if (dimmed) ms.classList.add('is-dimmed');
+      if (this._isFlashing(task.id)) ms.classList.add('is-hit-flash');
+      if (this.canEdit) ms.classList.add('is-editable');
+
+      const padX = this.scale === 'day' ? (task.parent_id ? 3 : 2) : 1;
+      const leftPx = Math.round(span.startCol * this.dayWidth) + padX;
+      const widthPx = Math.max(
+        22,
+        Math.round(span.colSpan * this.dayWidth) - padX * 2
+      );
+      ms.style.left = `${leftPx}px`;
+      ms.style.top = `${topPx}px`;
+      ms.style.width = `${widthPx}px`;
+      ms.style.height = `${heightPx}px`;
+      ms.title = this._formatTaskTooltip(task, e, owner, typeObj, `🚩 ${progress}%`);
+
+      const pin = el('span', 'g-milestone-pin');
+      pin.style.setProperty('--owner-color', ownerColor);
+      pin.appendChild(el('span', 'g-milestone-flag', '🚩'));
+
+      const lbl = el('span', 'g-milestone-label');
+      lbl.append(
+        el('span', `status-icon status-${status.key}`, status.icon),
+        el('span', 'g-milestone-name', task.name)
+      );
+      ms.append(pin, lbl);
+      return ms;
+    }
 
     const bar = el('div', 'g-bar');
     bar.dataset.taskId = task.id;
@@ -2871,14 +2955,15 @@ export class GanttView {
     else if (isNarrow) bar.classList.add('is-narrow');
     if (widthPx < 28) bar.classList.add('is-narrow-handles');
 
+    const fgColor = getTaskContrastTextColor(typeColor, progress);
     bar.style.left = `${leftPx}px`;
     bar.style.top = `${topPx}px`;
     bar.style.width = `${widthPx}px`;
     bar.style.height = `${heightPx}px`;
-    bar.style.background = buildProgressBackground(progress);
-    bar.style.color = getProgressTextColor(progress);
-    bar.style.border = buildSubtleTypeBorder(typeColor);
-    bar.style.borderLeft = `5px solid ${ownerColor}`;
+    bar.style.background = buildTaskProgressBackground(typeColor, progress);
+    bar.style.color = fgColor;
+    if (fgColor === '#ffffff') bar.classList.add('is-dark-fill');
+    bar.style.borderLeftColor = ownerColor;
     bar.title = this._formatTaskTooltip(task, e, owner, typeObj, `${progress}%`);
 
     const content = el('div', 'g-bar-content');

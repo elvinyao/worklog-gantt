@@ -239,7 +239,15 @@ def preview_channel_message(
     board_url = str((ch["config"] or {}).get("board_url") or "")
 
     rendered = render_reminder_message(
-        template_text, task_copy, parent, owner, event_type, e_iso, board_url=board_url
+        template_text,
+        task_copy,
+        parent,
+        owner,
+        event_type,
+        e_iso,
+        board_url=board_url,
+        users_by_id=users_by_id,
+        holidays=holidays,
     )
     return {"rendered_text": rendered}
 
@@ -271,7 +279,15 @@ def test_channel(
     event_type = (body.event_type if body and body.event_type else None) or "test"
     board_url = str(validated_config.get("board_url") or "")
     rendered = render_reminder_message(
-        ch["template_text"], task, parent, owner, event_type, e_iso, board_url=board_url
+        ch["template_text"],
+        task,
+        parent,
+        owner,
+        event_type,
+        e_iso,
+        board_url=board_url,
+        users_by_id=users_by_id,
+        holidays=holidays,
     )
 
     try:

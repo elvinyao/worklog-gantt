@@ -162,6 +162,7 @@ def _validate_template_children(
                 "offset_working_days": off,
                 "duration_days": dur,
                 "lane_index": lane,
+                "is_milestone": bool(item.get("is_milestone", False)),
                 "note": str(item.get("note") or ""),
                 "reminder_enabled": child_rem_en,
                 "reminder_note": child_rem_note,
@@ -277,6 +278,7 @@ def create_template_from_group(
                     "offset_working_days": off,
                     "duration_days": dur,
                     "lane_index": int(c["lane_index"]),
+                    "is_milestone": bool(c.get("is_milestone", False)),
                     "note": c["note"],
                     "reminder_enabled": bool(c.get("reminder_enabled", True)),
                     "reminder_note": str(c.get("reminder_note") or ""),
@@ -585,6 +587,7 @@ def apply_template(
                 "type_id": c_type,
                 "owner_id": c_owner,
                 "status": "todo",
+                "is_milestone": bool(c.get("is_milestone", False)),
                 "note": str(c.get("note") or ""),
                 "start_date": c_start.isoformat(),
                 "duration_days": int(c["duration_days"]),
@@ -608,11 +611,11 @@ def apply_template(
             conn.execute(
                 """
                 INSERT INTO tasks (
-                    id, kind, parent_id, name, type_id, owner_id, status, note,
+                    id, kind, parent_id, name, type_id, owner_id, status, is_milestone, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item["id"],
@@ -622,6 +625,7 @@ def apply_template(
                     item["type_id"],
                     item["owner_id"],
                     item["status"],
+                    1 if item.get("is_milestone") else 0,
                     item["note"],
                     item["start_date"],
                     item["duration_days"],

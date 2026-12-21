@@ -219,6 +219,7 @@ def create_task(
         raise AppError(400, "INVALID_INPUT", "Task name is required")
     status = validate_status(body.status)
     progress = validate_progress(body.progress)
+    is_milestone = bool(body.is_milestone) and body.kind != "group"
     duration_days = validate_duration(body.duration_days)
     custom_fields = validate_custom_fields(body.custom_fields)
     reminder_enabled = bool(body.reminder_enabled)
@@ -264,6 +265,7 @@ def create_task(
                 holidays,
                 start_date=body.start_date,
                 lane_index=body.lane_index,
+                anchor_date=today_in_tz(),
                 prefer_bottom=True,
             )
             row_idx = 0
@@ -278,6 +280,7 @@ def create_task(
             "owner_id": body.owner_id,
             "status": status,
             "progress": progress,
+            "is_milestone": is_milestone,
             "note": body.note or "",
             "start_date": start_d.isoformat(),
             "duration_days": duration_days,
@@ -297,11 +300,11 @@ def create_task(
         conn.execute(
             """
                 INSERT INTO tasks (
-                    id, kind, parent_id, name, type_id, owner_id, status, progress, note,
+                    id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             (
                 new_task["id"],
@@ -312,6 +315,7 @@ def create_task(
                 new_task["owner_id"],
                 new_task["status"],
                 new_task["progress"],
+                1 if is_milestone else 0,
                 new_task["note"],
                 new_task["start_date"],
                 new_task["duration_days"],
@@ -385,6 +389,10 @@ def patch_task(
         if "progress" in fields and body.progress is not None:
             progress = validate_progress(body.progress)
 
+        is_milestone = bool(target.get("is_milestone", False))
+        if "is_milestone" in fields and body.is_milestone is not None:
+            is_milestone = bool(body.is_milestone) and target["kind"] != "group"
+
         owner_id = target["owner_id"]
         if "owner_id" in fields and body.owner_id is not None:
             if conn.execute("SELECT 1 FROM users WHERE id = ?", (body.owner_id,)).fetchone() is None:
@@ -448,7 +456,7 @@ def patch_task(
         conn.execute(
             """
             UPDATE tasks
-            SET name = ?, type_id = ?, owner_id = ?, status = ?, progress = ?, note = ?,
+            SET name = ?, type_id = ?, owner_id = ?, status = ?, progress = ?, is_milestone = ?, note = ?,
                 reminder_enabled = ?, reminder_note = ?, custom_fields_json = ?,
                 updated_at = ?
             WHERE id = ?
@@ -459,6 +467,7 @@ def patch_task(
                 owner_id,
                 status,
                 progress,
+                1 if is_milestone else 0,
                 note,
                 1 if reminder_enabled else 0,
                 reminder_note,
@@ -647,7 +656,7 @@ def unarchive_task(
 
         row = conn.execute(
             """
-                SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
+                SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                        start_date, duration_days, row_index, lane_index, lanes,
                        recurring_rule_id, occurrence_date,
                        reminder_enabled, reminder_note, custom_fields_json,
@@ -679,8 +688,8 @@ def unarchive_task(
             if batch_id:
                 kids = conn.execute(
                     """
-                        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
-                               start_date, duration_days, row_index, lane_index, lanes,
+                        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress,
+                               is_milestone, note, start_date, duration_days, row_index, lane_index, lanes,
                                recurring_rule_id, occurrence_date,
                                reminder_enabled, reminder_note, custom_fields_json
                         FROM tasks
@@ -931,6 +940,7 @@ def _normalize_task_for_compare(t: dict[str, Any]) -> dict[str, Any]:
         "progress": (
             int(t["progress"]) if t.get("progress") is not None else (100 if t.get("status") == "done" else 0)
         ),
+        "is_milestone": bool(t.get("is_milestone", False)),
         "note": t.get("note", ""),
         "start_date": t["start_date"],
         "duration_days": int(t["duration_days"]),
@@ -964,6 +974,7 @@ def _remap_task_fks(
         t["progress"] = 100 if t["status"] == "done" else 0
     else:
         t["progress"] = max(0, min(100, int(raw_prog)))
+    t["is_milestone"] = bool(t.get("is_milestone", False)) and t["kind"] != "group"
     t["note"] = str(t.get("note") or "")
     t["row_index"] = int(t.get("row_index", 0))
     t["lane_index"] = int(t.get("lane_index", 0))
@@ -1068,12 +1079,12 @@ def restore_snapshot(
             conn.execute(
                 """
                 INSERT INTO tasks (
-                    id, kind, parent_id, name, type_id, owner_id, status, progress, note,
+                    id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     t["id"],
@@ -1084,6 +1095,7 @@ def restore_snapshot(
                     t["owner_id"],
                     t["status"],
                     int(t.get("progress", 0)),
+                    1 if t.get("is_milestone") else 0,
                     t["note"],
                     t["start_date"],
                     int(t["duration_days"]),
@@ -1238,12 +1250,12 @@ def restore_single_task_from_snapshot(
             conn.execute(
                 """
                 INSERT INTO tasks (
-                    id, kind, parent_id, name, type_id, owner_id, status, progress, note,
+                    id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item["id"],
@@ -1254,6 +1266,7 @@ def restore_single_task_from_snapshot(
                     item["owner_id"],
                     item["status"],
                     int(item.get("progress", 0)),
+                    1 if item.get("is_milestone") else 0,
                     item["note"],
                     item["start_date"],
                     int(item["duration_days"]),

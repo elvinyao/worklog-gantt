@@ -994,8 +994,7 @@ body.is-col-resizing {
   width: 12px;
   height: 12px;
   border-radius: 3px;
-  border: 1.5px solid rgba(15, 23, 42, 0.25);
-  background: var(--bar-bg-empty);
+  border: 1px solid rgba(15, 23, 42, 0.14);
 }
 
 /* Status Icons */
@@ -1965,7 +1964,136 @@ body.is-col-resizing {
 }
 
 .g-bar.is-done {
-  opacity: 0.84;
+  opacity: 0.94;
+}
+
+.g-bar.is-dark-fill .g-bar-content {
+  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.35);
+}
+
+/* Milestone (Release / RLS Day) visual markers */
+.qa-milestone-wrap {
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.lt-item-milestone {
+  font-weight: 700;
+  color: #be123c;
+}
+:root[data-theme="dark"] .lt-item-milestone {
+  color: #fda4af;
+}
+
+.ms-badge {
+  font-size: 11px;
+  line-height: 1;
+  margin-right: 3px;
+  flex-shrink: 0;
+}
+
+.g-milestone-guide {
+  position: absolute;
+  width: 0;
+  border-left: 1.5px dashed rgba(225, 29, 72, 0.42);
+  pointer-events: none;
+  z-index: 9;
+}
+:root[data-theme="dark"] .g-milestone-guide {
+  border-left-color: rgba(251, 113, 133, 0.48);
+}
+
+.g-bar.g-milestone {
+  background: transparent;
+  border-left: none;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+  justify-content: center;
+  z-index: 16;
+}
+.g-bar.g-milestone:hover,
+.g-bar.g-milestone.is-hovered {
+  filter: none;
+  box-shadow: none;
+}
+.g-bar.g-milestone.is-selected {
+  box-shadow: none;
+  z-index: 20;
+}
+.g-bar.g-milestone.is-overdue,
+.g-bar.g-milestone.is-conflict {
+  box-shadow: none;
+}
+
+.g-milestone-pin {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+.g-milestone-pin::before {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  transform: rotate(45deg);
+  border-radius: 3px;
+  background: #fff1f2;
+  border: 2px solid #e11d48;
+  box-shadow: 0 1px 4px rgba(225, 29, 72, 0.35);
+}
+:root[data-theme="dark"] .g-milestone-pin::before {
+  background: #ffe4e6;
+  border-color: #fb7185;
+}
+.g-bar.g-milestone.is-done .g-milestone-pin::before {
+  opacity: 0.55;
+}
+.g-bar.g-milestone.is-selected .g-milestone-pin::before {
+  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 4px var(--accent);
+}
+.g-bar.g-milestone.is-overdue .g-milestone-pin::before {
+  box-shadow: 0 0 0 2px var(--overdue-ring);
+}
+.g-milestone-flag {
+  position: relative;
+  z-index: 1;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.g-milestone-label {
+  position: absolute;
+  left: calc(50% + 14px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-surface) 92%, #fff1f2);
+  border: 1px solid rgba(225, 29, 72, 0.35);
+  color: #be123c;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  pointer-events: auto;
+}
+:root[data-theme="dark"] .g-milestone-label {
+  background: color-mix(in srgb, var(--bg-surface) 88%, #4c0519);
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fda4af;
+}
+.g-bar.g-milestone.is-done .g-milestone-label {
+  opacity: 0.7;
+}
+.g-milestone-name {
+  white-space: nowrap;
 }
 
 .g-bar-archived {

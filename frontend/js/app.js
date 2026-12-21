@@ -368,6 +368,12 @@ function updateTargetTriggerUI() {
   if (typeSel) {
     typeSel.disabled = !canEditBoard() || eff === 'group';
   }
+  const msChk = $('qa-milestone');
+  if (msChk) {
+    const dis = !canEditBoard() || eff === 'group';
+    msChk.disabled = dis;
+    if (eff === 'group') msChk.checked = false;
+  }
 }
 
 function renderComboList() {
@@ -1019,7 +1025,7 @@ function renderLegend() {
     chip.title = t('filterTooltip');
     const sw = document.createElement('span');
     sw.className = 'legend-swatch';
-    sw.style.borderColor = tp.color || '#94a3b8';
+    sw.style.backgroundColor = tp.color || '#94a3b8';
     chip.append(sw, document.createTextNode(getTypeName(tp)));
     chip.addEventListener('click', () => toggleLegendFilter('typeId', tp.id));
     typesWrap.appendChild(chip);
@@ -1727,6 +1733,13 @@ function bindEvents() {
   // Blur-normalized #qa-days (A6)
   $('qa-days').addEventListener('blur', () => normalizeQaDays(true));
 
+  // Milestone quick-add toggle defaults duration to 1 day
+  $('qa-milestone')?.addEventListener('change', (e) => {
+    if (e.target.checked) {
+      $('qa-days').value = '1';
+    }
+  });
+
   // Quick-add submission
   $('quick-add-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1756,15 +1769,18 @@ function bindEvents() {
       payload.kind = 'group';
       payload.parent_id = null;
       payload.type_id = null;
+      payload.is_milestone = false;
     } else if (targetVal.startsWith('child:')) {
       childParentId = targetVal.slice('child:'.length);
       payload.kind = 'task';
       payload.parent_id = childParentId;
       payload.type_id = Number($('qa-type').value) || null;
+      payload.is_milestone = Boolean($('qa-milestone')?.checked);
     } else {
       payload.kind = 'task';
       payload.parent_id = null;
       payload.type_id = Number($('qa-type').value) || null;
+      payload.is_milestone = Boolean($('qa-milestone')?.checked);
     }
 
     const addBtn = $('btn-qa-add');
@@ -1772,6 +1788,7 @@ function bindEvents() {
     try {
       const res = await api.createTask(payload);
       $('qa-name').value = '';
+      if ($('qa-milestone')) $('qa-milestone').checked = false;
       state.board.tasks = res.tasks;
       state.selectedTaskId = res.task?.id || null;
       if (childParentId) {

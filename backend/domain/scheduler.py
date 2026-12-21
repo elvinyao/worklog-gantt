@@ -381,6 +381,7 @@ def place_child(
     *,
     start_date: date | str | None = None,
     lane_index: int | None = None,
+    anchor_date: date | None = None,
     prefer_bottom: bool = False,
 ) -> tuple[int, date]:
     """Find a valid (lane_index, start_date) for a new child task inside `parent_id`."""
@@ -434,19 +435,34 @@ def place_child(
     if not candidates:
         raise AppError(409, "OUTSIDE_PARENT", "No space inside parent group for this duration")
 
+    # Prioritize candidates anchored at `anchor_date` (e.g. today), clamped within parent bounds
+    ordered_candidates = candidates
+    if anchor_date is not None:
+        anchor = next_working_day(anchor_date, hset)
+        if anchor <= candidates[0][0]:
+            ordered_candidates = candidates
+        elif anchor >= candidates[-1][0]:
+            ordered_candidates = [candidates[-1], *candidates[:-1]]
+        else:
+            split_idx = next(
+                (i for i, (s, _) in enumerate(candidates) if s >= anchor),
+                len(candidates) - 1,
+            )
+            ordered_candidates = candidates[split_idx:] + list(reversed(candidates[:split_idx]))
+
     if lane_index is not None:
         bucket = kids_by_lane.get(lane_index, [])
-        for s, e in candidates:
+        for s, e in ordered_candidates:
             if _fits_in_bucket(s, e, bucket):
                 return lane_index, s
         raise AppError(409, "OUTSIDE_PARENT", "No free space on that lane inside parent group")
 
     if prefer_bottom:
-        return max_lane + 1, candidates[0][0]
+        return max_lane + 1, ordered_candidates[0][0]
 
     for ln in range(0, num_lanes + 1):
         bucket = kids_by_lane.get(ln, [])
-        for s, e in candidates:
+        for s, e in ordered_candidates:
             if _fits_in_bucket(s, e, bucket):
                 return ln, s
 

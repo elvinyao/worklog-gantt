@@ -12,6 +12,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response as StarletteResponse
+from starlette.types import Scope
 
 from backend.api.admin import router as admin_router
 from backend.api.auth import router as auth_router
@@ -165,9 +167,19 @@ app.include_router(templates_router)
 app.include_router(notifications_router)
 
 
+class NoCacheStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> StarletteResponse:
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
 @app.get("/")
 def serve_index() -> FileResponse:
-    return FileResponse(FRONTEND_DIR / "index.html")
+    return FileResponse(
+        FRONTEND_DIR / "index.html",
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
-app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR), check_dir=False), name="static")
+app.mount("/static", NoCacheStaticFiles(directory=str(FRONTEND_DIR), check_dir=False), name="static")
