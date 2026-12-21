@@ -671,3 +671,57 @@ export function compactTasks(tasks) {
 
   return cloned;
 }
+
+// Client-side whole-row / whole-lane reorder preview (mirrors backend apply_reorder)
+export function applyReorderPreview(origTasks, taskId, targetIndex) {
+  const tasks = cloneTasks(origTasks);
+  const target = tasks.find((t) => t.id === taskId);
+  if (!target) return { ok: false };
+
+  if (!target.parent_id) {
+    const topRows = [...new Set(tasks.filter((t) => !t.parent_id).map((t) => t.row_index))].sort(
+      (a, b) => a - b
+    );
+    const oldPos = topRows.indexOf(target.row_index);
+    if (oldPos === -1) return { ok: false };
+    const clamped = Math.max(0, Math.min(topRows.length - 1, targetIndex));
+    const [moved] = topRows.splice(oldPos, 1);
+    topRows.splice(clamped, 0, moved);
+    const rowMap = new Map(topRows.map((origR, newR) => [origR, newR]));
+    for (const t of tasks) {
+      if (!t.parent_id) {
+        t.row_index = rowMap.get(t.row_index) ?? 0;
+      }
+    }
+    return {
+      ok: true,
+      tasks: compactTasks(tasks),
+      oldIndex: oldPos,
+      newIndex: clamped,
+      reorderPayload: { task_id: taskId, target_index: clamped },
+    };
+  }
+
+  const pid = target.parent_id;
+  const lanes = [...new Set(tasks.filter((t) => t.parent_id === pid).map((t) => t.lane_index))].sort(
+    (a, b) => a - b
+  );
+  const oldPos = lanes.indexOf(target.lane_index);
+  if (oldPos === -1) return { ok: false };
+  const clamped = Math.max(0, Math.min(lanes.length - 1, targetIndex));
+  const [moved] = lanes.splice(oldPos, 1);
+  lanes.splice(clamped, 0, moved);
+  const laneMap = new Map(lanes.map((origL, newL) => [origL, newL]));
+  for (const t of tasks) {
+    if (t.parent_id === pid) {
+      t.lane_index = laneMap.get(t.lane_index) ?? 0;
+    }
+  }
+  return {
+    ok: true,
+    tasks: compactTasks(tasks),
+    oldIndex: oldPos,
+    newIndex: clamped,
+    reorderPayload: { task_id: taskId, target_index: clamped },
+  };
+}

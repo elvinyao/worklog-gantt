@@ -3,7 +3,7 @@
 // arrow-key scheduling, and Gantt coordination.
 
 import { api, setBoardRev } from './core/api.js';
-import { computeKeyboardMove } from './core/calendar.js';
+import { applyReorderPreview, computeKeyboardMove } from './core/calendar.js';
 import { GanttView } from './ui/gantt.js';
 import {
   getLang,
@@ -18,7 +18,6 @@ import {
   hasOpenModal,
   openAdminModal,
   openConfirmModal,
-  openPasswordModal,
   openRecurringModal,
   openReportModal,
   openTaskModal,
@@ -88,7 +87,6 @@ const state = {
 };
 
 let gantt = null;
-const pendingStatusUpdates = new Set();
 let keyboardMovePending = false;
 
 // Combobox transient state
@@ -495,7 +493,8 @@ function syncQuickAddTargetForSelection(taskId) {
 // Screen Switching & Initial Data Load
 // ---------------------------------------------------------------------------
 function enterLoginScreen() {
-  closeAllModals();
+  // Silent close preserves ?task=<id> and filter URL params across login redirect
+  closeAllModals({ silent: true });
   closeComboMenu(false);
   state.user = null;
   state.activeSnapshot = null;
@@ -592,7 +591,7 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
       state.urlTaskOpened = true;
       const urlTaskId = parseTaskIdFromUrl();
       if (urlTaskId) {
-        openDetailForTask(urlTaskId);
+        openDetailForTask(urlTaskId, { ensureVisible: true });
       }
     }
   } catch (err) {
@@ -682,15 +681,19 @@ function renderHeader() {
   colorInput.value = state.user.color || '#0e9bd8';
   colorInput.title = t('myColorTooltip');
 
-  $('btn-admin').hidden = !isAdmin();
+  const adminBtn = $('btn-admin');
+  if (adminBtn) {
+    adminBtn.hidden = false;
+    adminBtn.textContent = isAdmin() ? t('adminSettings') : t('settingsBtn');
+  }
   const editWrap = $('edit-mode-wrap');
   const editChk = $('chk-edit-mode');
   const editLbl = $('edit-mode-label');
   if (editWrap && editChk && editLbl) {
     const showToggle = isAdmin();
     editWrap.hidden = !showToggle;
-    editChk.checked = state.editMode && state.activeSnapshot === null;
-    editChk.disabled = state.activeSnapshot !== null;
+    editChk.checked = state.editMode;
+    editChk.disabled = false;
     editWrap.classList.toggle('is-active', editChk.checked);
     editLbl.textContent = editChk.checked ? t('editModeOn') : t('editModeOff');
   }
@@ -749,9 +752,11 @@ function renderSnapshotBanner() {
 
   const restoreBtn = $('btn-restore-snapshot');
   if (restoreBtn) {
+    const canRestore = isAdmin() && state.editMode;
     restoreBtn.hidden = !isAdmin();
+    restoreBtn.disabled = !canRestore;
     if (isAdmin()) {
-      const armed = state.armedRestoreSnapshotId === snap.id;
+      const armed = canRestore && state.armedRestoreSnapshotId === snap.id;
       restoreBtn.textContent = armed
         ? t('restoreSnapshotConfirm', { count: computeSnapshotChangedCount(snap) })
         : t('restoreSnapshotBtn');
@@ -1014,7 +1019,7 @@ function renderLegend() {
     chip.title = t('filterTooltip');
     const sw = document.createElement('span');
     sw.className = 'legend-swatch';
-    sw.style.backgroundColor = tp.color || '#94a3b8';
+    sw.style.borderColor = tp.color || '#94a3b8';
     chip.append(sw, document.createTextNode(getTypeName(tp)));
     chip.addEventListener('click', () => toggleLegendFilter('typeId', tp.id));
     typesWrap.appendChild(chip);
@@ -1087,7 +1092,7 @@ function syncGanttData() {
   const board = getEffectiveBoard();
   gantt.setData(board, {
     canEdit: canEditBoard(),
-    canRestoreSingleTask: isAdmin() && state.activeSnapshot !== null,
+    canRestoreSingleTask: isAdmin() && state.editMode && state.activeSnapshot !== null,
     showArchived: state.showArchived && state.activeSnapshot === null,
     selectedTaskId: state.selectedTaskId,
     hideWeekends: state.hideWeekends,
@@ -1189,22 +1194,42 @@ function syncTaskToUrl(taskId) {
   }
 }
 
-function openDetailForTask(taskId) {
+async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
   const board = getEffectiveBoard();
   let task = board.tasks.find((item) => item.id === taskId);
   let isArchived = false;
   if (!task && state.activeSnapshot === null) {
     task = (state.board.archived_tasks || []).find((item) => item.id === taskId);
+    if (!task) {
+      // Support shared ?task=<archived_id> links even when ?archived=1 isn't in URL
+      try {
+        const archRes = await api.listArchivedTasks();
+        state.board.archived_tasks = archRes.tasks || [];
+        task = state.board.archived_tasks.find((item) => item.id === taskId);
+      } catch {
+        // ignore
+      }
+    }
     isArchived = Boolean(task);
   }
   if (!task) return;
+
+  if (!isArchived) {
+    state.selectedTaskId = task.id;
+    updateSelectionButtons();
+    syncQuickAddTargetForSelection(task.id);
+    gantt?.setSelectedTask(task.id);
+  }
+  if (ensureVisible) {
+    gantt?.ensureTaskVisible(task.id);
+  }
 
   syncTaskToUrl(task.id);
   openTaskModal({
     task,
     board,
     canEdit: !isArchived && canEditBoard(),
-    isAdminUser: isAdmin() && state.activeSnapshot === null,
+    isAdminUser: canEditBoard(),
     isArchived,
     onClose: () => {
       syncTaskToUrl(null);
@@ -1278,7 +1303,7 @@ async function handleRepairBoard() {
 
 async function handleRestoreActiveSnapshot() {
   const snap = state.activeSnapshot;
-  if (!isAdmin() || !snap) return;
+  if (!isAdmin() || !state.editMode || !snap) return;
   if (state.armedRestoreSnapshotId !== snap.id) {
     state.armedRestoreSnapshotId = snap.id;
     renderSnapshotBanner();
@@ -1307,36 +1332,13 @@ async function handleRestoreActiveSnapshot() {
 
 async function handleRestoreSingleTaskFromSnapshot(task) {
   const snap = state.activeSnapshot;
-  if (!isAdmin() || !snap || !task) return;
+  if (!isAdmin() || !state.editMode || !snap || !task) return;
   try {
     const res = await api.restoreSnapshotTask(snap.id, task.id);
     state.board.tasks = res.tasks;
     showToast(t('restoreSingleTaskDone', { name: task.name }), 'success');
   } catch (err) {
     handleApiError(err);
-  }
-}
-
-async function handleCycleStatus(taskId, nextStatus) {
-  if (!canEditBoard() || pendingStatusUpdates.has(taskId)) return;
-  const target = state.board.tasks.find((item) => item.id === taskId);
-  if (!target) return;
-
-  pendingStatusUpdates.add(taskId);
-  const prevStatus = target.status;
-  target.status = nextStatus;
-  syncGanttData();
-
-  try {
-    const res = await api.updateTask(taskId, { status: nextStatus });
-    state.board.tasks = res.tasks;
-    syncGanttData();
-  } catch (err) {
-    target.status = prevStatus;
-    syncGanttData();
-    handleApiError(err);
-  } finally {
-    pendingStatusUpdates.delete(taskId);
   }
 }
 
@@ -1353,13 +1355,42 @@ async function handleCommitMove(movePayload, origTasks) {
   }
 }
 
+async function handleCommitReorder(reorderPayload, origTasks) {
+  try {
+    const res = await api.reorderTask(reorderPayload);
+    state.board.tasks = res.tasks;
+    renderQuickAddControls();
+    syncGanttData();
+  } catch (err) {
+    state.board.tasks = origTasks;
+    syncGanttData();
+    handleApiError(err);
+  }
+}
+
 async function handleKeyboardSchedule(action) {
   if (!canEditBoard() || !state.selectedTaskId || keyboardMovePending) return;
   const taskId = state.selectedTaskId;
   const origTasks = state.board.tasks;
   const holidaySet = new Set(state.board.holidays || []);
 
-  const res = computeKeyboardMove(origTasks, holidaySet, taskId, action);
+  let res = computeKeyboardMove(origTasks, holidaySet, taskId, action);
+  let isReorder = false;
+
+  // When ArrowUp/ArrowDown is blocked by date overlap, fall back to reordering the row/lane
+  if (!res.ok && (action === 'row_up' || action === 'row_down')) {
+    const target = origTasks.find((item) => item.id === taskId);
+    if (target) {
+      const dir = action === 'row_down' ? 1 : -1;
+      const curIdx = target.parent_id ? target.lane_index : target.row_index;
+      const reordered = applyReorderPreview(origTasks, taskId, curIdx + dir);
+      if (reordered.ok && reordered.newIndex !== reordered.oldIndex) {
+        res = reordered;
+        isReorder = true;
+      }
+    }
+  }
+
   if (!res.ok) {
     gantt?.flashBlockingTasks(res.blockingIds || [taskId]);
     return;
@@ -1368,10 +1399,12 @@ async function handleKeyboardSchedule(action) {
   keyboardMovePending = true;
   state.board.tasks = res.tasks;
   syncGanttData();
-  gantt?.ensureTaskVisibleX(taskId);
+  gantt?.ensureTaskVisible(taskId);
 
   try {
-    const apiRes = await api.moveTask(res.movePayload);
+    const apiRes = isReorder
+      ? await api.reorderTask(res.reorderPayload)
+      : await api.moveTask(res.movePayload);
     state.board.tasks = apiRes.tasks;
     syncGanttData();
   } catch (err) {
@@ -1502,16 +1535,11 @@ function bindEvents() {
     }
   });
 
-  // Own Password Modal
-  $('btn-my-password').addEventListener('click', () => {
-    openPasswordModal({ onToast: showToast });
-  });
-
   // Admin Edit Mode safety toggle (default OFF after login)
   const chkEditMode = $('chk-edit-mode');
   if (chkEditMode) {
     chkEditMode.addEventListener('change', (e) => {
-      if (!isAdmin() || state.activeSnapshot !== null) {
+      if (!isAdmin()) {
         e.target.checked = false;
         return;
       }
@@ -1520,12 +1548,13 @@ function bindEvents() {
     });
   }
 
-  // Admin Settings Modal
+  // Settings / Admin Settings Modal (normal users see Display + Password; admins see all tabs)
   $('btn-admin').addEventListener('click', () => {
-    if (!isAdmin()) return;
+    if (!state.user) return;
     openAdminModal({
       currentUser: state.user,
       board: state.board,
+      isAdminUser: isAdmin(),
       onLanguageChange: (lang) => switchLanguage(lang),
       onBoardChanged: () => loadBoardAndSnapshots({ fitToToday: false }),
       onBoardTasksUpdated: (tasks) => {
@@ -1752,7 +1781,7 @@ function bindEvents() {
       syncQuickAddTargetForSelection(state.selectedTaskId);
       syncGanttData();
       if (state.selectedTaskId) {
-        gantt.ensureTaskVisibleX(state.selectedTaskId);
+        gantt.ensureTaskVisible(state.selectedTaskId);
       }
       if (childParentId) {
         $('qa-name').focus();
@@ -1834,7 +1863,7 @@ function bindEvents() {
     }
   });
 
-  // Sync filters when navigating browser history (back/forward)
+  // Sync filters & ?task=<id> when navigating browser history (back/forward)
   window.addEventListener('popstate', async () => {
     if (!state.user) return;
     state.legendFilter = parseFilterFromUrl(getEffectiveBoard());
@@ -1846,6 +1875,11 @@ function bindEvents() {
     } else {
       renderLegend();
       syncGanttData();
+    }
+    const urlTaskId = parseTaskIdFromUrl();
+    closeAllModals({ silent: true });
+    if (urlTaskId) {
+      openDetailForTask(urlTaskId, { ensureVisible: true });
     }
   });
 }
@@ -1897,6 +1931,9 @@ async function bootstrap() {
       },
       onCommitMove: (movePayload, origTasks) => {
         handleCommitMove(movePayload, origTasks);
+      },
+      onCommitReorder: (reorderPayload, origTasks) => {
+        handleCommitReorder(reorderPayload, origTasks);
       },
       onRestoreSingleTask: (task) => {
         handleRestoreSingleTaskFromSnapshot(task);

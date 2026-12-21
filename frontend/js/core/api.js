@@ -130,6 +130,8 @@ export const api = {
     }),
   moveTask: (payload) =>
     request('/api/board/tasks/move', { method: 'PUT', body: payload, sendRev: true }),
+  reorderTask: (payload) =>
+    request('/api/board/tasks/reorder', { method: 'PUT', body: payload, sendRev: true }),
   archiveTask: (taskId) =>
     request(`/api/tasks/${encodeURIComponent(taskId)}/archive`, {
       method: 'POST',

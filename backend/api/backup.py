@@ -10,6 +10,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from backend.core.auth import SESSION_COOKIE_NAME, require_admin
 from backend.core.config import today_in_tz
+from backend.core.db import DB_LOCK, get_connection, record_audit_log
 from backend.core.errors import AppError
 from backend.services.backup import (
     create_temp_db_snapshot,
@@ -30,8 +31,15 @@ def get_backup_list(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str
 
 
 @router.post("/run")
-def trigger_rolling_backup(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
-    return {"backup": run_rolling_backup()}
+def trigger_rolling_backup(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    res = run_rolling_backup()
+    with DB_LOCK, get_connection() as conn:
+        record_audit_log(conn, admin, request, "run_backup")
+        conn.commit()
+    return {"backup": res}
 
 
 @router.get("/db")
@@ -75,6 +83,9 @@ async def restore_db(
     data = await file.read()
     token = request.cookies.get(SESSION_COOKIE_NAME)
     restore_db_bytes(data, session_token=token, current_user=admin)
+    with DB_LOCK, get_connection() as conn:
+        record_audit_log(conn, admin, request, "restore_db_backup", target_name=file.filename or "")
+        conn.commit()
     return {"ok": True}
 
 
@@ -100,4 +111,7 @@ async def restore_json(
 
     token = request.cookies.get(SESSION_COOKIE_NAME)
     restore_json_payload(parsed, session_token=token, current_user=admin)
+    with DB_LOCK, get_connection() as conn:
+        record_audit_log(conn, admin, request, "restore_json_backup")
+        conn.commit()
     return {"ok": True}

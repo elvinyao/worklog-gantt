@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
+import sqlite3
 import uuid
+from pathlib import Path
 
-from backend.domain.scheduler import place_child, place_top
+from backend.core.db import get_db_path
+from backend.domain.scheduler import apply_reorder, place_child, place_top
 
 
 def _task(
@@ -33,7 +37,13 @@ def _task(
     }
 
 
-def test_uuid_ids_progress_and_group_average(admin_client, user_client):
+def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_client):
+    board = admin_client.get("/api/board").json()
+    # Seeded tasks also use standard UUIDs
+    assert len(board["tasks"]) > 0
+    for seeded in board["tasks"]:
+        assert str(uuid.UUID(seeded["id"])) == seeded["id"]
+
     users = admin_client.get("/api/users").json()["users"]
     admin_id = next(u["id"] for u in users if u["username"] == "admin")
     type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
@@ -58,7 +68,7 @@ def test_uuid_ids_progress_and_group_average(admin_client, user_client):
     )
     assert group["row_index"] == max_existing_row + 1
 
-    # Create two child tasks with progress 20 and 80 -> group progress becomes 50
+    # Create two child tasks with progress 20 and 80 -> group progress becomes 50 (in API and in DB!)
     c1 = admin_client.post(
         "/api/tasks",
         json={
@@ -91,27 +101,42 @@ def test_uuid_ids_progress_and_group_average(admin_client, user_client):
     )
     c2 = c2_res.json()["task"]
     assert c2["lane_index"] == 1
-    board_tasks = c2_res.json()["tasks"]
-    parent_after = next(t for t in board_tasks if t["id"] == group["id"])
+    parent_after = next(t for t in c2_res.json()["tasks"] if t["id"] == group["id"])
     assert parent_after["progress"] == 50
+
+    # Verify parent progress is persisted directly in SQLite `tasks.progress`
+    conn = sqlite3.connect(str(get_db_path()))
+    try:
+        db_prog = conn.execute("SELECT progress FROM tasks WHERE id = ?", (group["id"],)).fetchone()[0]
+    finally:
+        conn.close()
+    assert db_prog == 50
 
     # Validation rejects out-of-range and non-integer progress
     for bad in (-1, 101, True, "50"):
         r = admin_client.patch(f"/api/tasks/{c1['id']}", json={"progress": bad})
         assert r.status_code == 400
 
-    # Updating child 1 to 100 updates parent average to 90
+    # Updating child 1 to 100 updates parent average to 90 in API and DB
     upd = admin_client.patch(f"/api/tasks/{c1['id']}", json={"progress": 100})
     assert upd.status_code == 200
     parent_updated = next(t for t in upd.json()["tasks"] if t["id"] == group["id"])
     assert parent_updated["progress"] == 90
 
-    # Audit logs record action, user, target, and X-Forwarded-For IP
+    conn = sqlite3.connect(str(get_db_path()))
+    try:
+        db_prog2 = conn.execute("SELECT progress FROM tasks WHERE id = ?", (group["id"],)).fetchone()[0]
+    finally:
+        conn.close()
+    assert db_prog2 == 90
+
+    # Audit logs record actor `display_name (username)`, action, target, and X-Forwarded-For IP
     logs_res = admin_client.get("/api/admin/audit-logs?limit=20")
     assert logs_res.status_code == 200
     logs = logs_res.json()["logs"]
     g_log = next(lg for lg in logs if lg["target_id"] == group["id"] and lg["action"] == "create_task")
     assert g_log["ip_address"] == "203.0.113.10"
+    assert "admin" in g_log["username"]
     assert g_log["target_name"] == "UUID Group"
     assert g_log["created_at"]
 
@@ -119,15 +144,339 @@ def test_uuid_ids_progress_and_group_average(admin_client, user_client):
     assert user_client.get("/api/admin/audit-logs").status_code == 403
 
 
-def test_place_top_and_place_child_default_to_bottom():
+def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
+    users = admin_client.get("/api/users").json()["users"]
+    admin_id = next(u["id"] for u in users if u["username"] == "admin")
+    type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
+
+    # Create two top-level groups with IDENTICAL overlapping dates
+    g1 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "Overlap Group A",
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 8,
+        },
+    ).json()["task"]
+    g2 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "Overlap Group B",
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 8,
+        },
+    ).json()["task"]
+    assert g2["row_index"] > g1["row_index"]
+
+    # Reorder g2 to row 0 -> succeeds cleanly despite overlapping dates!
+    reord_res = admin_client.put(
+        "/api/board/tasks/reorder",
+        json={"task_id": g2["id"], "target_index": 0},
+        headers={"X-Forwarded-For": "198.51.100.42"},
+    )
+    assert reord_res.status_code == 200
+    tasks_after = {t["id"]: t for t in reord_res.json()["tasks"]}
+    assert tasks_after[g2["id"]]["row_index"] == 0
+    assert tasks_after[g1["id"]]["row_index"] == g1["row_index"] + 1
+
+    # Add two overlapping children inside g2 and reorder lane 1 above lane 0
+    c1 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g2["id"],
+            "name": "Lane Child 1",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 4,
+        },
+    ).json()["task"]
+    c2 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g2["id"],
+            "name": "Lane Child 2",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 4,
+        },
+    ).json()["task"]
+    assert c1["lane_index"] == 0
+    assert c2["lane_index"] == 1
+
+    reord_child = admin_client.put(
+        "/api/board/tasks/reorder",
+        json={"task_id": c2["id"], "target_index": 0},
+    )
+    assert reord_child.status_code == 200
+    kids_after = {t["id"]: t for t in reord_child.json()["tasks"]}
+    assert kids_after[c2["id"]]["lane_index"] == 0
+    assert kids_after[c1["id"]]["lane_index"] == 1
+
+    # Audit log recorded reorder_task
+    logs = admin_client.get("/api/admin/audit-logs?limit=10").json()["logs"]
+    rlog = next(lg for lg in logs if lg["action"] == "reorder_task" and lg["target_id"] == g2["id"])
+    assert rlog["ip_address"] == "198.51.100.42"
+
+    # Invalid input and RBAC guards
+    assert (
+        admin_client.put(
+            "/api/board/tasks/reorder", json={"task_id": g2["id"], "target_index": -1}
+        ).status_code
+        == 400
+    )
+    assert (
+        admin_client.put(
+            "/api/board/tasks/reorder", json={"task_id": g2["id"], "target_index": True}
+        ).status_code
+        == 400
+    )
+    assert (
+        user_client.put("/api/board/tasks/reorder", json={"task_id": g2["id"], "target_index": 0}).status_code
+        == 403
+    )
+
+
+def test_place_top_and_place_child_prefer_bottom_vs_recurring_pack(admin_client):
     top_tasks = [
         _task("t1", start_date="2026-12-14", duration_days=3, row_index=0),
         _task("t2", start_date="2026-12-14", duration_days=3, row_index=2),
     ]
-    row, _ = place_top(top_tasks, 2, [], start_date="2026-12-21")
-    assert row == 3
+    # Default packs non-overlapping dates onto row 0 (used by recurring rules)
+    row_pack, _ = place_top(top_tasks, 2, [], start_date="2026-12-21")
+    assert row_pack == 0
+    # Manual creation uses prefer_bottom=True -> bottom of board
+    row_bottom, _ = place_top(top_tasks, 2, [], start_date="2026-12-21", prefer_bottom=True)
+    assert row_bottom == 3
 
     group = _task("g1", kind="group", start_date="2026-12-14", duration_days=10, row_index=0)
     kid = _task("k1", parent_id="g1", start_date="2026-12-14", duration_days=2, lane_index=0)
-    lane, _ = place_child([group, kid], "g1", 2, [])
-    assert lane == 1
+    lane_pack, _ = place_child([group, kid], "g1", 2, [])
+    assert lane_pack == 0
+    lane_bottom, _ = place_child([group, kid], "g1", 2, [], prefer_bottom=True)
+    assert lane_bottom == 1
+
+    # Unit check on apply_reorder
+    reordered, old_i, new_i = apply_reorder(top_tasks, "t2", 0)
+    assert (old_i, new_i) == (1, 0)
+    by_id = {t["id"]: t for t in reordered}
+    assert by_id["t2"]["row_index"] == 0
+    assert by_id["t1"]["row_index"] == 1
+
+    # Recurring rule with multiple weekly occurrences packs into 1 row instead of N separate rows
+    users = admin_client.get("/api/users").json()["users"]
+    admin_id = next(u["id"] for u in users if u["username"] == "admin")
+    type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
+    rec_res = admin_client.post(
+        "/api/recurring",
+        json={
+            "name": "Weekly Monitor",
+            "owner_id": admin_id,
+            "type_id": type_id,
+            "duration_days": 1,
+            "cron_expr": "0 9 * * 1",
+            "horizon_days": 45,
+            "enabled": True,
+        },
+    )
+    assert rec_res.status_code == 200
+    created_occ = rec_res.json()["created_tasks"]
+    assert len(created_occ) >= 4
+    occ_rows = {t["row_index"] for t in created_occ}
+    # Packing reuses non-overlapping slots instead of creating one new bottom row per occurrence
+    assert len(occ_rows) < len(created_occ)
+
+
+def test_legacy_db_and_json_backup_compat_and_snapshot_backfill(admin_client, tmp_path: Path):
+    # 1. Build a legacy SQLite DB (WITHOUT `progress` column and WITHOUT `audit_logs` table)
+    legacy_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(str(legacy_db))
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL,
+                color TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE task_types (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name_ja TEXT NOT NULL,
+                name_zh TEXT NOT NULL,
+                color TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE tasks (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                parent_id TEXT NULL,
+                name TEXT NOT NULL,
+                type_id INTEGER NULL,
+                owner_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'todo',
+                note TEXT NOT NULL DEFAULT '',
+                start_date TEXT NOT NULL,
+                duration_days INTEGER NOT NULL,
+                row_index INTEGER NOT NULL DEFAULT 0,
+                lane_index INTEGER NOT NULL DEFAULT 0,
+                lanes INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                snapshot_date TEXT NOT NULL,
+                created_by INTEGER NULL,
+                created_by_name TEXT NOT NULL,
+                memo TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL
+            );
+            """
+        )
+        from backend.core.auth import hash_password
+
+        conn.execute(
+            """
+            INSERT INTO users (id, username, display_name, password_hash, role, color, created_at)
+            VALUES (1, 'admin', 'Kang', ?, 'admin', '#e5484d', '2026-01-01T00:00:00+09:00')
+            """,
+            (hash_password("admin123"),),
+        )
+        conn.execute(
+            """
+            INSERT INTO task_types (id, name_ja, name_zh, color, sort_order)
+            VALUES (1, '調査', '调查', '#8ab4f8', 0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks VALUES (
+                'g_old', 'group', NULL, 'Old Group', NULL, 1, 'in_progress', '',
+                '2026-12-14', 10, 0, 0, 1, '2026-01-01', '2026-01-01'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks VALUES (
+                't_old_done', 'task', 'g_old', 'Old Done', 1, 1, 'done', '',
+                '2026-12-14', 3, 0, 0, 1, '2026-01-01', '2026-01-01'
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO tasks VALUES (
+                't_old_todo', 'task', 'g_old', 'Old Todo', 1, 1, 'todo', '',
+                '2026-12-17', 3, 0, 0, 1, '2026-01-01', '2026-01-01'
+            )
+            """
+        )
+        old_snap_payload = {
+            "tasks": [
+                {
+                    "id": "g_old",
+                    "kind": "group",
+                    "parent_id": None,
+                    "name": "Old Group",
+                    "type_id": None,
+                    "owner_id": 1,
+                    "status": "in_progress",
+                    "note": "",
+                    "start_date": "2026-12-14",
+                    "duration_days": 10,
+                    "row_index": 0,
+                    "lane_index": 0,
+                    "lanes": 1,
+                },
+                {
+                    "id": "t_old_done",
+                    "kind": "task",
+                    "parent_id": "g_old",
+                    "name": "Old Done",
+                    "type_id": 1,
+                    "owner_id": 1,
+                    "status": "done",
+                    "note": "",
+                    "start_date": "2026-12-14",
+                    "duration_days": 3,
+                    "row_index": 0,
+                    "lane_index": 0,
+                    "lanes": 1,
+                },
+            ],
+            "users": [],
+            "task_types": [],
+            "holidays": [],
+        }
+        conn.execute(
+            """
+            INSERT INTO snapshots (
+                id, created_at, snapshot_date, created_by, created_by_name, memo, payload_json
+            ) VALUES (1, '2026-12-14T09:00:00+09:00', '2026-12-14', 1, 'Kang', 'old', ?)
+            """,
+            (json.dumps(old_snap_payload),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Upload legacy DB via restore endpoint -> migrates progress & audit_logs cleanly!
+    res = admin_client.post(
+        "/api/backup/restore/db",
+        files={"file": ("legacy.db", legacy_db.read_bytes(), "application/octet-stream")},
+        headers={"X-Forwarded-For": "192.0.2.55"},
+    )
+    assert res.status_code == 200
+
+    board_tasks = {t["id"]: t for t in admin_client.get("/api/board").json()["tasks"]}
+    assert board_tasks["t_old_done"]["progress"] == 100
+    assert board_tasks["t_old_todo"]["progress"] == 0
+    assert board_tasks["g_old"]["progress"] == 50
+
+    # Snapshot read backfills progress cleanly on old snapshot payloads
+    snap = admin_client.get("/api/snapshots/1").json()["snapshot"]
+    snap_by_id = {t["id"]: t for t in snap["payload"]["tasks"]}
+    assert snap_by_id["t_old_done"]["progress"] == 100
+    assert snap_by_id["g_old"]["progress"] == 100
+
+    # Restore audit log recorded with IP
+    logs = admin_client.get("/api/admin/audit-logs?limit=10").json()["logs"]
+    assert any(lg["action"] == "restore_db_backup" and lg["ip_address"] == "192.0.2.55" for lg in logs)
+
+    # 2. Export JSON backup -> includes progress + audit_logs; strip them to simulate legacy JSON restore
+    exported = admin_client.get("/api/backup/json").json()
+    assert "audit_logs" in exported
+    legacy_json = json.loads(json.dumps(exported))
+    legacy_json.pop("audit_logs", None)
+    for t in legacy_json["tasks"]:
+        t.pop("progress", None)
+
+    rj = admin_client.post("/api/backup/restore/json", json=legacy_json)
+    assert rj.status_code == 200
+    after_json = {t["id"]: t for t in admin_client.get("/api/board").json()["tasks"]}
+    assert after_json["t_old_done"]["progress"] == 100
+    assert after_json["g_old"]["progress"] == 50
+    # Audit log only has the new restore_json_backup entry (stale pre-restore logs were cleared)
+    logs_after_json = admin_client.get("/api/admin/audit-logs?limit=10").json()["logs"]
+    assert len(logs_after_json) == 1
+    assert logs_after_json[0]["action"] == "restore_json_backup"

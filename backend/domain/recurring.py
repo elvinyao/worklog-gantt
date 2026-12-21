@@ -13,6 +13,7 @@ from backend.core.db import (
     fetch_all_tasks,
     persist_task_layout,
     row_to_recurring_rule,
+    sync_parent_progress,
 )
 from backend.core.errors import AppError
 from backend.domain.holidays import load_holidays
@@ -324,6 +325,7 @@ def materialize_recurring_rules(
     if created:
         compact_board(active_tasks)
         persist_task_layout(conn, active_tasks, now_iso)
+        sync_parent_progress(conn)
         bump_board_rev(conn)
 
     return created

@@ -14,6 +14,7 @@ from backend.core.db import (
     fetch_all_task_types,
     fetch_all_users,
     get_connection,
+    record_audit_log,
     row_to_audit_log,
     row_to_task_type,
     row_to_user,
@@ -48,8 +49,9 @@ def list_users(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, A
 
 @router.post("/users")
 def create_user(
+    request: Request,
     body: UserCreateRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     username = body.username.strip()
     display_name = body.display_name.strip()
@@ -72,6 +74,15 @@ def create_user(
             )
             assert cur.lastrowid is not None
             uid = int(cur.lastrowid)
+            record_audit_log(
+                conn,
+                admin,
+                request,
+                "create_user",
+                target_id=str(uid),
+                target_name=f"{display_name} ({username})",
+                detail={"role": role},
+            )
             conn.commit()
         except sqlite3.IntegrityError as exc:
             raise AppError(409, "USER_EXISTS", f"Username {username!r} already exists") from exc
@@ -85,8 +96,9 @@ def create_user(
 @router.patch("/users/{user_id}")
 def patch_user(
     user_id: int,
+    request: Request,
     body: UserPatchRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     with DB_LOCK, get_connection() as conn:
@@ -134,6 +146,15 @@ def patch_user(
                 "UPDATE users SET display_name = ?, role = ?, color = ?, chat_handle = ? WHERE id = ?",
                 (display_name, role, color, chat_handle, user_id),
             )
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "update_user",
+            target_id=str(user_id),
+            target_name=f"{display_name} ({row['username']})",
+            detail={"fields": sorted(k for k in fields if k != "password")},
+        )
         conn.commit()
         updated = conn.execute(
             "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
@@ -145,13 +166,17 @@ def patch_user(
 @router.delete("/users/{user_id}")
 def delete_user(
     user_id: int,
+    request: Request,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, bool]:
     if user_id == admin["id"]:
         raise AppError(400, "CANNOT_DELETE_SELF", "Cannot delete your own account")
 
     with DB_LOCK, get_connection() as conn:
-        row = conn.execute("SELECT id, role FROM users WHERE id = ?", (user_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, username, display_name, role FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"User {user_id} not found")
         if row["role"] == "admin":
@@ -172,6 +197,14 @@ def delete_user(
 
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "delete_user",
+            target_id=str(user_id),
+            target_name=f"{row['display_name']} ({row['username']})",
+        )
         conn.commit()
         return {"ok": True}
 
@@ -184,8 +217,9 @@ def list_task_types(_user: dict[str, Any] = Depends(get_current_user)) -> dict[s
 
 @router.post("/task-types")
 def create_task_type(
+    request: Request,
     body: TaskTypeCreateRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     name_ja = body.name_ja.strip()
     name_zh = body.name_zh.strip()
@@ -206,6 +240,14 @@ def create_task_type(
         )
         assert cur.lastrowid is not None
         tid = int(cur.lastrowid)
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "create_task_type",
+            target_id=str(tid),
+            target_name=f"{name_ja} / {name_zh}",
+        )
         conn.commit()
         row = conn.execute(
             "SELECT id, name_ja, name_zh, color, sort_order FROM task_types WHERE id = ?",
@@ -217,8 +259,9 @@ def create_task_type(
 @router.patch("/task-types/{type_id}")
 def patch_task_type(
     type_id: int,
+    request: Request,
     body: TaskTypePatchRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     with DB_LOCK, get_connection() as conn:
@@ -253,6 +296,14 @@ def patch_task_type(
             "UPDATE task_types SET name_ja = ?, name_zh = ?, color = ?, sort_order = ? WHERE id = ?",
             (name_ja, name_zh, color, sort_order, type_id),
         )
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "update_task_type",
+            target_id=str(type_id),
+            target_name=f"{name_ja} / {name_zh}",
+        )
         conn.commit()
         updated = conn.execute(
             "SELECT id, name_ja, name_zh, color, sort_order FROM task_types WHERE id = ?",
@@ -264,10 +315,14 @@ def patch_task_type(
 @router.delete("/task-types/{type_id}")
 def delete_task_type(
     type_id: int,
-    _admin: dict[str, Any] = Depends(require_admin),
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, bool]:
     with DB_LOCK, get_connection() as conn:
-        row = conn.execute("SELECT id FROM task_types WHERE id = ?", (type_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, name_ja, name_zh FROM task_types WHERE id = ?",
+            (type_id,),
+        ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Task type {type_id} not found")
         in_use = conn.execute(
@@ -277,6 +332,14 @@ def delete_task_type(
         if in_use > 0:
             raise AppError(409, "TYPE_IN_USE", "Cannot delete task type referenced by existing tasks")
         conn.execute("DELETE FROM task_types WHERE id = ?", (type_id,))
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "delete_task_type",
+            target_id=str(type_id),
+            target_name=f"{row['name_ja']} / {row['name_zh']}",
+        )
         conn.commit()
         return {"ok": True}
 
@@ -288,26 +351,38 @@ def get_holidays(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str,
 
 @router.put("/holidays")
 def update_holidays(
+    request: Request,
     body: HolidaysUpdateRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     if "statutory" in fields or "company" in fields:
         current = load_holidays_data()
         statutory = body.statutory if "statutory" in fields else current["statutory"]
         company = body.company if "company" in fields else current["company"]
-        return save_holidays_structured(statutory, company)
-    if "holidays" in fields:
+        result = save_holidays_structured(statutory, company)
+    elif "holidays" in fields:
         save_holidays(body.holidays)
-        return load_holidays_data()
-    raise AppError(400, "INVALID_HOLIDAYS", "Provide either 'holidays' or 'statutory'/'company'")
+        result = load_holidays_data()
+    else:
+        raise AppError(400, "INVALID_HOLIDAYS", "Provide either 'holidays' or 'statutory'/'company'")
+    with DB_LOCK, get_connection() as conn:
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "update_holidays",
+            target_name=f"{len(result.get('holidays', []))} days",
+        )
+        conn.commit()
+    return result
 
 
 @router.post("/holidays/import-csv")
 async def import_holidays_from_csv(
     request: Request,
     target: str | None = Query(default=None),
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     content_type = (request.headers.get("content-type") or "").lower()
     resolved_target = target or "auto"
@@ -321,24 +396,49 @@ async def import_holidays_from_csv(
         if isinstance(form_target, str) and form_target.strip():
             resolved_target = form_target.strip()
         raw_bytes = await upload.read()
-        return import_holidays_csv(raw_bytes, target=resolved_target)
+        result = import_holidays_csv(raw_bytes, target=resolved_target)
+    else:
+        raw_body = await request.body()
+        try:
+            parsed = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise AppError(400, "INVALID_CSV", f"Invalid JSON request body: {exc}") from exc
 
-    raw_body = await request.body()
-    try:
-        parsed = json.loads(raw_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise AppError(400, "INVALID_CSV", f"Invalid JSON request body: {exc}") from exc
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("csv_text"), str):
+            raise AppError(400, "INVALID_CSV", "Request JSON must include string field 'csv_text'")
+        if isinstance(parsed.get("target"), str) and parsed["target"].strip():
+            resolved_target = parsed["target"].strip()
+        result = import_holidays_csv(parsed["csv_text"], target=resolved_target)
 
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("csv_text"), str):
-        raise AppError(400, "INVALID_CSV", "Request JSON must include string field 'csv_text'")
-    if isinstance(parsed.get("target"), str) and parsed["target"].strip():
-        resolved_target = parsed["target"].strip()
-    return import_holidays_csv(parsed["csv_text"], target=resolved_target)
+    with DB_LOCK, get_connection() as conn:
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "import_holidays_csv",
+            target_name=resolved_target,
+            detail={"imported": result.get("imported", 0)},
+        )
+        conn.commit()
+    return result
 
 
 @router.post("/holidays/sync-google")
-def sync_holidays_google(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
-    return sync_google_holidays()
+def sync_holidays_google(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    result = sync_google_holidays()
+    with DB_LOCK, get_connection() as conn:
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "sync_holidays_google",
+            target_name=f"{len(result.get('holidays', []))} days",
+        )
+        conn.commit()
+    return result
 
 
 @router.get("/admin/audit-logs")

@@ -19,6 +19,7 @@ from backend.core.db import (
     persist_task_layout,
     record_audit_log,
     row_to_template,
+    sync_parent_progress,
 )
 from backend.core.errors import AppError
 from backend.domain.holidays import load_holidays
@@ -187,8 +188,9 @@ def list_templates(_user: dict[str, Any] = Depends(get_current_user)) -> dict[st
 
 @router.post("")
 def create_template(
+    request: Request,
     body: TemplateCreateRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     name = body.name.strip()
     group_name = body.group_name.strip()
@@ -232,6 +234,7 @@ def create_template(
                 now_iso,
             ),
         )
+        record_audit_log(conn, admin, request, "create_template", target_id=tpl_id, target_name=name)
         conn.commit()
         row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (tpl_id,)).fetchone()
         return {"template": row_to_template(row)}
@@ -240,8 +243,9 @@ def create_template(
 @router.post("/from-group/{group_id}")
 def create_template_from_group(
     group_id: str,
+    request: Request,
     body: TemplateFromGroupRequest | None = Body(default=None),
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     holidays = set(load_holidays())
     now_iso = now_iso_in_tz()
@@ -320,6 +324,15 @@ def create_template_from_group(
                 now_iso,
             ),
         )
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "create_template_from_group",
+            target_id=tpl_id,
+            target_name=tpl_name,
+            detail={"group_id": group_id},
+        )
         conn.commit()
         row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (tpl_id,)).fetchone()
         return {"template": row_to_template(row)}
@@ -328,8 +341,9 @@ def create_template_from_group(
 @router.patch("/{template_id}")
 def patch_template(
     template_id: str,
+    request: Request,
     body: TemplatePatchRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     now_iso = now_iso_in_tz()
@@ -413,6 +427,14 @@ def patch_template(
                 template_id,
             ),
         )
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "update_template",
+            target_id=template_id,
+            target_name=name,
+        )
         conn.commit()
         updated = conn.execute("SELECT * FROM task_templates WHERE id = ?", (template_id,)).fetchone()
         return {"template": row_to_template(updated)}
@@ -421,13 +443,22 @@ def patch_template(
 @router.delete("/{template_id}")
 def delete_template(
     template_id: str,
-    _admin: dict[str, Any] = Depends(require_admin),
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, bool]:
     with DB_LOCK, get_connection() as conn:
-        row = conn.execute("SELECT id FROM task_templates WHERE id = ?", (template_id,)).fetchone()
+        row = conn.execute("SELECT id, name FROM task_templates WHERE id = ?", (template_id,)).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Template {template_id} not found")
         conn.execute("DELETE FROM task_templates WHERE id = ?", (template_id,))
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "delete_template",
+            target_id=template_id,
+            target_name=row["name"],
+        )
         conn.commit()
         return {"ok": True}
 
@@ -483,6 +514,7 @@ def apply_template(
             group_duration_days,
             holidays,
             start_date=start_d,
+            prefer_bottom=True,
         )
 
         group_id = str(uuid.uuid4())
@@ -605,6 +637,7 @@ def apply_template(
             )
 
         persist_task_layout(conn, active, now_iso)
+        sync_parent_progress(conn, [group_id])
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(

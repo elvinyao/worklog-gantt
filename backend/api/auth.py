@@ -13,7 +13,7 @@ from backend.core.auth import (
     set_session_cookie,
     verify_password,
 )
-from backend.core.db import get_connection, row_to_user
+from backend.core.db import get_connection, record_audit_log, row_to_user
 from backend.core.errors import AppError
 from backend.domain.schemas import (
     LoginRequest,
@@ -69,12 +69,22 @@ def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
 
 @router.patch("/users/me/color")
 def update_my_color(
+    request: Request,
     body: UpdateMyColorRequest,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     color = validate_hex_color(body.color)
     with get_connection() as conn:
         conn.execute("UPDATE users SET color = ? WHERE id = ?", (color, user["id"]))
+        record_audit_log(
+            conn,
+            user,
+            request,
+            "update_my_color",
+            target_id=str(user["id"]),
+            target_name=user["username"],
+            detail={"color": color},
+        )
         conn.commit()
         row = conn.execute(
             "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
@@ -85,6 +95,7 @@ def update_my_color(
 
 @router.patch("/users/me/password")
 def update_my_password(
+    request: Request,
     body: UpdateMyPasswordRequest,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, bool]:
@@ -100,6 +111,14 @@ def update_my_password(
         conn.execute(
             "UPDATE users SET password_hash = ? WHERE id = ?",
             (hash_password(body.new_password), user["id"]),
+        )
+        record_audit_log(
+            conn,
+            user,
+            request,
+            "update_my_password",
+            target_id=str(user["id"]),
+            target_name=user["username"],
         )
         conn.commit()
     return {"ok": True}

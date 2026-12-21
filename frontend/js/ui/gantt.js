@@ -5,6 +5,7 @@
 
 import {
   addMonthsDay,
+  applyReorderPreview,
   buildVisibleDays,
   cloneTasks,
   endDay,
@@ -61,29 +62,22 @@ const COL_MAX = 640;
 function buildProgressBackground(progress) {
   const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
   if (pct <= 0) {
-    return '#e2e8f0';
+    return 'var(--bar-bg-empty)';
   }
   if (pct >= 100) {
-    return '#86efac';
+    return 'var(--bar-bg-done)';
   }
-  return `linear-gradient(90deg, #93c5fd 0%, #60a5fa ${pct}%, #e2e8f0 ${pct}%, #e2e8f0 100%)`;
+  return `linear-gradient(90deg, var(--bar-bg-fill-start) 0%, var(--bar-bg-fill-end) ${pct}%, var(--bar-bg-empty) ${pct}%, var(--bar-bg-empty) 100%)`;
 }
 
 function getProgressTextColor(progress) {
   const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
-  return pct >= 100 ? '#064e3b' : '#0f172a';
+  return pct >= 100 ? 'var(--bar-text-done)' : 'var(--bar-text)';
 }
 
-function getContrastTextColor(hex) {
-  if (!hex || typeof hex !== 'string') return '#0f172a';
-  const clean = hex.replace('#', '').trim();
-  if (clean.length !== 6) return '#0f172a';
-  const r = parseInt(clean.slice(0, 2), 16);
-  const g = parseInt(clean.slice(2, 4), 16);
-  const b = parseInt(clean.slice(4, 6), 16);
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return '#0f172a';
-  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
-  return yiq >= 145 ? '#0f172a' : '#ffffff';
+function buildSubtleTypeBorder(typeColor) {
+  const c = typeColor || '#94a3b8';
+  return `1px solid color-mix(in srgb, ${c} 58%, transparent)`;
 }
 
 function el(tag, className, text) {
@@ -202,6 +196,9 @@ export class GanttView {
     this.colWidths = loadColWidths();
     this.ltPanelWidth =
       this.colWidths.task + this.colWidths.owner + this.colWidths.days;
+    this.reorderLineY = null;
+    this.reorderingBandKey = null;
+    this._dragAutoScrollRaf = null;
 
     const today = getTodayInTz('Asia/Tokyo');
     this.todayDay = today;
@@ -707,10 +704,12 @@ export class GanttView {
     this.drag = {
       pointerId: e.pointerId,
       taskId: task.id,
-      mode: 'move',
+      mode: 'reorder',
       verticalOnly: true,
       startX: e.clientX,
       startY: e.clientY,
+      lastClientX: e.clientX,
+      lastClientY: e.clientY,
       startScrollLeft: this.dom.viewport.scrollLeft,
       startScrollTop: this.dom.viewport.scrollTop,
       active: false,
@@ -722,6 +721,8 @@ export class GanttView {
       origEndCol: 0,
       baseRowLayouts: null,
       childSpareVisible: false,
+      reorderOrigIndex: task.parent_id ? task.lane_index : task.row_index,
+      reorderTargetIndex: task.parent_id ? task.lane_index : task.row_index,
       lastValidSpec: initialSpec,
       lastValidPayload: null,
       lastValidTasks: null,
@@ -805,6 +806,8 @@ export class GanttView {
         verticalOnly: false,
         startX: e.clientX,
         startY: e.clientY,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
         startScrollLeft: this.dom.viewport.scrollLeft,
         startScrollTop: this.dom.viewport.scrollTop,
         active: false,
@@ -871,8 +874,75 @@ export class GanttView {
     return laneBand?.bandKey || `r:${parentRow.rowIndex}:l:${laneIndex}`;
   }
 
+  _stepDragAutoScroll() {
+    this._dragAutoScrollRaf = null;
+    const drag = this.drag;
+    if (!drag || !drag.active) return;
+
+    const vp = this.dom.viewport;
+    const rect = vp.getBoundingClientRect();
+    const edge = 36;
+    const step = 10;
+    let dxScroll = 0;
+    let dyScroll = 0;
+
+    if (!drag.verticalOnly) {
+      if (drag.lastClientX < rect.left + edge) dxScroll = -step;
+      else if (drag.lastClientX > rect.right - edge) dxScroll = step;
+    }
+    if (drag.lastClientY < rect.top + edge) dyScroll = -step;
+    else if (drag.lastClientY > rect.bottom - edge) dyScroll = step;
+
+    if (dxScroll !== 0 || dyScroll !== 0) {
+      if (dxScroll !== 0) {
+        vp.scrollLeft = Math.max(0, vp.scrollLeft + dxScroll);
+        this.dom.headWrap.scrollLeft = vp.scrollLeft;
+      }
+      if (dyScroll !== 0) {
+        vp.scrollTop = Math.max(0, vp.scrollTop + dyScroll);
+        this.dom.ltBodyWrap.scrollTop = vp.scrollTop;
+      }
+      this._onDragMove({
+        clientX: drag.lastClientX,
+        clientY: drag.lastClientY,
+        pointerId: drag.pointerId,
+      });
+    }
+
+    if (this.drag && this.drag.active) {
+      this._dragAutoScrollRaf = requestAnimationFrame(() =>
+        this._stepDragAutoScroll()
+      );
+    }
+  }
+
+  _stopDragAutoScroll() {
+    if (this._dragAutoScrollRaf !== null) {
+      cancelAnimationFrame(this._dragAutoScrollRaf);
+      this._dragAutoScrollRaf = null;
+    }
+  }
+
+  _updateReorderDropLineDom() {
+    const { ltBody, gridBody } = this.dom;
+    for (const container of [ltBody, gridBody]) {
+      let line = container.querySelector('.reorder-drop-line');
+      if (this.reorderLineY === null) {
+        line?.remove();
+        continue;
+      }
+      if (!line) {
+        line = el('div', 'reorder-drop-line');
+        container.appendChild(line);
+      }
+      line.style.top = `${Math.max(0, Math.round(this.reorderLineY))}px`;
+    }
+  }
+
   _onDragMove(e) {
     const drag = this.drag;
+    drag.lastClientX = e.clientX;
+    drag.lastClientY = e.clientY;
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
 
@@ -881,7 +951,7 @@ export class GanttView {
       drag.active = true;
       this._clearHover?.();
       document.body.classList.add('is-dragging');
-      if (drag.mode !== 'move') {
+      if (drag.mode !== 'move' && drag.mode !== 'reorder') {
         document.body.classList.add('is-resizing-bar');
       }
 
@@ -889,13 +959,95 @@ export class GanttView {
       const baseLayout = this._computeRowLayout(drag.origTasks);
       drag.baseRowLayouts = baseLayout.rows.filter((r) => !r.isArchivedSection);
       drag.baseTopRowCount = drag.baseRowLayouts.filter((r) => !r.isSpareRow).length;
-      if (!drag.verticalOnly) {
+      if (drag.mode === 'reorder') {
+        this.reorderingBandKey = this._resolveDropTargetBandKey(
+          drag.baseRowLayouts,
+          drag.origTask,
+          drag.origTask.row_index,
+          drag.origTask.lane_index
+        );
+        this._renderBody(drag.origTasks);
+      } else if (!drag.verticalOnly) {
         this._updateDragDatePill(
           drag.taskId,
           drag.origStartDay,
           drag.origTask.duration_days
         );
       }
+      if (this._dragAutoScrollRaf === null) {
+        this._dragAutoScrollRaf = requestAnimationFrame(() =>
+          this._stepDragAutoScroll()
+        );
+      }
+    }
+
+    if (drag.mode === 'reorder') {
+      const rect = this.dom.gridBody.getBoundingClientRect();
+      const relY = e.clientY - rect.top;
+
+      if (!drag.origTask.parent_id) {
+        const realRows = drag.baseRowLayouts.filter((r) => !r.isSpareRow);
+        const n = realRows.length;
+        if (n <= 1) return;
+        const origIdx = realRows.findIndex(
+          (r) => r.rowIndex === drag.origTask.row_index
+        );
+        if (origIdx === -1) return;
+
+        let insertSlot = n;
+        for (let i = 0; i < n; i++) {
+          if (relY < realRows[i].y + realRows[i].height / 2) {
+            insertSlot = i;
+            break;
+          }
+        }
+        const lineY =
+          insertSlot === 0
+            ? realRows[0].y
+            : insertSlot >= n
+              ? realRows[n - 1].y + realRows[n - 1].height - 2
+              : realRows[insertSlot].y - 1;
+        const targetIndex =
+          insertSlot === origIdx || insertSlot === origIdx + 1
+            ? origIdx
+            : insertSlot > origIdx
+              ? insertSlot - 1
+              : insertSlot;
+
+        drag.reorderOrigIndex = origIdx;
+        drag.reorderTargetIndex = targetIndex;
+        this.reorderLineY = targetIndex === origIdx ? null : lineY;
+        this._updateReorderDropLineDom();
+      } else {
+        const parentRow = drag.baseRowLayouts.find((r) =>
+          r.groups.some((g) => g.id === drag.origTask.parent_id)
+        );
+        if (!parentRow || parentRow.lanesCount <= 1) return;
+        const n = parentRow.lanesCount;
+        const origIdx = drag.origTask.lane_index;
+        const lanesTopY = parentRow.y + GROUP_HEADER_H;
+
+        let insertSlot = n;
+        for (let i = 0; i < n; i++) {
+          if (relY < lanesTopY + (i + 0.5) * LANE_H) {
+            insertSlot = i;
+            break;
+          }
+        }
+        const lineY = lanesTopY + insertSlot * LANE_H - 1;
+        const targetIndex =
+          insertSlot === origIdx || insertSlot === origIdx + 1
+            ? origIdx
+            : insertSlot > origIdx
+              ? insertSlot - 1
+              : insertSlot;
+
+        drag.reorderOrigIndex = origIdx;
+        drag.reorderTargetIndex = targetIndex;
+        this.reorderLineY = targetIndex === origIdx ? null : lineY;
+        this._updateReorderDropLineDom();
+      }
+      return;
     }
 
     const scrollDx = this.dom.viewport.scrollLeft - drag.startScrollLeft;
@@ -1064,10 +1216,35 @@ export class GanttView {
     const drag = this.drag;
     this.drag = null;
     this.dropTargetBandKey = null;
+    this.reorderLineY = null;
+    this.reorderingBandKey = null;
+    this._stopDragAutoScroll();
+    this._updateReorderDropLineDom();
     document.body.classList.remove('is-dragging', 'is-resizing-bar');
     this._hideDragDatePill();
 
     if (!drag || !drag.active) return;
+
+    if (drag.mode === 'reorder') {
+      if (
+        !cancelled &&
+        Number.isInteger(drag.reorderTargetIndex) &&
+        drag.reorderTargetIndex !== drag.reorderOrigIndex
+      ) {
+        const preview = applyReorderPreview(
+          drag.origTasks,
+          drag.taskId,
+          drag.reorderTargetIndex
+        );
+        if (preview.ok) {
+          this._renderBody(preview.tasks);
+          this.cb.onCommitReorder?.(preview.reorderPayload, drag.origTasks);
+          return;
+        }
+      }
+      this._renderBody(drag.origTasks);
+      return;
+    }
 
     const payload = drag.lastValidPayload;
     const orig = drag.origTask;
@@ -1261,8 +1438,9 @@ export class GanttView {
       if (preserveSavedDayWidth) {
         this.dayWidth = this.dayScaleWidth;
       } else {
-        const fitStart = addMonthsDay(this.todayDay, -1);
-        const fitEnd = addMonthsDay(this.todayDay, 1);
+        // Fit ~1 week before today + ~4 weeks after so Today sits cleanly near left 1/4–1/3
+        const fitStart = this.todayDay - 7;
+        const fitEnd = this.todayDay + 28;
         const fitDays = buildVisibleDays(fitStart, fitEnd, {
           hideWeekends: this.hideWeekends,
           hideHolidays: this.hideHolidays,
@@ -1270,7 +1448,7 @@ export class GanttView {
         });
         const vpW = this.dom.viewport.clientWidth || 960;
         const cols = Math.max(10, fitDays.length);
-        this.dayWidth = clamp(Math.floor(vpW / cols), 20, 58);
+        this.dayWidth = clamp(Math.floor(vpW / cols), 22, 58);
         this.dayScaleWidth = this.dayWidth;
         this.cb.onViewPrefsChange?.(this.getViewPrefs());
       }
@@ -1282,7 +1460,7 @@ export class GanttView {
     if (this.scale === 'day') {
       this.scrollToDayWithOffset(this.todayDay, 7);
     } else {
-      this.scrollToCenterDay(this.todayDay);
+      this.scrollToDayAtFraction(this.todayDay, 1 / 3);
     }
   }
 
@@ -1397,6 +1575,25 @@ export class GanttView {
     }
   }
 
+  ensureTaskVisible(taskId) {
+    this.ensureTaskVisibleX(taskId);
+    const esc = CSS.escape ? CSS.escape(taskId) : taskId;
+    const node = this.dom.gridBody.querySelector(`[data-task-id="${esc}"]`);
+    if (!node) return;
+    const vp = this.dom.viewport;
+    const topPx = node.offsetTop;
+    const bottomPx = topPx + node.offsetHeight;
+    if (topPx >= vp.scrollTop + 12 && bottomPx <= vp.scrollTop + vp.clientHeight - 12) {
+      return;
+    }
+    const targetTop = Math.max(
+      0,
+      Math.round(topPx - vp.clientHeight / 2 + node.offsetHeight / 2)
+    );
+    vp.scrollTop = targetTop;
+    this.dom.ltBodyWrap.scrollTop = targetTop;
+  }
+
   getViewportCenterDay() {
     if (!this.visibleDays.length) return null;
     const vp = this.dom.viewport;
@@ -1424,6 +1621,15 @@ export class GanttView {
     const col = findNearestColumnAtOrAfter(anchorDay, this.visibleDays);
     const vp = this.dom.viewport;
     const targetX = col * this.dayWidth;
+    vp.scrollLeft = Math.max(0, Math.round(targetX));
+    this.dom.headWrap.scrollLeft = vp.scrollLeft;
+  }
+
+  scrollToDayAtFraction(dayNum, fraction = 1 / 3) {
+    if (!this.visibleDays.length) return;
+    const col = findNearestColumnAtOrAfter(dayNum, this.visibleDays);
+    const vp = this.dom.viewport;
+    const targetX = col * this.dayWidth + this.dayWidth / 2 - vp.clientWidth * fraction;
     vp.scrollLeft = Math.max(0, Math.round(targetX));
     this.dom.headWrap.scrollLeft = vp.scrollLeft;
   }
@@ -2001,18 +2207,6 @@ export class GanttView {
     return matchesLeaf(task);
   }
 
-  _attachStatusCycle(statusEl, task) {
-    if (!this.canEdit) return;
-    statusEl.classList.add('is-clickable');
-    statusEl.title = t('cycleStatusTooltip');
-    statusEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-    statusEl.addEventListener('dblclick', (e) => e.stopPropagation());
-    statusEl.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.cb.onCycleStatus?.(task.id, nextStatusValue(task.status));
-    });
-  }
-
   _renderBody(tasks, opts = {}) {
     const { ltBody, gridBody, emptyState } = this.dom;
     const totalW = Math.round(this.visibleDays.length * this.dayWidth);
@@ -2045,6 +2239,9 @@ export class GanttView {
           }
           if (band.bandKey === this.dropTargetBandKey) {
             tr.classList.add('is-drop-target');
+          }
+          if (band.bandKey === this.reorderingBandKey) {
+            tr.classList.add('is-reordering');
           }
         }
 
@@ -2453,13 +2650,17 @@ export class GanttView {
         if (widthPx < 86) frame.classList.add('is-narrow');
 
         const head = el('div', 'g-group-head');
-        head.title = this._formatTaskTooltip(group, gEnd, owner, null);
+        const gProg = Math.max(0, Math.min(100, Math.round(Number(group.progress) || 0)));
+        head.title = this._formatTaskTooltip(group, gEnd, owner, null, `${gProg}%`);
 
         const dot = el('span', 'owner-dot');
         dot.style.backgroundColor = ownerColor;
         const stSpan = el('span', `status-icon status-${status.key}`, status.icon);
         const titleSpan = el('span', 'g-group-title', group.name);
         head.append(dot, stSpan, titleSpan);
+        if (widthPx >= 112) {
+          head.appendChild(el('span', 'g-group-pct', `${gProg}%`));
+        }
         if (widthPx >= 86) {
           head.appendChild(el('span', 'g-group-dur', formatDays(group.duration_days)));
         }
@@ -2559,17 +2760,20 @@ export class GanttView {
     else if (isNarrow) bar.classList.add('is-narrow');
     if (widthPx < 28) bar.classList.add('is-narrow-handles');
 
+    const gProg = Math.max(0, Math.min(100, Math.round(Number(group.progress) || 0)));
     bar.style.left = `${leftPx}px`;
     bar.style.top = `${topPx}px`;
     bar.style.width = `${widthPx}px`;
     bar.style.height = `${heightPx}px`;
+    bar.style.background = buildProgressBackground(gProg);
+    bar.style.color = getProgressTextColor(gProg);
     bar.style.borderLeftColor = ownerColor;
     bar.title = this._formatTaskTooltip(
       group,
       e,
       owner,
       null,
-      totalKids > 0 ? `${doneKids}/${totalKids}` : null
+      totalKids > 0 ? `${gProg}% (${doneKids}/${totalKids})` : `${gProg}%`
     );
 
     const content = el('div', 'g-bar-content');
@@ -2596,23 +2800,24 @@ export class GanttView {
       content.append(expBtn, stSpan, el('span', 'g-bar-name', group.name));
     } else {
       content.append(expBtn, stSpan, el('span', 'g-bar-name', group.name));
-      if (totalKids > 0 && widthPx >= 112) {
+      if (widthPx >= 112) {
         content.appendChild(
-          el('span', 'g-group-count', `${doneKids}/${totalKids}`)
+          el(
+            'span',
+            'g-group-count',
+            totalKids > 0 ? `${gProg}% · ${doneKids}/${totalKids}` : `${gProg}%`
+          )
         );
       }
       content.appendChild(el('span', 'g-bar-dur', formatDays(group.duration_days)));
     }
     bar.appendChild(content);
 
-    if (totalKids > 0) {
-      const pct = Math.round((doneKids / totalKids) * 100);
-      const track = el('div', 'g-progress-track');
-      const fill = el('div', 'g-progress-fill');
-      fill.style.width = `${pct}%`;
-      track.appendChild(fill);
-      bar.appendChild(track);
-    }
+    const track = el('div', 'g-progress-track');
+    const fill = el('div', 'g-progress-fill');
+    fill.style.width = `${gProg}%`;
+    track.appendChild(fill);
+    bar.appendChild(track);
 
     if (this.canEdit) {
       if (!span.clippedLeft) bar.appendChild(el('div', 'g-handle-l'));
@@ -2672,7 +2877,7 @@ export class GanttView {
     bar.style.height = `${heightPx}px`;
     bar.style.background = buildProgressBackground(progress);
     bar.style.color = getProgressTextColor(progress);
-    bar.style.border = `1.5px solid ${typeColor}`;
+    bar.style.border = buildSubtleTypeBorder(typeColor);
     bar.style.borderLeft = `5px solid ${ownerColor}`;
     bar.title = this._formatTaskTooltip(task, e, owner, typeObj, `${progress}%`);
 

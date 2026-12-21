@@ -25,12 +25,14 @@ from backend.core.db import (
     row_to_snapshot_full,
     row_to_snapshot_meta,
     row_to_task,
+    sync_parent_progress,
 )
 from backend.core.errors import AppError
 from backend.domain.holidays import load_holidays, load_holidays_data
 from backend.domain.scheduler import (
     apply_move,
     apply_patch_schedule,
+    apply_reorder,
     compact_board,
     detect_board_conflicts,
     parse_date,
@@ -49,6 +51,7 @@ from backend.domain.schemas import (
     TaskCreateRequest,
     TaskMoveRequest,
     TaskPatchRequest,
+    TaskReorderRequest,
     validate_custom_fields,
     validate_progress,
     validate_status,
@@ -250,6 +253,7 @@ def create_task(
                 start_date=body.start_date,
                 row_index=body.row_index,
                 anchor_date=today_in_tz(),
+                prefer_bottom=True,
             )
             lane_idx = 0
         else:
@@ -260,6 +264,7 @@ def create_task(
                 holidays,
                 start_date=body.start_date,
                 lane_index=body.lane_index,
+                prefer_bottom=True,
             )
             row_idx = 0
 
@@ -321,6 +326,7 @@ def create_task(
             ),
         )
         persist_task_layout(conn, tasks, now_iso)
+        sync_parent_progress(conn, [body.parent_id] if body.parent_id else None)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(
@@ -463,6 +469,8 @@ def patch_task(
         )
         if updated_tasks is not None:
             persist_task_layout(conn, updated_tasks, now_iso)
+        if target.get("parent_id"):
+            sync_parent_progress(conn, [target["parent_id"]])
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(
@@ -528,6 +536,42 @@ def move_task(
         }
 
 
+@router.put("/board/tasks/reorder")
+def reorder_task(
+    request: Request,
+    body: TaskReorderRequest,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    expected_rev = _resolve_expected_rev(request, body.expected_rev)
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        check_expected_rev(conn, expected_rev)
+
+        tasks = fetch_all_tasks(conn)
+        updated_tasks, old_idx, new_idx = apply_reorder(tasks, body.task_id, body.target_index)
+        persist_task_layout(conn, updated_tasks, now_iso)
+        board_rev = bump_board_rev(conn)
+        ensure_daily_snapshot(conn)
+        moved_name = next((t["name"] for t in tasks if t["id"] == body.task_id), "")
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "reorder_task",
+            target_id=body.task_id,
+            target_name=moved_name,
+            detail={"from_index": old_idx, "to_index": new_idx},
+        )
+        conn.commit()
+        return {
+            "tasks": fetch_all_tasks(conn),
+            "board_rev": board_rev,
+            "archived_count": count_archived_tasks(conn),
+        }
+
+
 @router.post("/tasks/{task_id}/archive")
 def archive_task(
     task_id: str,
@@ -564,6 +608,7 @@ def archive_task(
         )
         remaining = compact_board(fetch_all_tasks(conn))
         persist_task_layout(conn, remaining, now_iso)
+        sync_parent_progress(conn)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(
@@ -706,6 +751,7 @@ def unarchive_task(
         )
         compact_board(active)
         persist_task_layout(conn, active, now_iso)
+        sync_parent_progress(conn)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(
@@ -745,6 +791,7 @@ def delete_task(
         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         remaining = compact_board(fetch_all_tasks(conn))
         persist_task_layout(conn, remaining, now_iso)
+        sync_parent_progress(conn)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(
@@ -1055,6 +1102,7 @@ def restore_snapshot(
 
         compacted = compact_board(fetch_all_tasks(conn))
         persist_task_layout(conn, compacted, now_iso)
+        sync_parent_progress(conn)
         board_rev = bump_board_rev(conn)
         record_audit_log(
             conn,
@@ -1224,6 +1272,7 @@ def restore_single_task_from_snapshot(
 
         compacted = compact_board(fetch_all_tasks(conn))
         persist_task_layout(conn, compacted, now_iso)
+        sync_parent_progress(conn)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(

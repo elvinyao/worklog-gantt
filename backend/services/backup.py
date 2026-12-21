@@ -28,8 +28,10 @@ from backend.core.db import (
     get_board_rev,
     get_connection,
     mark_db_uninitialized,
+    row_to_audit_log,
     row_to_notification_channel,
     run_migrations,
+    sync_parent_progress,
 )
 from backend.core.errors import AppError
 from backend.domain.holidays import (
@@ -364,6 +366,9 @@ def export_full_json() -> dict[str, Any]:
             row_to_notification_channel(r)
             for r in conn.execute("SELECT * FROM notification_channels ORDER BY id ASC").fetchall()
         ]
+        audit_logs = [
+            row_to_audit_log(r) for r in conn.execute("SELECT * FROM audit_logs ORDER BY id ASC").fetchall()
+        ]
 
     return {
         "format_version": 2,
@@ -376,6 +381,7 @@ def export_full_json() -> dict[str, Any]:
         "recurring_rules": recurring_rules,
         "task_templates": task_templates,
         "notification_channels": notification_channels,
+        "audit_logs": audit_logs,
         "holidays": hol_data["holidays"],
         "holidays_structured": {
             "statutory": hol_data["statutory"],
@@ -469,6 +475,7 @@ def restore_db_bytes(
                     dst_conn.execute("PRAGMA journal_mode = WAL")
                     dst_conn.execute("PRAGMA foreign_keys = ON")
                     run_migrations(dst_conn)
+                    sync_parent_progress(dst_conn)
                     _preserve_admin_session(dst_conn, session_token, current_user)
                     dst_conn.commit()
                     dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -493,6 +500,7 @@ def _validate_json_backup(
     list[dict],
     list[dict],
     list[dict] | None,
+    list[dict],
     dict[str, Any],
     int,
 ]:
@@ -595,6 +603,18 @@ def _validate_json_backup(
                     raise AppError(400, "INVALID_BACKUP", f"Notification channel missing field: {req}")
         notification_channels = raw_chs
 
+    raw_audit = payload.get("audit_logs")
+    audit_logs: list[dict] = []
+    if raw_audit is not None:
+        if not isinstance(raw_audit, list):
+            raise AppError(400, "INVALID_BACKUP", "Invalid audit_logs field")
+        for lg in raw_audit:
+            if not isinstance(lg, dict):
+                raise AppError(400, "INVALID_BACKUP", "Invalid audit_log entry")
+            if not lg.get("action") or not lg.get("username"):
+                raise AppError(400, "INVALID_BACKUP", "Audit log entry missing required fields")
+        audit_logs = raw_audit
+
     raw_hol = (
         payload.get("holidays_structured")
         if payload.get("holidays_structured") is not None
@@ -621,6 +641,7 @@ def _validate_json_backup(
         recurring_rules,
         task_templates,
         notification_channels,
+        audit_logs,
         hol_parsed,
         board_rev,
     )
@@ -640,6 +661,7 @@ def restore_json_payload(
         recurring_rules,
         task_templates,
         notification_channels,
+        audit_logs,
         hol_parsed,
         board_rev,
     ) = _validate_json_backup(payload)
@@ -652,6 +674,7 @@ def restore_json_payload(
             conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                conn.execute("DELETE FROM audit_logs")
                 conn.execute("DELETE FROM task_templates")
                 conn.execute("DELETE FROM recurring_rules")
                 conn.execute("DELETE FROM snapshots")
@@ -865,6 +888,33 @@ def restore_json_payload(
                             ),
                         )
                     ensure_default_notification_channel(conn)
+
+                sync_parent_progress(conn)
+
+                for lg in audit_logs:
+                    d_json = (
+                        lg["detail_json"]
+                        if isinstance(lg.get("detail_json"), str)
+                        else json.dumps(lg.get("detail") or {}, ensure_ascii=False)
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO audit_logs (
+                            user_id, username, action, target_id, target_name,
+                            ip_address, detail_json, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(lg["user_id"]) if lg.get("user_id") is not None else None,
+                            str(lg["username"]),
+                            str(lg["action"]),
+                            str(lg["target_id"]) if lg.get("target_id") is not None else None,
+                            str(lg.get("target_name") or ""),
+                            str(lg.get("ip_address") or ""),
+                            d_json,
+                            str(lg.get("created_at") or now_iso),
+                        ),
+                    )
 
                 conn.execute(
                     "INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', ?)",

@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 
 from backend.core.auth import get_current_user, require_admin
 from backend.core.config import now_iso_in_tz, today_in_tz
@@ -14,6 +14,7 @@ from backend.core.db import (
     get_board_rev,
     get_connection,
     persist_task_layout,
+    record_audit_log,
     row_to_recurring_rule,
 )
 from backend.core.errors import AppError
@@ -79,10 +80,21 @@ def preview_recurring(
 
 
 @router.post("/materialize")
-def trigger_materialize(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
+def trigger_materialize(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         created = materialize_recurring_rules(conn)
+        if created:
+            record_audit_log(
+                conn,
+                admin,
+                request,
+                "materialize_recurring",
+                detail={"created_count": len(created)},
+            )
         conn.commit()
         return {
             "created_count": len(created),
@@ -93,8 +105,9 @@ def trigger_materialize(_admin: dict[str, Any] = Depends(require_admin)) -> dict
 
 @router.post("")
 def create_recurring_rule(
+    request: Request,
     body: RecurringCreateRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     name = body.name.strip()
     if not name:
@@ -148,6 +161,15 @@ def create_recurring_rule(
             ),
         )
         created_tasks = materialize_recurring_rules(conn, rule_id=rule_id) if body.enabled else []
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "create_recurring_rule",
+            target_id=rule_id,
+            target_name=name,
+            detail={"cron_expr": parsed_cron.expr, "created_count": len(created_tasks)},
+        )
         conn.commit()
         row = conn.execute("SELECT * FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
         return {
@@ -161,8 +183,9 @@ def create_recurring_rule(
 @router.patch("/{rule_id}")
 def patch_recurring_rule(
     rule_id: str,
+    request: Request,
     body: RecurringPatchRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     now_iso = now_iso_in_tz()
@@ -252,6 +275,14 @@ def patch_recurring_rule(
         )
         if enabled:
             materialize_recurring_rules(conn, rule_id=rule_id)
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "update_recurring_rule",
+            target_id=rule_id,
+            target_name=name,
+        )
         conn.commit()
         updated = conn.execute("SELECT * FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
         return {
@@ -264,15 +295,16 @@ def patch_recurring_rule(
 @router.delete("/{rule_id}")
 def delete_recurring_rule(
     rule_id: str,
+    request: Request,
     archive_future: bool = Query(default=False),
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     now_iso = now_iso_in_tz()
     today_str = today_in_tz().isoformat()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT id FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
+        row = conn.execute("SELECT id, name FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Recurring rule {rule_id} not found")
 
@@ -295,6 +327,15 @@ def delete_recurring_rule(
                 bump_board_rev(conn)
 
         conn.execute("DELETE FROM recurring_rules WHERE id = ?", (rule_id,))
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "delete_recurring_rule",
+            target_id=rule_id,
+            target_name=row["name"],
+            detail={"archive_future": archive_future},
+        )
         conn.commit()
         return {
             "ok": True,

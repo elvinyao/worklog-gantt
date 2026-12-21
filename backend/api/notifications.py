@@ -4,7 +4,7 @@ import json
 import re
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, Request
 
 from backend.core.auth import require_admin
 from backend.core.config import now_iso_in_tz, today_in_tz
@@ -13,6 +13,7 @@ from backend.core.db import (
     fetch_all_tasks,
     fetch_all_users,
     get_connection,
+    record_audit_log,
     row_to_notification_channel,
     row_to_notification_log,
 )
@@ -96,8 +97,9 @@ def list_channels(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, 
 @router.put("/channels/{channel_id}")
 def update_channel(
     channel_id: str,
+    request: Request,
     body: NotificationChannelUpdateRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     now_iso = now_iso_in_tz()
@@ -187,6 +189,15 @@ def update_channel(
                 now_iso,
                 channel_id,
             ),
+        )
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "update_notification_channel",
+            target_id=channel_id,
+            target_name=name,
+            detail={"enabled": enabled},
         )
         conn.commit()
         updated = conn.execute(
@@ -293,8 +304,21 @@ def test_channel(
 
 
 @router.post("/run")
-def run_notifications_now(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, int]:
-    return run_reminder_check(force=True)
+def run_notifications_now(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, int]:
+    result = run_reminder_check(force=True)
+    with DB_LOCK, get_connection() as conn:
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "run_notifications",
+            detail=result,
+        )
+        conn.commit()
+    return result
 
 
 @router.get("/logs")

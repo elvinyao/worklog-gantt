@@ -320,6 +320,7 @@ def place_top(
     start_date: date | str | None = None,
     row_index: int | None = None,
     anchor_date: date | None = None,
+    prefer_bottom: bool = False,
 ) -> tuple[int, date]:
     """Find a valid (row_index, start_date) for a new top-level item."""
     validate_duration(duration_days)
@@ -341,6 +342,11 @@ def place_top(
             if not _fits_in_bucket(s, e, top_by_row.get(row_index, [])):
                 raise AppError(409, "TASK_OVERLAP", "Task overlaps an existing task on that row")
             return row_index, s
+        if prefer_bottom:
+            return max_row + 1, s
+        for r in range(0, max_row + 2):
+            if _fits_in_bucket(s, e, top_by_row.get(r, [])):
+                return r, s
         return max_row + 1, s
 
     base = next_working_day(anchor_date or date.today(), hset)
@@ -354,7 +360,16 @@ def place_top(
             cur = shift_working_days(cur, 1, hset)
         raise AppError(409, "TASK_OVERLAP", "No free slot available on that row within 365 working days")
 
-    # Place newly created top-level tasks at the bottom of the board.
+    if prefer_bottom:
+        return max_row + 1, base
+
+    cur = base
+    for _ in range(366):
+        e = end_date(cur, duration_days, hset)
+        for r in range(0, max_row + 2):
+            if _fits_in_bucket(cur, e, top_by_row.get(r, [])):
+                return r, cur
+        cur = shift_working_days(cur, 1, hset)
     return max_row + 1, base
 
 
@@ -366,6 +381,7 @@ def place_child(
     *,
     start_date: date | str | None = None,
     lane_index: int | None = None,
+    prefer_bottom: bool = False,
 ) -> tuple[int, date]:
     """Find a valid (lane_index, start_date) for a new child task inside `parent_id`."""
     validate_duration(duration_days)
@@ -385,6 +401,7 @@ def place_child(
             ln = int(t["lane_index"])
             max_lane = max(max_lane, ln)
             kids_by_lane.setdefault(ln, []).append(task_span(t, hset))
+    num_lanes = max(int(parent.get("lanes", 1)), max_lane + 1, 1)
 
     if start_date is not None:
         s = parse_date(start_date) if isinstance(start_date, str) else start_date
@@ -396,7 +413,12 @@ def place_child(
             if not _fits_in_bucket(s, e, kids_by_lane.get(lane_index, [])):
                 raise AppError(409, "TASK_OVERLAP", "Child task overlaps an existing task on that lane")
             return lane_index, s
-        return max_lane + 1, s
+        if prefer_bottom:
+            return max_lane + 1, s
+        for ln in range(0, num_lanes + 1):
+            if _fits_in_bucket(s, e, kids_by_lane.get(ln, [])):
+                return ln, s
+        return num_lanes, s
 
     # Collect valid candidate working-day starts inside parent frame
     candidates: list[tuple[date, date]] = []
@@ -419,8 +441,57 @@ def place_child(
                 return lane_index, s
         raise AppError(409, "OUTSIDE_PARENT", "No free space on that lane inside parent group")
 
-    # Place newly created child tasks at the bottom lane inside their parent group.
-    return max_lane + 1, candidates[0][0]
+    if prefer_bottom:
+        return max_lane + 1, candidates[0][0]
+
+    for ln in range(0, num_lanes + 1):
+        bucket = kids_by_lane.get(ln, [])
+        for s, e in candidates:
+            if _fits_in_bucket(s, e, bucket):
+                return ln, s
+
+    raise AppError(409, "OUTSIDE_PARENT", "No space inside parent group")
+
+
+def apply_reorder(
+    tasks: list[dict[str, Any]],
+    task_id: str,
+    target_index: Any,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Reorder an entire top-level row or child lane to `target_index` without date-overlap conflicts."""
+    if isinstance(target_index, bool) or not isinstance(target_index, int) or target_index < 0:
+        raise AppError(400, "INVALID_INPUT", f"Invalid target_index: {target_index!r}")
+
+    updated = copy.deepcopy(tasks)
+    target = next((t for t in updated if t["id"] == task_id), None)
+    if target is None:
+        raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
+
+    if target.get("parent_id") is None:
+        top_rows = sorted({int(t["row_index"]) for t in updated if t.get("parent_id") is None})
+        old_row = int(target["row_index"])
+        old_pos = top_rows.index(old_row)
+        clamped = max(0, min(len(top_rows) - 1, target_index))
+        top_rows.pop(old_pos)
+        top_rows.insert(clamped, old_row)
+        row_map = {orig_r: new_r for new_r, orig_r in enumerate(top_rows)}
+        for t in updated:
+            if t.get("parent_id") is None:
+                t["row_index"] = row_map[int(t["row_index"])]
+        return compact_board(updated), old_pos, clamped
+
+    pid = target["parent_id"]
+    lanes = sorted({int(t["lane_index"]) for t in updated if t.get("parent_id") == pid})
+    old_lane = int(target["lane_index"])
+    old_pos = lanes.index(old_lane)
+    clamped = max(0, min(len(lanes) - 1, target_index))
+    lanes.pop(old_pos)
+    lanes.insert(clamped, old_lane)
+    lane_map = {orig_l: new_l for new_l, orig_l in enumerate(lanes)}
+    for t in updated:
+        if t.get("parent_id") == pid:
+            t["lane_index"] = lane_map[int(t["lane_index"])]
+    return compact_board(updated), old_pos, clamped
 
 
 def apply_move(

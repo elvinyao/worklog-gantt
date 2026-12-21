@@ -4,7 +4,8 @@ import copy
 import json
 import sqlite3
 import threading
-from collections.abc import Generator
+import uuid
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -268,6 +269,7 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     )
     conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
     ensure_default_notification_channel(conn)
+    sync_parent_progress(conn)
 
 
 def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
@@ -373,7 +375,13 @@ def row_to_snapshot_meta(row: sqlite3.Row) -> dict[str, Any]:
 
 def row_to_snapshot_full(row: sqlite3.Row) -> dict[str, Any]:
     meta = row_to_snapshot_meta(row)
-    meta["payload"] = json.loads(row["payload_json"])
+    payload = json.loads(row["payload_json"])
+    if isinstance(payload, dict) and isinstance(payload.get("tasks"), list):
+        for t in payload["tasks"]:
+            if isinstance(t, dict) and t.get("progress") is None:
+                t["progress"] = 100 if t.get("status") == "done" else 0
+        compute_group_progress([t for t in payload["tasks"] if isinstance(t, dict)])
+    meta["payload"] = payload
     return meta
 
 
@@ -492,6 +500,16 @@ def extract_client_ip(request: Any | None) -> str:
     return str(host) if host else ""
 
 
+def _format_audit_actor(user: dict[str, Any] | None) -> str:
+    if not user:
+        return "system"
+    dname = str(user.get("display_name") or "").strip()
+    uname = str(user.get("username") or "").strip()
+    if dname and uname and dname != uname:
+        return f"{dname} ({uname})"
+    return dname or uname or "unknown"
+
+
 def record_audit_log(
     conn: sqlite3.Connection,
     user: dict[str, Any] | None,
@@ -503,7 +521,7 @@ def record_audit_log(
     detail: dict[str, Any] | None = None,
 ) -> None:
     user_id = int(user["id"]) if (user and user.get("id") is not None) else None
-    username = str(user.get("display_name") or user.get("username") or "unknown") if user else "system"
+    username = _format_audit_actor(user)
     ip_address = extract_client_ip(request)
     conn.execute(
         """
@@ -522,6 +540,43 @@ def record_audit_log(
             now_iso_in_tz(),
         ),
     )
+
+
+def sync_parent_progress(
+    conn: sqlite3.Connection,
+    parent_ids: Iterable[str] | None = None,
+) -> None:
+    """Persist each parent group's computed average child progress to `tasks.progress`."""
+    if parent_ids is not None:
+        ids = [str(pid) for pid in parent_ids if pid]
+        if not ids:
+            return
+        placeholders = ",".join("?" for _ in ids)
+        rows = conn.execute(
+            f"""
+            SELECT parent_id, ROUND(AVG(progress)) AS avg_prog
+            FROM tasks
+            WHERE archived_at IS NULL AND parent_id IN ({placeholders})
+            GROUP BY parent_id
+            """,
+            ids,
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT parent_id, ROUND(AVG(progress)) AS avg_prog
+            FROM tasks
+            WHERE archived_at IS NULL AND parent_id IS NOT NULL
+            GROUP BY parent_id
+            """
+        ).fetchall()
+
+    updates = [(max(0, min(100, int(r[1] or 0))), str(r[0])) for r in rows]
+    if updates:
+        conn.executemany(
+            "UPDATE tasks SET progress = ? WHERE id = ? AND kind = 'group'",
+            updates,
+        )
 
 
 def compute_group_progress(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -751,9 +806,16 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
     def wd(offset: int) -> str:
         return shift_working_days(base, offset, holidays).isoformat()
 
+    def seed_uuid(key: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"worklog-gantt.seed.{key}"))
+
+    g_auth_id = seed_uuid("g_auth")
+    t_auth_1_id = seed_uuid("t_auth_1")
+    g_ops_id = seed_uuid("g_ops")
+
     seed_tasks: list[dict[str, Any]] = [
         {
-            "id": "g_auth",
+            "id": g_auth_id,
             "kind": "group",
             "parent_id": None,
             "name": "認証基盤刷新",
@@ -768,9 +830,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 2,
         },
         {
-            "id": "t_auth_1",
+            "id": t_auth_1_id,
             "kind": "task",
-            "parent_id": "g_auth",
+            "parent_id": g_auth_id,
             "name": "現行仕様調査",
             "type_id": t_inv,
             "owner_id": user_ids["member_a"],
@@ -783,9 +845,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_auth_2",
+            "id": seed_uuid("t_auth_2"),
             "kind": "task",
-            "parent_id": "g_auth",
+            "parent_id": g_auth_id,
             "name": "DB・認証設計",
             "type_id": t_prep,
             "owner_id": user_ids["admin"],
@@ -798,9 +860,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_auth_3",
+            "id": seed_uuid("t_auth_3"),
             "kind": "task",
-            "parent_id": "g_auth",
+            "parent_id": g_auth_id,
             "name": "バックエンド実装",
             "type_id": t_code,
             "owner_id": user_ids["member_b"],
@@ -813,9 +875,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_auth_4",
+            "id": seed_uuid("t_auth_4"),
             "kind": "task",
-            "parent_id": "g_auth",
+            "parent_id": g_auth_id,
             "name": "結合テスト",
             "type_id": t_test,
             "owner_id": user_ids["member_c"],
@@ -828,9 +890,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_auth_5",
+            "id": seed_uuid("t_auth_5"),
             "kind": "task",
-            "parent_id": "g_auth",
+            "parent_id": g_auth_id,
             "name": "フロント画面対応",
             "type_id": t_code,
             "owner_id": user_ids["member_a"],
@@ -843,7 +905,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "g_ops",
+            "id": g_ops_id,
             "kind": "group",
             "parent_id": None,
             "name": "運用自動化・バックアップ",
@@ -858,9 +920,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 2,
         },
         {
-            "id": "t_ops_1",
+            "id": seed_uuid("t_ops_1"),
             "kind": "task",
-            "parent_id": "g_ops",
+            "parent_id": g_ops_id,
             "name": "要件ヒアリング",
             "type_id": t_inv,
             "owner_id": user_ids["member_c"],
@@ -873,9 +935,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_ops_2",
+            "id": seed_uuid("t_ops_2"),
             "kind": "task",
-            "parent_id": "g_ops",
+            "parent_id": g_ops_id,
             "name": "バックアップ構築",
             "type_id": t_code,
             "owner_id": user_ids["member_b"],
@@ -888,9 +950,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_ops_3",
+            "id": seed_uuid("t_ops_3"),
             "kind": "task",
-            "parent_id": "g_ops",
+            "parent_id": g_ops_id,
             "name": "復旧リハーサル",
             "type_id": t_test,
             "owner_id": user_ids["admin"],
@@ -903,9 +965,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_ops_4",
+            "id": seed_uuid("t_ops_4"),
             "kind": "task",
-            "parent_id": "g_ops",
+            "parent_id": g_ops_id,
             "name": "運用手順書作成",
             "type_id": t_prep,
             "owner_id": user_ids["member_a"],
@@ -918,7 +980,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_tmp_1",
+            "id": seed_uuid("t_tmp_1"),
             "kind": "task",
             "parent_id": None,
             "name": "障害調査対応",
@@ -933,7 +995,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_tmp_2",
+            "id": seed_uuid("t_tmp_2"),
             "kind": "task",
             "parent_id": None,
             "name": "祝日データ整備",
@@ -948,7 +1010,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             "lanes": 1,
         },
         {
-            "id": "t_tmp_3",
+            "id": seed_uuid("t_tmp_3"),
             "kind": "task",
             "parent_id": None,
             "name": "リリース前性能確認",
@@ -997,6 +1059,8 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             ),
         )
 
+    sync_parent_progress(conn)
+
     # Seed 1 initial Push snapshot dated 5 days earlier so history viewing works out of the box
     snap_dt = datetime.now(get_tz()) - timedelta(days=5)
     snap_date = snap_dt.date().isoformat()
@@ -1004,7 +1068,9 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
 
     snap_tasks = copy.deepcopy(fetch_all_tasks(conn))
     for st in snap_tasks:
-        st["status"] = "in_progress" if st["id"] == "t_auth_1" else "todo"
+        st["status"] = "in_progress" if st["id"] == t_auth_1_id else "todo"
+        st["progress"] = 50 if st["id"] == t_auth_1_id else 0
+    compute_group_progress(snap_tasks)
 
     snap_payload = {
         "tasks": snap_tasks,

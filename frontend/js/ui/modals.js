@@ -56,18 +56,20 @@ function pushModal(overlay, onClose) {
   return () => closeModal(entry);
 }
 
-function closeModal(entry) {
+function closeModal(entry, { silent = false } = {}) {
   setActivePopoverCloser(null);
   const idx = modalStack.indexOf(entry);
   if (idx !== -1) modalStack.splice(idx, 1);
   entry.overlay.remove();
-  entry.onClose?.();
+  if (!silent) {
+    entry.onClose?.();
+  }
 }
 
-export function closeAllModals() {
+export function closeAllModals({ silent = false } = {}) {
   setActivePopoverCloser(null);
   while (modalStack.length > 0) {
-    closeModal(modalStack[modalStack.length - 1]);
+    closeModal(modalStack[modalStack.length - 1], { silent });
   }
 }
 
@@ -275,9 +277,23 @@ export function openTaskModal({
   );
   const kindPill = el('span', 'badge badge-neutral', getKindLabel(task.kind, task.parent_id));
   titleWrap.appendChild(kindPill);
+  const headerActs = el('div', 'modal-footer-group');
+  const copyLinkBtn = el('button', 'icon-btn', '🔗');
+  copyLinkBtn.type = 'button';
+  copyLinkBtn.title = t('copyTaskLink');
+  copyLinkBtn.setAttribute('aria-label', t('copyTaskLink'));
+  copyLinkBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      onToast?.(t('taskLinkCopied'), 'success');
+    } catch {
+      onToast?.(window.location.href, 'info');
+    }
+  });
   const closeX = el('button', 'icon-btn modal-close', '×');
   closeX.type = 'button';
-  header.append(titleWrap, closeX);
+  headerActs.append(copyLinkBtn, closeX);
+  header.append(titleWrap, headerActs);
 
   // Body Form
   const form = el('form', 'modal-form');
@@ -370,14 +386,35 @@ export function openTaskModal({
       progressAuto ? `${t('fieldProgress')} (${t('progressAutoHint')})` : t('fieldProgress')
     )
   );
-  const progressInput = el('input', 'form-input');
+  const initProg = Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0)));
+  const progressWrap = el('div', 'progress-input-wrap');
+  const progressRange = el('input', 'progress-range-input');
+  progressRange.type = 'range';
+  progressRange.min = '0';
+  progressRange.max = '100';
+  progressRange.step = '5';
+  progressRange.value = String(initProg);
+  progressRange.disabled = !canEdit || progressAuto;
+
+  const progressInput = el('input', 'form-input progress-num-input');
   progressInput.type = 'number';
   progressInput.min = '0';
   progressInput.max = '100';
   progressInput.step = '1';
-  progressInput.value = String(Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0))));
+  progressInput.value = String(initProg);
   progressInput.disabled = !canEdit || progressAuto;
-  progressCol.appendChild(progressInput);
+
+  progressRange.addEventListener('input', () => {
+    progressInput.value = progressRange.value;
+  });
+  progressInput.addEventListener('input', () => {
+    const v = parseInt(progressInput.value, 10);
+    if (Number.isInteger(v)) {
+      progressRange.value = String(Math.max(0, Math.min(100, v)));
+    }
+  });
+  progressWrap.append(progressRange, progressInput);
+  progressCol.appendChild(progressWrap);
   metaGrid.appendChild(progressCol);
 
   body.appendChild(metaGrid);
@@ -1217,7 +1254,8 @@ export function openPasswordModal({ onToast }) {
 export function openAdminModal({
   currentUser,
   board,
-  initialTab = 'users',
+  isAdminUser = true,
+  initialTab = null,
   onLanguageChange,
   onBoardChanged,
   onBoardTasksUpdated,
@@ -1225,27 +1263,35 @@ export function openAdminModal({
   onToast,
 }) {
   const overlay = el('div', 'modal-overlay');
-  const dialog = el('div', 'modal-dialog modal-lg');
+  const dialog = el('div', `modal-dialog ${isAdminUser ? 'modal-lg' : 'modal-sm'}`);
 
   const header = el('div', 'modal-header');
-  header.appendChild(el('h3', 'modal-title', t('adminModalTitle')));
+  header.appendChild(
+    el('h3', 'modal-title', isAdminUser ? t('adminModalTitle') : t('settingsModalTitle'))
+  );
   const closeX = el('button', 'icon-btn modal-close', '×');
   closeX.type = 'button';
   header.appendChild(closeX);
 
   const tabsBar = el('div', 'modal-tabs');
-  const tabDefs = [
-    { id: 'users', label: t('tabUsers') },
-    { id: 'types', label: t('tabTaskTypes') },
-    { id: 'holidays', label: t('tabHolidays') },
-    { id: 'templates', label: t('tabTemplates') },
-    { id: 'recurring', label: t('tabRecurring') },
-    { id: 'notifications', label: t('tabNotifications') },
-    { id: 'archive', label: t('tabArchive') },
-    { id: 'backup', label: t('tabBackup') },
-    { id: 'general', label: t('tabGeneral') },
-    { id: 'audit', label: t('tabAudit') },
-  ];
+  const tabDefs = isAdminUser
+    ? [
+        { id: 'users', label: t('tabUsers') },
+        { id: 'types', label: t('tabTaskTypes') },
+        { id: 'holidays', label: t('tabHolidays') },
+        { id: 'templates', label: t('tabTemplates') },
+        { id: 'recurring', label: t('tabRecurring') },
+        { id: 'notifications', label: t('tabNotifications') },
+        { id: 'archive', label: t('tabArchive') },
+        { id: 'backup', label: t('tabBackup') },
+        { id: 'general', label: t('tabGeneral') },
+        { id: 'password', label: t('tabPassword') },
+        { id: 'audit', label: t('tabAudit') },
+      ]
+    : [
+        { id: 'general', label: t('tabGeneral') },
+        { id: 'password', label: t('tabPassword') },
+      ];
 
   const tabContent = el('div', 'modal-body modal-tab-content');
   const statusErr = el('div', 'form-error');
@@ -1261,7 +1307,9 @@ export function openAdminModal({
     }
   };
 
-  let activeTab = initialTab;
+  const defaultTab = isAdminUser ? 'users' : 'general';
+  let activeTab =
+    initialTab && tabDefs.some((d) => d.id === initialTab) ? initialTab : defaultTab;
   const tabButtons = new Map();
 
   for (const def of tabDefs) {
@@ -1329,6 +1377,8 @@ export function openAdminModal({
       await renderBackupTab();
     } else if (activeTab === 'general') {
       renderGeneralTab();
+    } else if (activeTab === 'password') {
+      renderPasswordTab();
     } else if (activeTab === 'audit') {
       await renderAuditTab();
     }
@@ -1343,15 +1393,85 @@ export function openAdminModal({
       btn.type = 'button';
       btn.dataset.lang = code;
       btn.addEventListener('click', () => {
+        if (getLang() === code) return;
         onLanguageChange?.(code);
-        wrap.querySelectorAll('.lang-btn').forEach((b) => {
-          b.classList.toggle('is-active', b.dataset.lang === code);
+        // Re-open this settings modal immediately in the new language on the same tab
+        close();
+        openAdminModal({
+          currentUser,
+          board,
+          isAdminUser,
+          initialTab: 'general',
+          onLanguageChange,
+          onBoardChanged,
+          onBoardTasksUpdated,
+          onRestored,
+          onToast,
         });
       });
       wrap.appendChild(btn);
     }
     row.appendChild(wrap);
     tabContent.appendChild(row);
+  }
+
+  function renderPasswordTab() {
+    const form = el('form', 'admin-form-card');
+    const curRow = el('div', 'form-row');
+    curRow.appendChild(el('label', 'form-label', t('currentPassword')));
+    const curInput = el('input', 'form-input');
+    curInput.type = 'password';
+    curInput.required = true;
+    curInput.autocomplete = 'current-password';
+    curRow.appendChild(curInput);
+
+    const newRow = el('div', 'form-row');
+    newRow.appendChild(el('label', 'form-label', t('newPassword')));
+    const newInput = el('input', 'form-input');
+    newInput.type = 'password';
+    newInput.required = true;
+    newInput.minLength = 4;
+    newInput.autocomplete = 'new-password';
+    newRow.appendChild(newInput);
+
+    const confRow = el('div', 'form-row');
+    confRow.appendChild(el('label', 'form-label', t('confirmPassword')));
+    const confInput = el('input', 'form-input');
+    confInput.type = 'password';
+    confInput.required = true;
+    confInput.minLength = 4;
+    confInput.autocomplete = 'new-password';
+    confRow.appendChild(confInput);
+
+    const submitBtn = el('button', 'btn btn-primary btn-sm', t('saveBtn'));
+    submitBtn.type = 'submit';
+    form.append(curRow, newRow, confRow, submitBtn);
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      setErr(null);
+      if (newInput.value.length < 4) {
+        setErr(t('passwordTooShort'));
+        return;
+      }
+      if (newInput.value !== confInput.value) {
+        setErr(t('passwordMismatch'));
+        return;
+      }
+      submitBtn.disabled = true;
+      try {
+        await api.updateMyPassword(curInput.value, newInput.value);
+        curInput.value = '';
+        newInput.value = '';
+        confInput.value = '';
+        onToast?.(t('passwordUpdated'), 'success');
+      } catch (err) {
+        setErr(err);
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+    tabContent.appendChild(form);
   }
 
   async function renderAuditTab() {

@@ -306,7 +306,7 @@ def test_long_date_ranges_over_one_year_apart():
         holidays=DEFAULT_HOLIDAYS,
         start_date="2030-03-04",
     )
-    assert row == 1
+    assert row == 0
     assert start == date(2030, 3, 4)
 
 

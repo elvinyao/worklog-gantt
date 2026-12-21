@@ -268,6 +268,12 @@ class TaskMoveRequest(BaseModel):
     expected_rev: int | None = None
 
 
+class TaskReorderRequest(BaseModel):
+    task_id: str
+    target_index: Any
+    expected_rev: int | None = None
+
+
 class SnapshotCreateRequest(BaseModel):
     memo: str = ""
 
