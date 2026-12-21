@@ -21,6 +21,7 @@ from backend.core.db import (
     get_board_rev,
     get_connection,
     persist_task_layout,
+    record_audit_log,
     row_to_snapshot_full,
     row_to_snapshot_meta,
     row_to_task,
@@ -49,6 +50,7 @@ from backend.domain.schemas import (
     TaskMoveRequest,
     TaskPatchRequest,
     validate_custom_fields,
+    validate_progress,
     validate_status,
 )
 
@@ -175,6 +177,13 @@ def repair_board(
             persist_task_layout(conn, repaired, now_iso)
             board_rev = bump_board_rev(conn)
             ensure_daily_snapshot(conn)
+            record_audit_log(
+                conn,
+                _admin,
+                request,
+                "repair_board",
+                detail={"fixed_count": fixed_count},
+            )
             conn.commit()
         else:
             board_rev = get_board_rev(conn)
@@ -206,6 +215,7 @@ def create_task(
     if not name:
         raise AppError(400, "INVALID_INPUT", "Task name is required")
     status = validate_status(body.status)
+    progress = validate_progress(body.progress)
     duration_days = validate_duration(body.duration_days)
     custom_fields = validate_custom_fields(body.custom_fields)
     reminder_enabled = bool(body.reminder_enabled)
@@ -253,7 +263,7 @@ def create_task(
             )
             row_idx = 0
 
-        task_id = f"{'g' if body.kind == 'group' else 't'}_{uuid.uuid4().hex[:8]}"
+        task_id = str(uuid.uuid4())
         new_task = {
             "id": task_id,
             "kind": body.kind,
@@ -262,6 +272,7 @@ def create_task(
             "type_id": type_id,
             "owner_id": body.owner_id,
             "status": status,
+            "progress": progress,
             "note": body.note or "",
             "start_date": start_d.isoformat(),
             "duration_days": duration_days,
@@ -281,11 +292,11 @@ def create_task(
         conn.execute(
             """
                 INSERT INTO tasks (
-                    id, kind, parent_id, name, type_id, owner_id, status, note,
+                    id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             (
                 new_task["id"],
@@ -295,6 +306,7 @@ def create_task(
                 new_task["type_id"],
                 new_task["owner_id"],
                 new_task["status"],
+                new_task["progress"],
                 new_task["note"],
                 new_task["start_date"],
                 new_task["duration_days"],
@@ -311,6 +323,15 @@ def create_task(
         persist_task_layout(conn, tasks, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "create_task",
+            target_id=task_id,
+            target_name=name,
+            detail={"kind": body.kind, "parent_id": body.parent_id},
+        )
         conn.commit()
 
         all_tasks = fetch_all_tasks(conn)
@@ -353,6 +374,10 @@ def patch_task(
         status = target["status"]
         if "status" in fields and body.status is not None:
             status = validate_status(body.status)
+
+        progress = int(target.get("progress", 0))
+        if "progress" in fields and body.progress is not None:
+            progress = validate_progress(body.progress)
 
         owner_id = target["owner_id"]
         if "owner_id" in fields and body.owner_id is not None:
@@ -417,7 +442,7 @@ def patch_task(
         conn.execute(
             """
             UPDATE tasks
-            SET name = ?, type_id = ?, owner_id = ?, status = ?, note = ?,
+            SET name = ?, type_id = ?, owner_id = ?, status = ?, progress = ?, note = ?,
                 reminder_enabled = ?, reminder_note = ?, custom_fields_json = ?,
                 updated_at = ?
             WHERE id = ?
@@ -427,6 +452,7 @@ def patch_task(
                 type_id,
                 owner_id,
                 status,
+                progress,
                 note,
                 1 if reminder_enabled else 0,
                 reminder_note,
@@ -439,6 +465,15 @@ def patch_task(
             persist_task_layout(conn, updated_tasks, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "update_task",
+            target_id=task_id,
+            target_name=name,
+            detail={"fields": sorted(k for k in fields if k != "expected_rev")},
+        )
         conn.commit()
 
         all_tasks = fetch_all_tasks(conn)
@@ -475,6 +510,16 @@ def move_task(
         persist_task_layout(conn, updated_tasks, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        moved_name = next((t["name"] for t in tasks if t["id"] == body.task_id), "")
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "move_task",
+            target_id=body.task_id,
+            target_name=moved_name,
+            detail={"mode": body.mode, "start_date": body.start_date, "duration_days": duration_days},
+        )
         conn.commit()
         return {
             "tasks": fetch_all_tasks(conn),
@@ -498,7 +543,7 @@ def archive_task(
         check_expected_rev(conn, expected_rev)
 
         row = conn.execute(
-            "SELECT id, kind FROM tasks WHERE id = ? AND archived_at IS NULL",
+            "SELECT id, kind, name FROM tasks WHERE id = ? AND archived_at IS NULL",
             (task_id,),
         ).fetchone()
         if row is None:
@@ -521,6 +566,15 @@ def archive_task(
         persist_task_layout(conn, remaining, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "archive_task",
+            target_id=task_id,
+            target_name=row["name"],
+            detail={"count": len(archived_ids)},
+        )
         conn.commit()
         return {
             "archived_ids": archived_ids,
@@ -548,7 +602,7 @@ def unarchive_task(
 
         row = conn.execute(
             """
-                SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
+                SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                        start_date, duration_days, row_index, lane_index, lanes,
                        recurring_rule_id, occurrence_date,
                        reminder_enabled, reminder_note, custom_fields_json,
@@ -580,7 +634,7 @@ def unarchive_task(
             if batch_id:
                 kids = conn.execute(
                     """
-                        SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
+                        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                                start_date, duration_days, row_index, lane_index, lanes,
                                recurring_rule_id, occurrence_date,
                                reminder_enabled, reminder_note, custom_fields_json
@@ -654,6 +708,15 @@ def unarchive_task(
         persist_task_layout(conn, active, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "unarchive_task",
+            target_id=task_id,
+            target_name=target["name"],
+            detail={"count": len(restored_ids)},
+        )
         conn.commit()
         return {
             "restored_ids": restored_ids,
@@ -675,7 +738,7 @@ def delete_task(
         conn.execute("BEGIN IMMEDIATE")
         check_expected_rev(conn, expected_rev)
 
-        row = conn.execute("SELECT id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        row = conn.execute("SELECT id, name FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
         conn.execute("DELETE FROM tasks WHERE parent_id = ?", (task_id,))
@@ -684,6 +747,14 @@ def delete_task(
         persist_task_layout(conn, remaining, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "delete_task",
+            target_id=task_id,
+            target_name=row["name"],
+        )
         conn.commit()
         return {
             "tasks": fetch_all_tasks(conn),
@@ -707,6 +778,7 @@ def list_snapshots(_user: dict[str, Any] = Depends(get_current_user)) -> dict[st
 
 @router.post("/snapshots")
 def create_snapshot(
+    request: Request,
     body: SnapshotCreateRequest,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
@@ -738,6 +810,14 @@ def create_snapshot(
         )
         assert cur.lastrowid is not None
         snap_id = int(cur.lastrowid)
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "create_snapshot",
+            target_id=str(snap_id),
+            target_name=body.memo or "",
+        )
         conn.commit()
         row = conn.execute(
             """
@@ -801,6 +881,9 @@ def _normalize_task_for_compare(t: dict[str, Any]) -> dict[str, Any]:
         "type_id": t.get("type_id"),
         "owner_id": int(t["owner_id"]),
         "status": t.get("status", "todo"),
+        "progress": (
+            int(t["progress"]) if t.get("progress") is not None else (100 if t.get("status") == "done" else 0)
+        ),
         "note": t.get("note", ""),
         "start_date": t["start_date"],
         "duration_days": int(t["duration_days"]),
@@ -829,6 +912,11 @@ def _remap_task_fks(
         tid = int(t["type_id"]) if t.get("type_id") is not None else None
         t["type_id"] = tid if (tid is None or tid in valid_type_ids) else fallback_type_id
     t["status"] = t.get("status") if t.get("status") in ("todo", "in_progress", "done") else "todo"
+    raw_prog = t.get("progress")
+    if raw_prog is None:
+        t["progress"] = 100 if t["status"] == "done" else 0
+    else:
+        t["progress"] = max(0, min(100, int(raw_prog)))
     t["note"] = str(t.get("note") or "")
     t["row_index"] = int(t.get("row_index", 0))
     t["lane_index"] = int(t.get("lane_index", 0))
@@ -933,12 +1021,12 @@ def restore_snapshot(
             conn.execute(
                 """
                 INSERT INTO tasks (
-                    id, kind, parent_id, name, type_id, owner_id, status, note,
+                    id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     t["id"],
@@ -948,6 +1036,7 @@ def restore_snapshot(
                     t.get("type_id"),
                     t["owner_id"],
                     t["status"],
+                    int(t.get("progress", 0)),
                     t["note"],
                     t["start_date"],
                     int(t["duration_days"]),
@@ -967,6 +1056,15 @@ def restore_snapshot(
         compacted = compact_board(fetch_all_tasks(conn))
         persist_task_layout(conn, compacted, now_iso)
         board_rev = bump_board_rev(conn)
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "restore_snapshot",
+            target_id=str(snapshot_id),
+            target_name=f"v{snapshot_id}",
+            detail={"changed_count": changed_count},
+        )
         conn.commit()
         return {
             "ok": True,
@@ -1092,12 +1190,12 @@ def restore_single_task_from_snapshot(
             conn.execute(
                 """
                 INSERT INTO tasks (
-                    id, kind, parent_id, name, type_id, owner_id, status, note,
+                    id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item["id"],
@@ -1107,6 +1205,7 @@ def restore_single_task_from_snapshot(
                     item.get("type_id"),
                     item["owner_id"],
                     item["status"],
+                    int(item.get("progress", 0)),
                     item["note"],
                     item["start_date"],
                     int(item["duration_days"]),
@@ -1127,5 +1226,14 @@ def restore_single_task_from_snapshot(
         persist_task_layout(conn, compacted, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "restore_task_from_snapshot",
+            target_id=task_id,
+            target_name=target["name"],
+            detail={"snapshot_id": snapshot_id},
+        )
         conn.commit()
         return {"ok": True, "tasks": fetch_all_tasks(conn), "board_rev": board_rev}

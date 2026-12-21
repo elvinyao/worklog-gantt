@@ -89,12 +89,13 @@
           管理設定
         </button>
 
-        <div class="header-divider"></div>
+        <label id="edit-mode-wrap" class="edit-mode-toggle" data-i18n-title="editMode" hidden>
+          <input id="chk-edit-mode" type="checkbox" />
+          <span class="edit-mode-track" aria-hidden="true"></span>
+          <span id="edit-mode-label" class="edit-mode-label" data-i18n="editModeOff">読取専用</span>
+        </label>
 
-        <div class="lang-switch" role="group" aria-label="Language">
-          <button type="button" class="lang-btn" data-lang="ja">日本語</button>
-          <button type="button" class="lang-btn" data-lang="zh">中文</button>
-        </div>
+        <div class="header-divider"></div>
 
         <button type="button" class="icon-btn theme-toggle-btn" title="Theme">☾</button>
 

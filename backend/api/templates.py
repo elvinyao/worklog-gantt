@@ -17,6 +17,7 @@ from backend.core.db import (
     fetch_all_tasks,
     get_connection,
     persist_task_layout,
+    record_audit_log,
     row_to_template,
 )
 from backend.core.errors import AppError
@@ -484,7 +485,7 @@ def apply_template(
             start_date=start_d,
         )
 
-        group_id = f"g_{uuid.uuid4().hex[:8]}"
+        group_id = str(uuid.uuid4())
         children_spec = tpl["children"]
         unique_child_lanes = {int(c.get("lane_index", 0)) for c in children_spec}
         group_lanes = max(1, len(unique_child_lanes)) if children_spec else 1
@@ -540,7 +541,7 @@ def apply_template(
         created_ids = [group_id]
 
         for c in children_spec:
-            cid = f"t_{uuid.uuid4().hex[:8]}"
+            cid = str(uuid.uuid4())
             c_start = shift_working_days(placed_start, int(c["offset_working_days"]), holidays)
             c_owner = c.get("owner_id") if c.get("owner_id") in valid_user_ids else group_owner_id
             c_type = c.get("type_id") if c.get("type_id") in valid_type_ids else None
@@ -606,6 +607,15 @@ def apply_template(
         persist_task_layout(conn, active, now_iso)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "apply_template",
+            target_id=group_id,
+            target_name=group_name,
+            detail={"template_id": template_id, "count": len(created_ids)},
+        )
         conn.commit()
 
         all_tasks = fetch_all_tasks(conn)

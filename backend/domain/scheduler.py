@@ -341,9 +341,6 @@ def place_top(
             if not _fits_in_bucket(s, e, top_by_row.get(row_index, [])):
                 raise AppError(409, "TASK_OVERLAP", "Task overlaps an existing task on that row")
             return row_index, s
-        for r in range(0, max_row + 2):
-            if _fits_in_bucket(s, e, top_by_row.get(r, [])):
-                return r, s
         return max_row + 1, s
 
     base = next_working_day(anchor_date or date.today(), hset)
@@ -357,14 +354,7 @@ def place_top(
             cur = shift_working_days(cur, 1, hset)
         raise AppError(409, "TASK_OVERLAP", "No free slot available on that row within 365 working days")
 
-    # Prefer fitting at today's working day across rows 0..max_row+1 so new tasks stay visible near today.
-    cur = base
-    for _ in range(366):
-        e = end_date(cur, duration_days, hset)
-        for r in range(0, max_row + 2):
-            if _fits_in_bucket(cur, e, top_by_row.get(r, [])):
-                return r, cur
-        cur = shift_working_days(cur, 1, hset)
+    # Place newly created top-level tasks at the bottom of the board.
     return max_row + 1, base
 
 
@@ -395,7 +385,6 @@ def place_child(
             ln = int(t["lane_index"])
             max_lane = max(max_lane, ln)
             kids_by_lane.setdefault(ln, []).append(task_span(t, hset))
-    num_lanes = max(int(parent.get("lanes", 1)), max_lane + 1, 1)
 
     if start_date is not None:
         s = parse_date(start_date) if isinstance(start_date, str) else start_date
@@ -407,10 +396,7 @@ def place_child(
             if not _fits_in_bucket(s, e, kids_by_lane.get(lane_index, [])):
                 raise AppError(409, "TASK_OVERLAP", "Child task overlaps an existing task on that lane")
             return lane_index, s
-        for ln in range(0, num_lanes + 1):
-            if _fits_in_bucket(s, e, kids_by_lane.get(ln, [])):
-                return ln, s
-        return num_lanes, s
+        return max_lane + 1, s
 
     # Collect valid candidate working-day starts inside parent frame
     candidates: list[tuple[date, date]] = []
@@ -433,14 +419,8 @@ def place_child(
                 return lane_index, s
         raise AppError(409, "OUTSIDE_PARENT", "No free space on that lane inside parent group")
 
-    # Pack into existing lanes 0..num_lanes-1 first, else expand to num_lanes
-    for ln in range(0, num_lanes + 1):
-        bucket = kids_by_lane.get(ln, [])
-        for s, e in candidates:
-            if _fits_in_bucket(s, e, bucket):
-                return ln, s
-
-    raise AppError(409, "OUTSIDE_PARENT", "No space inside parent group")
+    # Place newly created child tasks at the bottom lane inside their parent group.
+    return max_lane + 1, candidates[0][0]
 
 
 def apply_move(

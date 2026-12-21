@@ -4,6 +4,7 @@ import { api } from '../core/api.js';
 import { endIso, parseIsoDay } from '../core/calendar.js';
 import {
   getKindLabel,
+  getLang,
   getStatusInfo,
   getTypeName,
   t,
@@ -241,6 +242,7 @@ export function openTaskModal({
   canEdit,
   isAdminUser = false,
   isArchived = false,
+  onClose,
   onSaved,
   onArchived,
   onUnarchived,
@@ -358,6 +360,25 @@ export function openTaskModal({
   }
   statusCol.appendChild(statusSelect);
   metaGrid.appendChild(statusCol);
+
+  const progressCol = el('div', 'form-row');
+  const progressAuto = isGroup && childTasks.length > 0;
+  progressCol.appendChild(
+    el(
+      'label',
+      'form-label',
+      progressAuto ? `${t('fieldProgress')} (${t('progressAutoHint')})` : t('fieldProgress')
+    )
+  );
+  const progressInput = el('input', 'form-input');
+  progressInput.type = 'number';
+  progressInput.min = '0';
+  progressInput.max = '100';
+  progressInput.step = '1';
+  progressInput.value = String(Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0))));
+  progressInput.disabled = !canEdit || progressAuto;
+  progressCol.appendChild(progressInput);
+  metaGrid.appendChild(progressCol);
 
   body.appendChild(metaGrid);
 
@@ -1016,7 +1037,7 @@ export function openTaskModal({
   dialog.append(header, form);
   overlay.appendChild(dialog);
 
-  const close = pushModal(overlay);
+  const close = pushModal(overlay, onClose);
   closeX.addEventListener('click', () => close());
 
   form.addEventListener('submit', async (e) => {
@@ -1071,6 +1092,10 @@ export function openTaskModal({
     };
     if (!isGroup && typeSelect) {
       payload.type_id = Number(typeSelect.value);
+    }
+    if (!progressAuto) {
+      const pVal = parseInt(progressInput.value, 10);
+      payload.progress = Number.isInteger(pVal) ? Math.max(0, Math.min(100, pVal)) : 0;
     }
     if (isGroup && shiftChildrenCheckbox) {
       payload.shift_children = shiftChildrenCheckbox.checked;
@@ -1193,6 +1218,7 @@ export function openAdminModal({
   currentUser,
   board,
   initialTab = 'users',
+  onLanguageChange,
   onBoardChanged,
   onBoardTasksUpdated,
   onRestored,
@@ -1217,6 +1243,8 @@ export function openAdminModal({
     { id: 'notifications', label: t('tabNotifications') },
     { id: 'archive', label: t('tabArchive') },
     { id: 'backup', label: t('tabBackup') },
+    { id: 'general', label: t('tabGeneral') },
+    { id: 'audit', label: t('tabAudit') },
   ];
 
   const tabContent = el('div', 'modal-body modal-tab-content');
@@ -1299,6 +1327,70 @@ export function openAdminModal({
       await renderArchiveTab();
     } else if (activeTab === 'backup') {
       await renderBackupTab();
+    } else if (activeTab === 'general') {
+      renderGeneralTab();
+    } else if (activeTab === 'audit') {
+      await renderAuditTab();
+    }
+  }
+
+  function renderGeneralTab() {
+    const row = el('div', 'form-row');
+    row.appendChild(el('label', 'form-label', t('labelLanguage')));
+    const wrap = el('div', 'lang-switch');
+    for (const [code, label] of [['ja', '日本語'], ['zh', '中文']]) {
+      const btn = el('button', `lang-btn${getLang() === code ? ' is-active' : ''}`, label);
+      btn.type = 'button';
+      btn.dataset.lang = code;
+      btn.addEventListener('click', () => {
+        onLanguageChange?.(code);
+        wrap.querySelectorAll('.lang-btn').forEach((b) => {
+          b.classList.toggle('is-active', b.dataset.lang === code);
+        });
+      });
+      wrap.appendChild(btn);
+    }
+    row.appendChild(wrap);
+    tabContent.appendChild(row);
+  }
+
+  async function renderAuditTab() {
+    try {
+      const res = await api.listAuditLogs(100);
+      const logs = res.logs || [];
+      if (logs.length === 0) {
+        tabContent.appendChild(el('div', 'empty-state', t('auditEmpty')));
+        return;
+      }
+      const tableWrap = el('div', 'admin-table-wrap');
+      const table = el('table', 'admin-table');
+      const thead = el('thead');
+      const hr = el('tr');
+      for (const lbl of [
+        t('auditTime'),
+        t('auditUser'),
+        t('auditIp'),
+        t('auditAction'),
+        t('auditTarget'),
+      ]) {
+        hr.appendChild(el('th', '', lbl));
+      }
+      thead.appendChild(hr);
+      const tbody = el('tbody');
+      for (const lg of logs) {
+        const tr = el('tr');
+        tr.appendChild(el('td', 'mono', String(lg.created_at || '').replace('T', ' ').slice(0, 19)));
+        tr.appendChild(el('td', '', lg.username || ''));
+        tr.appendChild(el('td', 'mono', lg.ip_address || '—'));
+        tr.appendChild(el('td', '', lg.action || ''));
+        tr.appendChild(el('td', '', lg.target_name || lg.target_id || ''));
+        tbody.appendChild(tr);
+      }
+      table.append(thead, tbody);
+      tableWrap.appendChild(table);
+      tabContent.appendChild(tableWrap);
+    } catch (err) {
+      setErr(err);
     }
   }
 

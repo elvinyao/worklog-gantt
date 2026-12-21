@@ -266,7 +266,7 @@ def materialize_recurring_rules(
                 # Skip occurrences that cannot fit inside a parent group's bounds
                 continue
 
-            task_id = f"t_{uuid.uuid4().hex[:8]}"
+            task_id = str(uuid.uuid4())
             new_task = {
                 "id": task_id,
                 "kind": "task",
@@ -275,6 +275,7 @@ def materialize_recurring_rules(
                 "type_id": rule["type_id"],
                 "owner_id": rule["owner_id"],
                 "status": "todo",
+                "progress": 0,
                 "note": rule["note"],
                 "start_date": start_d.isoformat(),
                 "duration_days": int(rule["duration_days"]),

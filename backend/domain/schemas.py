@@ -35,6 +35,14 @@ def validate_status(value: str) -> str:
     return value
 
 
+def validate_progress(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise AppError(400, "INVALID_INPUT", f"Progress must be an integer 0..100: {value!r}")
+    if value < 0 or value > 100:
+        raise AppError(400, "INVALID_INPUT", f"Progress must be between 0 and 100: {value!r}")
+    return value
+
+
 def validate_role(value: str) -> str:
     if value not in VALID_ROLES:
         raise AppError(400, "INVALID_INPUT", f"Invalid role: {value!r}")
@@ -220,6 +228,7 @@ class TaskCreateRequest(BaseModel):
     type_id: int | None = None
     owner_id: int
     status: str = "todo"
+    progress: Any = 0
     note: str = ""
     start_date: str | None = None
     duration_days: Any
@@ -238,6 +247,7 @@ class TaskPatchRequest(BaseModel):
     type_id: int | None = None
     owner_id: int | None = None
     status: str | None = None
+    progress: Any = None
     note: str | None = None
     start_date: str | None = None
     duration_days: Any = None

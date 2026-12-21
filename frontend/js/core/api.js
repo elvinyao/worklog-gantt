@@ -289,4 +289,8 @@ export const api = {
   backupDbUrl: () => '/api/backup/db',
   backupJsonUrl: () => '/api/backup/json',
   backupFileUrl: (filename) => `/api/backup/files/${encodeURIComponent(filename)}`,
+
+  // Audit Logs (Admin)
+  listAuditLogs: (limit = 100) =>
+    request(`/api/admin/audit-logs?limit=${encodeURIComponent(limit)}`),
 };

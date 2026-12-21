@@ -58,10 +58,20 @@ const COL_DEFAULTS = { task: 176, owner: 86, days: 62 };
 const COL_MINS = { task: 72, owner: 48, days: 44 };
 const COL_MAX = 640;
 
-function nextStatusValue(status) {
-  if (status === 'todo') return 'in_progress';
-  if (status === 'in_progress') return 'done';
-  return 'todo';
+function buildProgressBackground(progress) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
+  if (pct <= 0) {
+    return '#e2e8f0';
+  }
+  if (pct >= 100) {
+    return '#86efac';
+  }
+  return `linear-gradient(90deg, #93c5fd 0%, #60a5fa ${pct}%, #e2e8f0 ${pct}%, #e2e8f0 100%)`;
+}
+
+function getProgressTextColor(progress) {
+  const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
+  return pct >= 100 ? '#064e3b' : '#0f172a';
 }
 
 function getContrastTextColor(hex) {
@@ -1269,7 +1279,11 @@ export class GanttView {
     }
 
     this.render();
-    this.scrollToCenterDay(this.todayDay);
+    if (this.scale === 'day') {
+      this.scrollToDayWithOffset(this.todayDay, 7);
+    } else {
+      this.scrollToCenterDay(this.todayDay);
+    }
   }
 
   shiftViewportMonths(deltaMonths) {
@@ -1400,6 +1414,16 @@ export class GanttView {
     const col = findNearestColumnAtOrAfter(dayNum, this.visibleDays);
     const vp = this.dom.viewport;
     const targetX = col * this.dayWidth + this.dayWidth / 2 - vp.clientWidth / 2;
+    vp.scrollLeft = Math.max(0, Math.round(targetX));
+    this.dom.headWrap.scrollLeft = vp.scrollLeft;
+  }
+
+  scrollToDayWithOffset(dayNum, calendarDaysBefore = 7) {
+    if (!this.visibleDays.length) return;
+    const anchorDay = dayNum - calendarDaysBefore;
+    const col = findNearestColumnAtOrAfter(anchorDay, this.visibleDays);
+    const vp = this.dom.viewport;
+    const targetX = col * this.dayWidth;
     vp.scrollLeft = Math.max(0, Math.round(targetX));
     this.dom.headWrap.scrollLeft = vp.scrollLeft;
   }
@@ -2146,8 +2170,9 @@ export class GanttView {
           cDays.classList.add('is-multi');
         }
 
-        // Hover-revealed vertical drag grip on #LT rows (admin live mode)
+        // Vertical drag grip on #LT rows (shown when Edit Mode is ON)
         if (this.canEdit && rowItems.length > 0) {
+          cTask.classList.add('has-drag-grip');
           const grip = el('span', 'lt-drag-grip', '⋮⋮');
           grip.setAttribute('aria-hidden', 'true');
           grip.addEventListener('pointerdown', (e) => {
@@ -2216,7 +2241,6 @@ export class GanttView {
             nameBtn.title = `${status.icon} ${item.name} (${dayText})`;
 
             const stSpan = el('span', `status-icon status-${status.key}`, status.icon);
-            this._attachStatusCycle(stSpan, item);
             nameBtn.appendChild(stSpan);
             if (item.recurring_rule_id) {
               const rb = el('span', 'rec-badge', '↻');
@@ -2434,7 +2458,6 @@ export class GanttView {
         const dot = el('span', 'owner-dot');
         dot.style.backgroundColor = ownerColor;
         const stSpan = el('span', `status-icon status-${status.key}`, status.icon);
-        this._attachStatusCycle(stSpan, group);
         const titleSpan = el('span', 'g-group-title', group.name);
         head.append(dot, stSpan, titleSpan);
         if (widthPx >= 86) {
@@ -2566,7 +2589,6 @@ export class GanttView {
       `g-bar-status status-icon status-${status.key}`,
       status.icon
     );
-    this._attachStatusCycle(stSpan, group);
 
     if (isTiny) {
       content.appendChild(expBtn);
@@ -2610,8 +2632,8 @@ export class GanttView {
     const owner = this.userMap.get(task.owner_id);
     const ownerColor = owner?.color || '#64748b';
     const typeObj = this.typeMap.get(task.type_id);
-    const bgColor = typeObj?.color || '#94a3b8';
-    const fgColor = getContrastTextColor(bgColor);
+    const typeColor = typeObj?.color || '#94a3b8';
+    const progress = Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0)));
     const status = getStatusInfo(task.status);
     const dimmed = !this._isTaskMatchingFilter(task, childrenByParent);
     const isOverdue = task.status !== 'done' && e < this.todayDay;
@@ -2648,10 +2670,11 @@ export class GanttView {
     bar.style.top = `${topPx}px`;
     bar.style.width = `${widthPx}px`;
     bar.style.height = `${heightPx}px`;
-    bar.style.backgroundColor = bgColor;
-    bar.style.color = fgColor;
-    bar.style.borderLeftColor = ownerColor;
-    bar.title = this._formatTaskTooltip(task, e, owner, typeObj);
+    bar.style.background = buildProgressBackground(progress);
+    bar.style.color = getProgressTextColor(progress);
+    bar.style.border = `1.5px solid ${typeColor}`;
+    bar.style.borderLeft = `5px solid ${ownerColor}`;
+    bar.title = this._formatTaskTooltip(task, e, owner, typeObj, `${progress}%`);
 
     const content = el('div', 'g-bar-content');
     const stSpan = el(
@@ -2659,7 +2682,6 @@ export class GanttView {
       `g-bar-status status-icon status-${status.key}`,
       status.icon
     );
-    this._attachStatusCycle(stSpan, task);
 
     const hasLink = (task.custom_fields || []).some(
       (cf) => cf.type === 'url' && typeof cf.value === 'string' && cf.value.trim()

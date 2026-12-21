@@ -276,6 +276,7 @@ def export_full_json() -> dict[str, Any]:
                 "type_id": int(r["type_id"]) if r["type_id"] is not None else None,
                 "owner_id": int(r["owner_id"]),
                 "status": r["status"],
+                "progress": int(r["progress"]) if r["progress"] is not None else 0,
                 "note": r["note"],
                 "start_date": r["start_date"],
                 "duration_days": int(r["duration_days"]),
@@ -294,7 +295,7 @@ def export_full_json() -> dict[str, Any]:
             }
             for r in conn.execute(
                 """
-                SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
+                SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                        start_date, duration_days, row_index, lane_index, lanes,
                        archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                        reminder_enabled, reminder_note, custom_fields_json,
@@ -700,15 +701,21 @@ def restore_json_payload(
                         if isinstance(t.get("custom_fields_json"), str)
                         else json.dumps(t.get("custom_fields") or [], ensure_ascii=False)
                     )
+                    status_val = str(t.get("status") or "todo")
+                    raw_prog = t.get("progress")
+                    if raw_prog is None:
+                        prog_val = 100 if status_val == "done" else 0
+                    else:
+                        prog_val = max(0, min(100, int(raw_prog)))
                     conn.execute(
                         """
                         INSERT INTO tasks (
-                            id, kind, parent_id, name, type_id, owner_id, status, note,
+                            id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                             start_date, duration_days, row_index, lane_index, lanes,
                             archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                             reminder_enabled, reminder_note, custom_fields_json,
                             created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(t["id"]),
@@ -717,7 +724,8 @@ def restore_json_payload(
                             str(t["name"]),
                             int(t["type_id"]) if t.get("type_id") is not None else None,
                             int(t["owner_id"]),
-                            str(t.get("status") or "todo"),
+                            status_val,
+                            prog_val,
                             str(t.get("note") or ""),
                             str(t["start_date"]),
                             int(t["duration_days"]),

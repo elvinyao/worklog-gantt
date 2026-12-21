@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     type_id INTEGER NULL,
     owner_id INTEGER NOT NULL,
     status TEXT NOT NULL DEFAULT 'todo' CHECK (status IN ('todo', 'in_progress', 'done')),
+    progress INTEGER NOT NULL DEFAULT 0 CHECK (progress >= 0 AND progress <= 100),
     note TEXT NOT NULL DEFAULT '',
     start_date TEXT NOT NULL,
     duration_days INTEGER NOT NULL CHECK (duration_days >= 1),
@@ -173,10 +174,23 @@ CREATE TABLE IF NOT EXISTS notification_logs (
     sent_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NULL,
+    username TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_id TEXT NULL,
+    target_name TEXT NOT NULL DEFAULT '',
+    ip_address TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_date ON snapshots(snapshot_date DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_notif_logs_sent_at ON notification_logs(id DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(id DESC);
 """
 
 
@@ -209,6 +223,9 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN chat_handle TEXT NOT NULL DEFAULT ''")
 
     task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+    if "progress" not in task_cols:
+        conn.execute("ALTER TABLE tasks ADD COLUMN progress INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE tasks SET progress = 100 WHERE status = 'done'")
     for col_name, col_def in (
         ("archived_at", "TEXT NULL"),
         ("archive_batch_id", "TEXT NULL"),
@@ -297,6 +314,11 @@ def _parse_custom_fields_json(raw: str | None) -> list[dict[str, Any]]:
 
 def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
     keys = row.keys()
+    raw_progress = row["progress"] if ("progress" in keys and row["progress"] is not None) else None
+    if raw_progress is None:
+        progress = 100 if row["status"] == "done" else 0
+    else:
+        progress = max(0, min(100, int(raw_progress)))
     return {
         "id": row["id"],
         "kind": row["kind"],
@@ -305,6 +327,7 @@ def row_to_task(row: sqlite3.Row) -> dict[str, Any]:
         "type_id": int(row["type_id"]) if row["type_id"] is not None else None,
         "owner_id": int(row["owner_id"]),
         "status": row["status"],
+        "progress": progress,
         "note": row["note"],
         "start_date": row["start_date"],
         "duration_days": int(row["duration_days"]),
@@ -438,6 +461,84 @@ def row_to_notification_log(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def row_to_audit_log(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        detail = json.loads(row["detail_json"]) if row["detail_json"] else {}
+    except (ValueError, TypeError):
+        detail = {}
+    return {
+        "id": int(row["id"]),
+        "user_id": int(row["user_id"]) if row["user_id"] is not None else None,
+        "username": row["username"],
+        "action": row["action"],
+        "target_id": row["target_id"],
+        "target_name": row["target_name"],
+        "ip_address": row["ip_address"],
+        "detail": detail if isinstance(detail, dict) else {},
+        "created_at": row["created_at"],
+    }
+
+
+def extract_client_ip(request: Any | None) -> str:
+    if request is None:
+        return ""
+    headers = getattr(request, "headers", None)
+    if headers is not None:
+        xff = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
+        if isinstance(xff, str) and xff.strip():
+            return xff.split(",")[0].strip()
+    client = getattr(request, "client", None)
+    host = getattr(client, "host", None) if client is not None else None
+    return str(host) if host else ""
+
+
+def record_audit_log(
+    conn: sqlite3.Connection,
+    user: dict[str, Any] | None,
+    request: Any | None,
+    action: str,
+    *,
+    target_id: str | None = None,
+    target_name: str = "",
+    detail: dict[str, Any] | None = None,
+) -> None:
+    user_id = int(user["id"]) if (user and user.get("id") is not None) else None
+    username = str(user.get("display_name") or user.get("username") or "unknown") if user else "system"
+    ip_address = extract_client_ip(request)
+    conn.execute(
+        """
+        INSERT INTO audit_logs (
+            user_id, username, action, target_id, target_name, ip_address, detail_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            user_id,
+            username,
+            action,
+            target_id,
+            str(target_name or ""),
+            ip_address,
+            json.dumps(detail or {}, ensure_ascii=False),
+            now_iso_in_tz(),
+        ),
+    )
+
+
+def compute_group_progress(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Derive each parent group's progress as the simple integer average of its active children."""
+    children_by_parent: dict[str, list[int]] = {}
+    for t in tasks:
+        pid = t.get("parent_id")
+        if pid is not None:
+            children_by_parent.setdefault(str(pid), []).append(int(t.get("progress", 0)))
+    for t in tasks:
+        if t.get("kind") == "group":
+            vals = children_by_parent.get(str(t["id"]))
+            if vals:
+                t["progress"] = round(sum(vals) / len(vals))
+    return tasks
+
+
 def fetch_all_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT id, username, display_name, role, color, chat_handle FROM users ORDER BY id ASC"
@@ -456,7 +557,7 @@ def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Fetch all active (non-archived) tasks ordered deterministically."""
     rows = conn.execute(
         """
-        SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
+        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                start_date, duration_days, row_index, lane_index, lanes,
                recurring_rule_id, occurrence_date,
                reminder_enabled, reminder_note, custom_fields_json
@@ -466,13 +567,13 @@ def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                  row_index ASC, lane_index ASC, start_date ASC, id ASC
         """
     ).fetchall()
-    return [row_to_task(r) for r in rows]
+    return compute_group_progress([row_to_task(r) for r in rows])
 
 
 def fetch_archived_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT id, kind, parent_id, name, type_id, owner_id, status, note,
+        SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                start_date, duration_days, row_index, lane_index, lanes,
                recurring_rule_id, occurrence_date,
                reminder_enabled, reminder_note, custom_fields_json,
@@ -867,12 +968,14 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
     compact_board(seed_tasks)
 
     for t in seed_tasks:
+        default_prog = 100 if t["status"] == "done" else (50 if t["status"] == "in_progress" else 0)
+        prog = int(t.get("progress", default_prog))
         conn.execute(
             """
             INSERT INTO tasks (
-                id, kind, parent_id, name, type_id, owner_id, status, note,
+                id, kind, parent_id, name, type_id, owner_id, status, progress, note,
                 start_date, duration_days, row_index, lane_index, lanes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 t["id"],
@@ -882,6 +985,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
                 t["type_id"],
                 t["owner_id"],
                 t["status"],
+                prog,
                 t["note"],
                 t["start_date"],
                 t["duration_days"],

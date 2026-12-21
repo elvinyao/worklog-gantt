@@ -64,10 +64,12 @@ const state = {
   },
   snapshots: [],
   activeSnapshot: null, // null = live editing; object = read-only snapshot with payload
+  editMode: false, // default READ-ONLY after login; admin must manually toggle ON
   selectedTaskId: null,
   legendFilter: null, // null | { typeId: number|null, status: string|null, ownerId: number|null }
   showArchived: false,
   urlFiltersLoaded: false,
+  urlTaskOpened: false,
   scale:
     savedPrefs?.scale && ['day', 'week', 'month', 'quarter'].includes(savedPrefs.scale)
       ? savedPrefs.scale
@@ -109,7 +111,7 @@ function isAdmin() {
 }
 
 function canEditBoard() {
-  return isAdmin() && state.activeSnapshot === null;
+  return isAdmin() && state.editMode && state.activeSnapshot === null;
 }
 
 function getEffectiveBoard() {
@@ -497,10 +499,12 @@ function enterLoginScreen() {
   closeComboMenu(false);
   state.user = null;
   state.activeSnapshot = null;
+  state.editMode = false;
   state.selectedTaskId = null;
   state.legendFilter = null;
   state.showArchived = false;
   state.urlFiltersLoaded = false;
+  state.urlTaskOpened = false;
   state.suggestedTarget = null;
   // IMPORTANT: Do NOT touch window.location.search so shared filter URLs survive login!
   $('app-shell').hidden = true;
@@ -513,10 +517,12 @@ function enterLoginScreen() {
 async function enterAppShell(user) {
   state.user = user;
   state.activeSnapshot = null;
+  state.editMode = false;
   state.selectedTaskId = null;
   state.legendFilter = null;
   state.showArchived = false;
   state.urlFiltersLoaded = false;
+  state.urlTaskOpened = false;
   state.suggestedTarget = null;
   $('login-screen').hidden = true;
   $('app-shell').hidden = false;
@@ -581,6 +587,13 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
       requestAnimationFrame(() =>
         gantt.fitToday({ preserveSavedDayWidth: state.hasSavedDayWidth })
       );
+    }
+    if (!state.urlTaskOpened) {
+      state.urlTaskOpened = true;
+      const urlTaskId = parseTaskIdFromUrl();
+      if (urlTaskId) {
+        openDetailForTask(urlTaskId);
+      }
     }
   } catch (err) {
     handleApiError(err);
@@ -670,6 +683,17 @@ function renderHeader() {
   colorInput.title = t('myColorTooltip');
 
   $('btn-admin').hidden = !isAdmin();
+  const editWrap = $('edit-mode-wrap');
+  const editChk = $('chk-edit-mode');
+  const editLbl = $('edit-mode-label');
+  if (editWrap && editChk && editLbl) {
+    const showToggle = isAdmin();
+    editWrap.hidden = !showToggle;
+    editChk.checked = state.editMode && state.activeSnapshot === null;
+    editChk.disabled = state.activeSnapshot !== null;
+    editWrap.classList.toggle('is-active', editChk.checked);
+    editLbl.textContent = editChk.checked ? t('editModeOn') : t('editModeOff');
+  }
 }
 
 function renderSnapshotControls() {
@@ -1144,6 +1168,27 @@ function showArchiveUndoToast(archivedTask) {
   ]);
 }
 
+function parseTaskIdFromUrl() {
+  const params = new URLSearchParams(window.location.search);
+  const tid = (params.get('task') || '').trim();
+  return tid || null;
+}
+
+function syncTaskToUrl(taskId) {
+  const params = new URLSearchParams(window.location.search);
+  if (taskId) {
+    params.set('task', String(taskId));
+  } else {
+    params.delete('task');
+  }
+  const qs = params.toString();
+  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+  const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (nextUrl !== curUrl) {
+    window.history.replaceState(null, '', nextUrl);
+  }
+}
+
 function openDetailForTask(taskId) {
   const board = getEffectiveBoard();
   let task = board.tasks.find((item) => item.id === taskId);
@@ -1154,12 +1199,16 @@ function openDetailForTask(taskId) {
   }
   if (!task) return;
 
+  syncTaskToUrl(task.id);
   openTaskModal({
     task,
     board,
     canEdit: !isArchived && canEditBoard(),
     isAdminUser: isAdmin() && state.activeSnapshot === null,
     isArchived,
+    onClose: () => {
+      syncTaskToUrl(null);
+    },
     onSaved: (updatedTasks) => {
       state.board.tasks = updatedTasks;
       renderQuickAddControls();
@@ -1458,12 +1507,26 @@ function bindEvents() {
     openPasswordModal({ onToast: showToast });
   });
 
+  // Admin Edit Mode safety toggle (default OFF after login)
+  const chkEditMode = $('chk-edit-mode');
+  if (chkEditMode) {
+    chkEditMode.addEventListener('change', (e) => {
+      if (!isAdmin() || state.activeSnapshot !== null) {
+        e.target.checked = false;
+        return;
+      }
+      state.editMode = Boolean(e.target.checked);
+      renderAll();
+    });
+  }
+
   // Admin Settings Modal
   $('btn-admin').addEventListener('click', () => {
     if (!isAdmin()) return;
     openAdminModal({
       currentUser: state.user,
       board: state.board,
+      onLanguageChange: (lang) => switchLanguage(lang),
       onBoardChanged: () => loadBoardAndSnapshots({ fitToToday: false }),
       onBoardTasksUpdated: (tasks) => {
         if (Array.isArray(tasks)) {
@@ -1834,9 +1897,6 @@ async function bootstrap() {
       },
       onCommitMove: (movePayload, origTasks) => {
         handleCommitMove(movePayload, origTasks);
-      },
-      onCycleStatus: (taskId, nextStatus) => {
-        handleCycleStatus(taskId, nextStatus);
       },
       onRestoreSingleTask: (task) => {
         handleRestoreSingleTaskFromSnapshot(task);

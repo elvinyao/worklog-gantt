@@ -14,6 +14,7 @@ from backend.core.db import (
     fetch_all_task_types,
     fetch_all_users,
     get_connection,
+    row_to_audit_log,
     row_to_task_type,
     row_to_user,
 )
@@ -338,3 +339,21 @@ async def import_holidays_from_csv(
 @router.post("/holidays/sync-google")
 def sync_holidays_google(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     return sync_google_holidays()
+
+
+@router.get("/admin/audit-logs")
+def list_audit_logs(
+    limit: int = Query(default=100, ge=1, le=500),
+    _admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, user_id, username, action, target_id, target_name, ip_address, detail_json, created_at
+            FROM audit_logs
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+        return {"logs": [row_to_audit_log(r) for r in rows]}
