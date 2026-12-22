@@ -25,7 +25,9 @@ import {
 } from './ui/modals.js';
 
 const THEME_STORAGE_KEY = 'wbs_theme';
+const UI_SCALE_STORAGE_KEY = 'wbs_ui_scale';
 const VIEW_PREFS_STORAGE_KEY = 'wbs_view_prefs';
+const VALID_UI_SCALES = new Set(['compact', 'standard', 'large']);
 
 function loadViewPrefs() {
   try {
@@ -69,6 +71,7 @@ const state = {
   showArchived: false,
   urlFiltersLoaded: false,
   urlTaskOpened: false,
+  uiScale: 'standard',
   scale:
     savedPrefs?.scale && ['day', 'week', 'month', 'quarter'].includes(savedPrefs.scale)
       ? savedPrefs.scale
@@ -258,6 +261,34 @@ function initTheme() {
       window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     applyTheme(prefersDark ? 'dark' : 'light');
   }
+}
+
+function applyUiScale(scale) {
+  const next = VALID_UI_SCALES.has(scale) ? scale : 'standard';
+  state.uiScale = next;
+  document.documentElement.dataset.uiScale = next;
+  try {
+    localStorage.setItem(UI_SCALE_STORAGE_KEY, next);
+  } catch {
+    // ignore
+  }
+}
+
+function initUiScale() {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(UI_SCALE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  applyUiScale(VALID_UI_SCALES.has(saved) ? saved : 'standard');
+}
+
+function switchUiScale(scale) {
+  const next = VALID_UI_SCALES.has(scale) ? scale : 'standard';
+  if (next === state.uiScale) return;
+  applyUiScale(next);
+  gantt?.setUiScale(next);
 }
 
 function toggleTheme() {
@@ -1561,7 +1592,9 @@ function bindEvents() {
       currentUser: state.user,
       board: state.board,
       isAdminUser: isAdmin(),
+      uiScale: state.uiScale,
       onLanguageChange: (lang) => switchLanguage(lang),
+      onUiScaleChange: (scale) => switchUiScale(scale),
       onBoardChanged: () => loadBoardAndSnapshots({ fitToToday: false }),
       onBoardTasksUpdated: (tasks) => {
         if (Array.isArray(tasks)) {
@@ -1906,10 +1939,12 @@ function bindEvents() {
 // ---------------------------------------------------------------------------
 async function bootstrap() {
   initTheme();
+  initUiScale();
   applyI18nToStaticDom();
 
   gantt = new GanttView(
     {
+      initialUiScale: state.uiScale,
       workspace: $('WR'),
       ltHeadWrap: $('LT-head-wrap'),
       ltHead: $('LT-head'),

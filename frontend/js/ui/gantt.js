@@ -33,11 +33,60 @@ import {
   t,
 } from '../core/i18n.js';
 
-const SINGLE_ROW_H = 38;
-const GROUP_HEADER_H = 36;
-const LANE_H = 34;
-const GROUP_BOTTOM_H = 8;
-const SPARE_ROW_H = 10;
+const UI_SCALE_METRICS = {
+  compact: {
+    singleRowH: 38,
+    groupHeaderH: 36,
+    laneH: 34,
+    groupBottomH: 8,
+    spareRowH: 10,
+    barH: 26,
+    tempBarH: 28,
+    barPadY: 4,
+    tempPadY: 5,
+    collapsedBarH: 30,
+    archivedHeaderH: 32,
+    archivedRowH: 36,
+    dayDefaultWidth: 28,
+    colDefaults: { task: 176, owner: 86, days: 62 },
+  },
+  standard: {
+    singleRowH: 44,
+    groupHeaderH: 42,
+    laneH: 40,
+    groupBottomH: 10,
+    spareRowH: 10,
+    barH: 30,
+    tempBarH: 32,
+    barPadY: 5,
+    tempPadY: 6,
+    collapsedBarH: 34,
+    archivedHeaderH: 36,
+    archivedRowH: 42,
+    dayDefaultWidth: 34,
+    colDefaults: { task: 205, owner: 98, days: 70 },
+  },
+  large: {
+    singleRowH: 48,
+    groupHeaderH: 46,
+    laneH: 44,
+    groupBottomH: 10,
+    spareRowH: 12,
+    barH: 34,
+    tempBarH: 36,
+    barPadY: 5,
+    tempPadY: 6,
+    collapsedBarH: 38,
+    archivedHeaderH: 40,
+    archivedRowH: 46,
+    dayDefaultWidth: 38,
+    colDefaults: { task: 225, owner: 108, days: 76 },
+  },
+};
+
+function normalizeUiScale(scale) {
+  return UI_SCALE_METRICS[scale] ? scale : 'standard';
+}
 
 const ZOOM_STEPS = [18, 22, 26, 30, 36, 44, 54, 66, 84];
 const MIN_DAY_WIDTH = 16;
@@ -46,7 +95,7 @@ const DRAG_THRESHOLD_PX = 4;
 
 const SCALE_ORDER = ['quarter', 'month', 'week', 'day'];
 const SCALE_PRESETS = {
-  day: { defaultWidth: 28, rangeBefore: -3, rangeAfter: 4, extendMonths: 3 },
+  day: { defaultWidth: 34, rangeBefore: -3, rangeAfter: 4, extendMonths: 3 },
   week: { defaultWidth: 10, rangeBefore: -6, rangeAfter: 9, extendMonths: 6 },
   month: { defaultWidth: 3.5, rangeBefore: -12, rangeAfter: 18, extendMonths: 12 },
   quarter: { defaultWidth: 1.4, rangeBefore: -18, rangeAfter: 30, extendMonths: 18 },
@@ -55,7 +104,6 @@ const SCALE_PRESETS = {
 const COLLAPSE_STORAGE_KEY = 'wbs_collapsed_groups';
 const COLS_STORAGE_KEY = 'wbs_lt_cols';
 
-const COL_DEFAULTS = { task: 176, owner: 86, days: 62 };
 const COL_MINS = { task: 72, owner: 48, days: 44 };
 const COL_MAX = 640;
 
@@ -151,8 +199,9 @@ function saveCollapsedGroups(set) {
   }
 }
 
-function loadColWidths() {
-  const cols = { ...COL_DEFAULTS };
+function loadColWidths(defaults) {
+  const cols = { ...defaults };
+  let hasSaved = false;
   try {
     const raw = localStorage.getItem(COLS_STORAGE_KEY);
     if (raw) {
@@ -161,13 +210,14 @@ function loadColWidths() {
         const v = Number(parsed?.[k]);
         if (Number.isFinite(v)) {
           cols[k] = clamp(Math.round(v), COL_MINS[k], COL_MAX);
+          hasSaved = true;
         }
       }
     }
   } catch {
     // ignore
   }
-  return cols;
+  return { cols, hasSaved };
 }
 
 function saveColWidths(cols) {
@@ -202,9 +252,12 @@ export class GanttView {
     this.userMap = new Map();
     this.typeMap = new Map();
 
+    this.uiScale = normalizeUiScale(dom?.initialUiScale || callbacks?.initialUiScale);
+    this.metrics = UI_SCALE_METRICS[this.uiScale];
+
     this.scale = 'day';
-    this.dayScaleWidth = SCALE_PRESETS.day.defaultWidth;
-    this.dayWidth = SCALE_PRESETS.day.defaultWidth;
+    this.dayScaleWidth = this.metrics.dayDefaultWidth;
+    this.dayWidth = this.metrics.dayDefaultWidth;
     this.hideWeekends = true;
     this.hideHolidays = true;
     this.canEdit = false;
@@ -213,7 +266,9 @@ export class GanttView {
     this.legendFilter = null;
 
     this.collapsedGroups = loadCollapsedGroups();
-    this.colWidths = loadColWidths();
+    const loadedCols = loadColWidths(this.metrics.colDefaults);
+    this.colWidths = loadedCols.cols;
+    this.hasSavedColWidths = loadedCols.hasSaved;
     this.ltPanelWidth =
       this.colWidths.task + this.colWidths.owner + this.colWidths.days;
     this.reorderLineY = null;
@@ -313,6 +368,7 @@ export class GanttView {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onEnd);
       window.removeEventListener('pointercancel', onEnd);
+      this.hasSavedColWidths = true;
       saveColWidths(this.colWidths);
     };
 
@@ -364,6 +420,7 @@ export class GanttView {
       this.colWidths.task + this.colWidths.owner + this.colWidths.days;
     this.ltPanelWidth = clamp(totalCols, 160, this._getMaxPanelWidth());
     this._applyColumnWidths();
+    this.hasSavedColWidths = true;
     saveColWidths(this.colWidths);
   }
 
@@ -1045,16 +1102,16 @@ export class GanttView {
         if (!parentRow || parentRow.lanesCount <= 1) return;
         const n = parentRow.lanesCount;
         const origIdx = drag.origTask.lane_index;
-        const lanesTopY = parentRow.y + GROUP_HEADER_H;
+        const lanesTopY = parentRow.y + this.metrics.groupHeaderH;
 
         let insertSlot = n;
         for (let i = 0; i < n; i++) {
-          if (relY < lanesTopY + (i + 0.5) * LANE_H) {
+          if (relY < lanesTopY + (i + 0.5) * this.metrics.laneH) {
             insertSlot = i;
             break;
           }
         }
-        const lineY = lanesTopY + insertSlot * LANE_H - 1;
+        const lineY = lanesTopY + insertSlot * this.metrics.laneH - 1;
         const targetIndex =
           insertSlot === origIdx || insertSlot === origIdx + 1
             ? origIdx
@@ -1125,14 +1182,14 @@ export class GanttView {
           r.groups.some((g) => g.id === drag.origTask.parent_id)
         );
         if (parentRow && parentRow.lanesCount > 0) {
-          const lanesTopY = parentRow.y + GROUP_HEADER_H;
-          const baseLanesBottomY = lanesTopY + parentRow.lanesCount * LANE_H;
-          const rawLane = Math.floor((relY - lanesTopY) / LANE_H);
+          const lanesTopY = parentRow.y + this.metrics.groupHeaderH;
+          const baseLanesBottomY = lanesTopY + parentRow.lanesCount * this.metrics.laneH;
+          const rawLane = Math.floor((relY - lanesTopY) / this.metrics.laneH);
 
           // Open spare child lane ONLY when pointer enters the bottom of this parent
           const pointerInsideParentBottom =
-            relY >= baseLanesBottomY - LANE_H * 0.3 &&
-            relY <= parentRow.y + parentRow.height + LANE_H;
+            relY >= baseLanesBottomY - this.metrics.laneH * 0.3 &&
+            relY <= parentRow.y + parentRow.height + this.metrics.laneH;
 
           const siblings = drag.origTasks.filter(
             (item) => item.parent_id === drag.origTask.parent_id
@@ -1359,6 +1416,28 @@ export class GanttView {
     const preset = SCALE_PRESETS[this.scale];
     this.rangeStart = addMonthsDay(this.todayDay, preset.rangeBefore);
     this.rangeEnd = addMonthsDay(this.todayDay, preset.rangeAfter);
+  }
+
+  setUiScale(scale) {
+    const next = normalizeUiScale(scale);
+    if (next === this.uiScale) return;
+    const centerDay = this.getViewportCenterDay();
+    this.uiScale = next;
+    this.metrics = UI_SCALE_METRICS[next];
+    if (this.scale === 'day') {
+      this.dayScaleWidth = this.metrics.dayDefaultWidth;
+      this.dayWidth = this.metrics.dayDefaultWidth;
+    }
+    if (!this.hasSavedColWidths) {
+      this.colWidths = { ...this.metrics.colDefaults };
+      this.ltPanelWidth =
+        this.colWidths.task + this.colWidths.owner + this.colWidths.days;
+      this._applyColumnWidths();
+    }
+    this.render();
+    if (centerDay !== null) {
+      this.scrollToCenterDay(centerDay);
+    }
   }
 
   setScale(nextScale) {
@@ -1985,14 +2064,14 @@ export class GanttView {
           kind: 'temp',
           bandKey: `r:${r}`,
           y: currentY,
-          height: SINGLE_ROW_H,
+          height: this.metrics.singleRowH,
           rowIndex: r,
           tasks: tempTasks,
         };
         rows.push({
           rowIndex: r,
           y: currentY,
-          height: SINGLE_ROW_H,
+          height: this.metrics.singleRowH,
           hasGroup: false,
           hasExpandedGroup: false,
           isSpareRow: false,
@@ -2003,13 +2082,13 @@ export class GanttView {
           lanesCount: 0,
           bands: [band],
         });
-        currentY += SINGLE_ROW_H;
+        currentY += this.metrics.singleRowH;
       } else if (expandedGroups.length === 0) {
         const band = {
           kind: 'group-collapsed',
           bandKey: `r:${r}`,
           y: currentY,
-          height: SINGLE_ROW_H,
+          height: this.metrics.singleRowH,
           rowIndex: r,
           groups,
           tempTasks,
@@ -2017,7 +2096,7 @@ export class GanttView {
         rows.push({
           rowIndex: r,
           y: currentY,
-          height: SINGLE_ROW_H,
+          height: this.metrics.singleRowH,
           hasGroup: true,
           hasExpandedGroup: false,
           isSpareRow: false,
@@ -2028,7 +2107,7 @@ export class GanttView {
           lanesCount: 0,
           bands: [band],
         });
-        currentY += SINGLE_ROW_H;
+        currentY += this.metrics.singleRowH;
       } else {
         let maxLanes = 1;
         for (const g of expandedGroups) {
@@ -2049,13 +2128,13 @@ export class GanttView {
           kind: 'group-header',
           bandKey: `r:${r}:h`,
           y: currentY,
-          height: GROUP_HEADER_H,
+          height: this.metrics.groupHeaderH,
           rowIndex: r,
           groups,
           tempTasks,
         });
 
-        let laneY = currentY + GROUP_HEADER_H;
+        let laneY = currentY + this.metrics.groupHeaderH;
         for (let l = 0; l < maxLanes; l++) {
           const laneKids = [];
           for (const g of expandedGroups) {
@@ -2075,24 +2154,27 @@ export class GanttView {
             kind: isDropLane ? 'drop-lane' : 'lane',
             bandKey: `r:${r}:l:${l}`,
             y: laneY,
-            height: LANE_H,
+            height: this.metrics.laneH,
             rowIndex: r,
             laneIndex: l,
             groups: expandedGroups,
             tasks: laneKids,
           });
-          laneY += LANE_H;
+          laneY += this.metrics.laneH;
         }
 
         bands.push({
           kind: 'group-bottom',
           bandKey: null,
           y: laneY,
-          height: GROUP_BOTTOM_H,
+          height: this.metrics.groupBottomH,
           rowIndex: r,
         });
 
-        const totalH = GROUP_HEADER_H + maxLanes * LANE_H + GROUP_BOTTOM_H;
+        const totalH =
+          this.metrics.groupHeaderH +
+          maxLanes * this.metrics.laneH +
+          this.metrics.groupBottomH;
         rows.push({
           rowIndex: r,
           y: currentY,
@@ -2111,21 +2193,21 @@ export class GanttView {
       }
     }
 
-    // Persistent slim 10px spare bottom strip (zero-jump top-level drop target)
+    // Persistent slim spare bottom strip (zero-jump top-level drop target)
     if (this.canEdit && sortedRows.length > 0) {
       const nextRow = sortedRows[sortedRows.length - 1] + 1;
       const spareBand = {
         kind: 'spare-row',
         bandKey: 'spare:top',
         y: currentY,
-        height: SPARE_ROW_H,
+        height: this.metrics.spareRowH,
         rowIndex: nextRow,
         tasks: [],
       };
       rows.push({
         rowIndex: nextRow,
         y: currentY,
-        height: SPARE_ROW_H,
+        height: this.metrics.spareRowH,
         hasGroup: false,
         hasExpandedGroup: false,
         isSpareRow: true,
@@ -2136,7 +2218,7 @@ export class GanttView {
         lanesCount: 0,
         bands: [spareBand],
       });
-      currentY += SPARE_ROW_H;
+      currentY += this.metrics.spareRowH;
     }
 
     // Bottom read-only Archived section (when archived filter toggle is ON)
@@ -2146,13 +2228,13 @@ export class GanttView {
         kind: 'archived-header',
         bandKey: 'arch:header',
         y: currentY,
-        height: 28,
+        height: this.metrics.archivedHeaderH,
         count: archivedList.length,
       };
       rows.push({
         rowIndex: -1,
         y: currentY,
-        height: 28,
+        height: this.metrics.archivedHeaderH,
         hasGroup: false,
         hasExpandedGroup: false,
         isSpareRow: false,
@@ -2165,20 +2247,20 @@ export class GanttView {
         lanesCount: 0,
         bands: [headerBand],
       });
-      currentY += 28;
+      currentY += this.metrics.archivedHeaderH;
 
       for (const aTask of archivedList) {
         const archBand = {
           kind: 'archived-row',
           bandKey: `arch:${aTask.id}`,
           y: currentY,
-          height: SINGLE_ROW_H,
+          height: this.metrics.archivedRowH,
           task: aTask,
         };
         rows.push({
           rowIndex: -1,
           y: currentY,
-          height: SINGLE_ROW_H,
+          height: this.metrics.archivedRowH,
           hasGroup: false,
           hasExpandedGroup: false,
           isSpareRow: false,
@@ -2191,7 +2273,7 @@ export class GanttView {
           lanesCount: 0,
           bands: [archBand],
         });
-        currentY += SINGLE_ROW_H;
+        currentY += this.metrics.archivedRowH;
       }
     }
 
@@ -2663,8 +2745,8 @@ export class GanttView {
           16,
           Math.round(span.colSpan * this.dayWidth) - 2
         );
-        const topPx = row.y + 4;
-        const heightPx = Math.max(54, row.height - GROUP_BOTTOM_H - 2);
+        const topPx = row.y + this.metrics.barPadY;
+        const heightPx = Math.max(54, row.height - this.metrics.groupBottomH - 2);
 
         frame.style.left = `${leftPx}px`;
         frame.style.width = `${widthPx}px`;
@@ -2703,18 +2785,33 @@ export class GanttView {
             const guide = this._createMilestoneGuide(child, topPx, heightPx);
             if (guide) tasksLayer.appendChild(guide);
           }
-          const barY = row.y + GROUP_HEADER_H + child.lane_index * LANE_H + 4;
-          const barEl = this._createTaskBar(child, barY, 26, childrenByParent);
+          const barY =
+            row.y +
+            this.metrics.groupHeaderH +
+            child.lane_index * this.metrics.laneH +
+            this.metrics.barPadY;
+          const barEl = this._createTaskBar(
+            child,
+            barY,
+            this.metrics.barH,
+            childrenByParent
+          );
           if (barEl) tasksLayer.appendChild(barEl);
         }
       }
 
       // Collapsed groups
       for (const group of row.collapsedGroups) {
+        const collapsedY =
+          row.y +
+          Math.max(
+            2,
+            Math.round((this.metrics.singleRowH - this.metrics.collapsedBarH) / 2)
+          );
         const barEl = this._createCollapsedGroupBar(
           group,
-          row.y + 5,
-          28,
+          collapsedY,
+          this.metrics.collapsedBarH,
           childrenByParent
         );
         if (barEl) tasksLayer.appendChild(barEl);
@@ -2726,17 +2823,28 @@ export class GanttView {
           const guide = this._createMilestoneGuide(temp, row.y, row.height);
           if (guide) tasksLayer.appendChild(guide);
         }
-        const barY = row.y + 5;
-        const barEl = this._createTaskBar(temp, barY, 28, childrenByParent);
+        const barY = row.y + this.metrics.tempPadY;
+        const barEl = this._createTaskBar(
+          temp,
+          barY,
+          this.metrics.tempBarH,
+          childrenByParent
+        );
         if (barEl) tasksLayer.appendChild(barEl);
       }
 
       // Read-only hatched archived task bar
       if (row.archivedTask) {
+        const archY =
+          row.y +
+          Math.max(
+            2,
+            Math.round((this.metrics.archivedRowH - this.metrics.tempBarH) / 2)
+          );
         const barEl = this._createArchivedBar(
           row.archivedTask,
-          row.y + 5,
-          28,
+          archY,
+          this.metrics.tempBarH,
           childrenByParent
         );
         if (barEl) tasksLayer.appendChild(barEl);

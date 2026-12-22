@@ -1278,7 +1278,9 @@ export function openAdminModal({
   board,
   isAdminUser = true,
   initialTab = null,
+  uiScale = 'standard',
   onLanguageChange,
+  onUiScaleChange,
   onBoardChanged,
   onBoardTasksUpdated,
   onRestored,
@@ -1468,9 +1470,9 @@ export function openAdminModal({
   }
 
   function renderGeneralTab() {
-    const card = el('div', 'settings-row-card');
-    card.appendChild(el('span', 'settings-form-title', t('labelLanguage')));
-    const wrap = el('div', 'lang-switch');
+    const langCard = el('div', 'settings-row-card');
+    langCard.appendChild(el('span', 'settings-form-title', t('labelLanguage')));
+    const langWrap = el('div', 'lang-switch');
     for (const [code, label] of [['ja', '日本語'], ['zh', '中文']]) {
       const btn = el('button', `lang-btn${getLang() === code ? ' is-active' : ''}`, label);
       btn.type = 'button';
@@ -1484,17 +1486,51 @@ export function openAdminModal({
           board,
           isAdminUser,
           initialTab: 'general',
+          uiScale,
           onLanguageChange,
+          onUiScaleChange,
           onBoardChanged,
           onBoardTasksUpdated,
           onRestored,
           onToast,
         });
       });
-      wrap.appendChild(btn);
+      langWrap.appendChild(btn);
     }
-    card.appendChild(wrap);
-    tabContent.appendChild(card);
+    langCard.appendChild(langWrap);
+    tabContent.appendChild(langCard);
+
+    const sizeCard = el('div', 'settings-row-card');
+    sizeCard.appendChild(el('span', 'settings-form-title', t('labelDisplaySize')));
+    const sizeWrap = el('div', 'scale-switch ui-scale-switch');
+    const sizeOpts = [
+      ['compact', t('uiScaleCompact')],
+      ['standard', t('uiScaleStandard')],
+      ['large', t('uiScaleLarge')],
+    ];
+    for (const [key, label] of sizeOpts) {
+      const btn = el(
+        'button',
+        `scale-btn ui-scale-btn${uiScale === key ? ' is-active' : ''}`,
+        label
+      );
+      btn.type = 'button';
+      btn.dataset.uiScale = key;
+      btn.setAttribute('aria-pressed', String(uiScale === key));
+      btn.addEventListener('click', () => {
+        if (uiScale === key) return;
+        uiScale = key;
+        sizeWrap.querySelectorAll('.ui-scale-btn').forEach((node) => {
+          const active = node.dataset.uiScale === key;
+          node.classList.toggle('is-active', active);
+          node.setAttribute('aria-pressed', String(active));
+        });
+        onUiScaleChange?.(key);
+      });
+      sizeWrap.appendChild(btn);
+    }
+    sizeCard.appendChild(sizeWrap);
+    tabContent.appendChild(sizeCard);
   }
 
   function renderPasswordTab() {
