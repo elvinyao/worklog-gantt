@@ -3856,7 +3856,6 @@ function buildReportText(board, { format, includeDone, includeCustom, filteredOn
     return sShort === eShort ? `[${sShort}]` : `[${sShort} - ${eShort}]`;
   };
   const formatTaskTitle = (item) => (item.is_milestone ? `🚩 ${item.name}` : item.name);
-  const formatPct = (item) => `${Math.max(0, Math.min(100, Math.round(Number(item.progress) || 0)))}%`;
 
   const formatCustomFieldLines = (item, isWiki, indentText) => {
     if (!includeCustom) return [];
@@ -3903,18 +3902,16 @@ function buildReportText(board, { format, includeDone, includeCustom, filteredOn
     const gSym = reportStatusSymbol(g.status);
     const gOwner = formatOwner(g.owner_id);
     const gSpan = formatSpanBracket(g);
-    const gPct = formatPct(g);
     const gTitle = isWiki ? `*${g.name}*` : g.name;
-    detailLines.push(`${gSym}${gTitle}  ${gSpan} ${gPct}${gOwner ? ` ${gOwner}` : ''}`);
+    detailLines.push(`${gSym} ${gTitle}   ${gSpan}${gOwner ? `   ${gOwner}` : ''}`);
     detailLines.push(...formatCustomFieldLines(g, isWiki, '    '));
 
     for (const c of visKids) {
       const cSym = reportStatusSymbol(c.status);
       const cOwner = formatOwner(c.owner_id);
       const cSpan = formatSpanBracket(c);
-      const cPct = formatPct(c);
       detailLines.push(
-        `  ┗${cSym}${formatTaskTitle(c)}  ${cSpan} ${cPct}${cOwner ? ` ${cOwner}` : ''}`
+        `  ┗ ${cSym} ${formatTaskTitle(c)}   ${cSpan}${cOwner ? `   ${cOwner}` : ''}`
       );
       detailLines.push(...formatCustomFieldLines(c, isWiki, '      '));
     }
@@ -3932,9 +3929,8 @@ function buildReportText(board, { format, includeDone, includeCustom, filteredOn
       const sym = reportStatusSymbol(item.status);
       const owner = formatOwner(item.owner_id);
       const span = formatSpanBracket(item);
-      const pct = formatPct(item);
       detailLines.push(
-        `  ┗${sym}${formatTaskTitle(item)}  ${span} ${pct}${owner ? ` ${owner}` : ''}`
+        `  ┗ ${sym} ${formatTaskTitle(item)}   ${span}${owner ? `   ${owner}` : ''}`
       );
       detailLines.push(...formatCustomFieldLines(item, isWiki, '      '));
     }
@@ -3944,15 +3940,6 @@ function buildReportText(board, { format, includeDone, includeCustom, filteredOn
     detailLines.pop();
   }
 
-  const avgPct =
-    summaryPool.length > 0
-      ? Math.round(
-          summaryPool.reduce(
-            (sum, x) => sum + Math.max(0, Math.min(100, Math.round(Number(x.progress) || 0))),
-            0
-          ) / summaryPool.length
-        )
-      : 0;
   const doneCnt = summaryPool.filter((x) => x.status === 'done').length;
   const progCnt = summaryPool.filter((x) => x.status === 'in_progress').length;
   const todoCnt = summaryPool.length - doneCnt - progCnt;
@@ -3960,7 +3947,6 @@ function buildReportText(board, { format, includeDone, includeCustom, filteredOn
   const lines = [
     t('reportOverviewHeading'),
     t('reportOverallSummary', {
-      pct: avgPct,
       done: doneCnt,
       inProgress: progCnt,
       todo: todoCnt,
