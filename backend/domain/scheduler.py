@@ -442,7 +442,7 @@ def place_child(
         if anchor <= candidates[0][0]:
             ordered_candidates = candidates
         elif anchor >= candidates[-1][0]:
-            ordered_candidates = [candidates[-1], *candidates[:-1]]
+            ordered_candidates = list(reversed(candidates))
         else:
             split_idx = next(
                 (i for i, (s, _) in enumerate(candidates) if s >= anchor),

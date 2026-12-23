@@ -28,6 +28,12 @@ from backend.domain.scheduler import compact_board, prev_working_day, shift_work
 DB_LOCK = threading.RLock()
 _INITIALIZED_PATHS: set[Path] = set()
 
+_LEGACY_DEFAULT_REMINDER_TEMPLATE = (
+    "**[{event}] {task_name}**\n"
+    "親タスク: {parent_name} | 担当: {owner_mention} | 期間: {start_date} 〜 {end_date}"
+    "{reminder_note_line}{links_line}"
+)
+
 DEFAULT_REMINDER_TEMPLATE = (
     "**[{event}] {task_name}**\n"
     "親タスク: {parent_info} | 担当: {owner_mention} | 期間: {start_date} 〜 {end_date} | 進捗: {progress}"
@@ -272,6 +278,14 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     )
     conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
     ensure_default_notification_channel(conn)
+    conn.execute(
+        """
+        UPDATE notification_channels
+        SET template_text = ?
+        WHERE id = 'default_mattermost' AND template_text = ?
+        """,
+        (DEFAULT_REMINDER_TEMPLATE, _LEGACY_DEFAULT_REMINDER_TEMPLATE),
+    )
     sync_parent_progress(conn)
 
 

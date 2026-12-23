@@ -2,6 +2,7 @@
 
 import { api } from '../core/api.js';
 import { endIso, parseIsoDay } from '../core/calendar.js';
+import { buildReportText } from '../core/report.js';
 import {
   getKindLabel,
   getLang,
@@ -3168,6 +3169,20 @@ async function renderTemplatesPanel(
           c.lane_index = parseInt(cLane.value, 10) || 0;
         });
 
+        const cMsWrap = el('label', 'tb-check tpl-ms-check');
+        cMsWrap.title = t('milestoneLabel');
+        const cMs = el('input');
+        cMs.type = 'checkbox';
+        cMs.checked = Boolean(c.is_milestone);
+        cMs.addEventListener('change', () => {
+          c.is_milestone = cMs.checked;
+          if (c.is_milestone) {
+            c.duration_days = 1;
+            cDur.value = '1';
+          }
+        });
+        cMsWrap.append(cMs, el('span', '', '🚩'));
+
         const rmBtn = el('button', 'icon-btn icon-btn-sm', '×');
         rmBtn.type = 'button';
         rmBtn.addEventListener('click', () => {
@@ -3175,7 +3190,7 @@ async function renderTemplatesPanel(
           renderChildrenRows();
         });
 
-        row.append(cName, cType, cOwner, cOff, cDur, cLane, rmBtn);
+        row.append(cName, cType, cOwner, cOff, cDur, cLane, cMsWrap, rmBtn);
         childList.appendChild(row);
       });
     };
@@ -3193,6 +3208,7 @@ async function renderTemplatesPanel(
         offset_working_days: 0,
         duration_days: 2,
         lane_index: draft.children.length,
+        is_milestone: false,
         note: '',
       });
       renderChildrenRows();
@@ -3229,7 +3245,11 @@ async function renderTemplatesPanel(
           offset_working_days: parseInt(c.offset_working_days, 10) || 0,
           duration_days: parseInt(c.duration_days, 10) || 1,
           lane_index: parseInt(c.lane_index, 10) || 0,
+          is_milestone: Boolean(c.is_milestone),
           note: c.note || '',
+          reminder_enabled: c.reminder_enabled !== undefined ? Boolean(c.reminder_enabled) : true,
+          reminder_note: c.reminder_note || '',
+          custom_fields: Array.isArray(c.custom_fields) ? c.custom_fields : [],
         })),
       };
       saveBtn.disabled = true;
@@ -3780,184 +3800,6 @@ export function openRecurringModal({ board, currentUser, onBoardTasksUpdated, on
 // ---------------------------------------------------------------------------
 // 7. Confluence / Text Report Export Modal (Accessible to ALL Logged-In Users)
 // ---------------------------------------------------------------------------
-function reportStatusSymbol(status) {
-  if (status === 'done') return '■';
-  if (status === 'in_progress') return '◆';
-  return '◇';
-}
-
-function formatShortDate(iso) {
-  if (!iso || typeof iso !== 'string') return '';
-  const parts = iso.split('-');
-  if (parts.length === 3) {
-    return `${parts[1]}/${parts[2]}`;
-  }
-  return iso;
-}
-
-function buildReportText(board, { format, includeDone, includeCustom, filteredOnly, filter }) {
-  const holidaySet = new Set(board.holidays || []);
-  const userMap = new Map((board.users || []).map((u) => [u.id, u]));
-  const tasks = board.tasks || [];
-
-  const childrenByParent = new Map();
-  for (const item of tasks) {
-    if (item.parent_id) {
-      if (!childrenByParent.has(item.parent_id)) {
-        childrenByParent.set(item.parent_id, []);
-      }
-      childrenByParent.get(item.parent_id).push(item);
-    }
-  }
-
-  const hasFilter =
-    filteredOnly &&
-    filter &&
-    ((filter.typeId !== null && filter.typeId !== undefined) ||
-      Boolean(filter.status) ||
-      (filter.ownerId !== null && filter.ownerId !== undefined));
-
-  const leafMatchesFilter = (item) => {
-    if (!hasFilter) return true;
-    if (filter.typeId !== null && filter.typeId !== undefined && item.type_id !== filter.typeId) {
-      return false;
-    }
-    if (filter.status && item.status !== filter.status) return false;
-    if (filter.ownerId !== null && filter.ownerId !== undefined && item.owner_id !== filter.ownerId) {
-      return false;
-    }
-    return true;
-  };
-
-  const leafVisible = (item) => {
-    if (!includeDone && item.status === 'done') return false;
-    return leafMatchesFilter(item);
-  };
-
-  const groupMatchesSelf = (g) => {
-    if (!includeDone && g.status === 'done') return false;
-    if (!hasFilter) return true;
-    if (filter.typeId !== null && filter.typeId !== undefined) return false;
-    if (filter.status && g.status !== filter.status) return false;
-    if (filter.ownerId !== null && filter.ownerId !== undefined && g.owner_id !== filter.ownerId) {
-      return false;
-    }
-    return true;
-  };
-
-  const formatOwner = (ownerId) => {
-    const u = userMap.get(ownerId);
-    return u?.display_name || u?.username || '';
-  };
-  const formatSpanBracket = (item) => {
-    const end = endIso(item.start_date, item.duration_days, holidaySet) || item.start_date;
-    const sShort = formatShortDate(item.start_date);
-    const eShort = formatShortDate(end);
-    return sShort === eShort ? `[${sShort}]` : `[${sShort} - ${eShort}]`;
-  };
-  const formatTaskTitle = (item) => (item.is_milestone ? `🚩 ${item.name}` : item.name);
-
-  const formatCustomFieldLines = (item, isWiki, indentText) => {
-    if (!includeCustom) return [];
-    const out = [];
-    for (const cf of item.custom_fields || []) {
-      const val = (cf.value || '').trim();
-      if (!val) continue;
-      const lbl = (cf.label || cf.type || '').trim();
-      if (isWiki && cf.type === 'url' && /^https?:\/\//i.test(val)) {
-        out.push(`${indentText}- [${lbl || val}|${val}]`);
-      } else {
-        out.push(`${indentText}- ${lbl ? `${lbl}: ` : ''}${val}`);
-      }
-    }
-    return out;
-  };
-
-  const groups = tasks
-    .filter((x) => x.kind === 'group' && !x.parent_id)
-    .sort((a, b) => a.row_index - b.row_index || a.start_date.localeCompare(b.start_date));
-
-  const temps = tasks
-    .filter((x) => x.kind !== 'group' && !x.parent_id)
-    .sort((a, b) => a.row_index - b.row_index || a.start_date.localeCompare(b.start_date));
-
-  const isWiki = format === 'wiki';
-  const detailLines = [];
-  const summaryPool = [];
-
-  for (const g of groups) {
-    const allKids = (childrenByParent.get(g.id) || []).sort(
-      (a, b) => a.lane_index - b.lane_index || a.start_date.localeCompare(b.start_date)
-    );
-    const visKids = allKids.filter(leafVisible);
-    const showGroup = visKids.length > 0 || groupMatchesSelf(g);
-    if (!showGroup) continue;
-
-    if (visKids.length > 0) {
-      summaryPool.push(...visKids);
-    } else {
-      summaryPool.push(g);
-    }
-
-    const gSym = reportStatusSymbol(g.status);
-    const gOwner = formatOwner(g.owner_id);
-    const gSpan = formatSpanBracket(g);
-    const gTitle = isWiki ? `*${g.name}*` : g.name;
-    detailLines.push(`${gSym} ${gTitle}   ${gSpan}${gOwner ? `   ${gOwner}` : ''}`);
-    detailLines.push(...formatCustomFieldLines(g, isWiki, '    '));
-
-    for (const c of visKids) {
-      const cSym = reportStatusSymbol(c.status);
-      const cOwner = formatOwner(c.owner_id);
-      const cSpan = formatSpanBracket(c);
-      detailLines.push(
-        `  ┗ ${cSym} ${formatTaskTitle(c)}   ${cSpan}${cOwner ? `   ${cOwner}` : ''}`
-      );
-      detailLines.push(...formatCustomFieldLines(c, isWiki, '      '));
-    }
-    detailLines.push('');
-  }
-
-  const visTemps = temps.filter(leafVisible);
-  if (visTemps.length > 0) {
-    summaryPool.push(...visTemps);
-    if (detailLines.length > 0 && detailLines[detailLines.length - 1] !== '') {
-      detailLines.push('');
-    }
-    detailLines.push(t('reportTempSection'));
-    for (const item of visTemps) {
-      const sym = reportStatusSymbol(item.status);
-      const owner = formatOwner(item.owner_id);
-      const span = formatSpanBracket(item);
-      detailLines.push(
-        `  ┗ ${sym} ${formatTaskTitle(item)}   ${span}${owner ? `   ${owner}` : ''}`
-      );
-      detailLines.push(...formatCustomFieldLines(item, isWiki, '      '));
-    }
-  }
-
-  while (detailLines.length > 0 && detailLines[detailLines.length - 1] === '') {
-    detailLines.pop();
-  }
-
-  const doneCnt = summaryPool.filter((x) => x.status === 'done').length;
-  const progCnt = summaryPool.filter((x) => x.status === 'in_progress').length;
-  const todoCnt = summaryPool.length - doneCnt - progCnt;
-
-  const lines = [
-    t('reportOverviewHeading'),
-    t('reportOverallSummary', {
-      done: doneCnt,
-      inProgress: progCnt,
-      todo: todoCnt,
-    }),
-    '',
-    t('reportDetailHeading'),
-    ...detailLines,
-  ];
-  return lines.join('\n');
-}
-
 export function openReportModal({ board, activeFilter, onToast }) {
   const overlay = el('div', 'modal-overlay');
   const dialog = el('div', 'modal-dialog modal-lg');
@@ -4008,6 +3850,7 @@ export function openReportModal({ board, activeFilter, onToast }) {
       includeCustom: cfChk.inp.checked,
       filteredOnly: filtChk.inp.checked,
       filter: activeFilter,
+      t,
     });
   };
 

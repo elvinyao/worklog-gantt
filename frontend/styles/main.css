@@ -36,12 +36,6 @@
   --gap-holiday: rgba(217, 119, 6, 0.55);
   --progress-track: rgba(15, 23, 42, 0.11);
   --progress-fill: #16a34a;
-  --bar-bg-empty: #e8eef5;
-  --bar-bg-fill-start: #bfdbfe;
-  --bar-bg-fill-end: #93c5fd;
-  --bar-bg-done: #bbf7d0;
-  --bar-text: #0f172a;
-  --bar-text-done: #064e3b;
 
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
@@ -190,12 +184,6 @@
   --gap-holiday: rgba(245, 158, 11, 0.52);
   --progress-track: rgba(255, 255, 255, 0.14);
   --progress-fill: #4ade80;
-  --bar-bg-empty: #1e2d47;
-  --bar-bg-fill-start: #1d4ed8;
-  --bar-bg-fill-end: #2563eb;
-  --bar-bg-done: #166534;
-  --bar-text: #f1f5f9;
-  --bar-text-done: #dcfce7;
 
   --accent: #3b82f6;
   --accent-hover: #2563eb;
@@ -2094,7 +2082,16 @@ body.is-col-resizing {
   border-radius: 0;
   overflow: visible;
   justify-content: center;
-  z-index: 16;
+  z-index: 15;
+}
+.g-bar.g-milestone.has-span-band {
+  background: rgba(225, 29, 72, 0.14);
+  border: 1px dashed rgba(225, 29, 72, 0.45);
+  border-radius: 6px;
+}
+.g-bar:not(.g-milestone):hover,
+.g-bar:not(.g-milestone).is-hovered {
+  z-index: 17;
 }
 .g-bar.g-milestone:hover,
 .g-bar.g-milestone.is-hovered {
@@ -2166,7 +2163,7 @@ body.is-col-resizing {
   font-weight: 700;
   white-space: nowrap;
   box-shadow: var(--shadow-sm);
-  pointer-events: auto;
+  pointer-events: none;
 }
 :root[data-theme="dark"] .g-milestone-label {
   background: color-mix(in srgb, var(--bg-surface) 88%, #4c0519);
@@ -3609,9 +3606,13 @@ body.is-col-resizing {
 
 .tpl-child-row {
   display: grid;
-  grid-template-columns: 1fr 96px 104px 58px 58px 54px auto;
+  grid-template-columns: 1fr 96px 104px 58px 58px 54px auto auto;
   gap: 6px;
   align-items: center;
+}
+.tpl-ms-check {
+  gap: 3px;
+  padding: 0 2px;
 }
 
 /* Recurring Cron */

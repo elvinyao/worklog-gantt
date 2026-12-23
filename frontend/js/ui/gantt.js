@@ -24,6 +24,12 @@ import {
   workingDaysInclusive,
 } from '../core/calendar.js';
 import {
+  buildGroupProgressBackground,
+  buildTaskProgressBackground,
+  computeMilestoneGeometry,
+  getTaskContrastTextColor,
+} from '../core/gantt_helpers.js';
+import {
   formatDays,
   formatMonthHeader,
   getKindLabel,
@@ -47,6 +53,7 @@ const UI_SCALE_METRICS = {
     collapsedBarH: 30,
     archivedHeaderH: 32,
     archivedRowH: 36,
+    milestonePinSz: 22,
     dayDefaultWidth: 28,
     colDefaults: { task: 176, owner: 86, days: 62 },
   },
@@ -63,6 +70,7 @@ const UI_SCALE_METRICS = {
     collapsedBarH: 34,
     archivedHeaderH: 36,
     archivedRowH: 42,
+    milestonePinSz: 26,
     dayDefaultWidth: 34,
     colDefaults: { task: 205, owner: 98, days: 70 },
   },
@@ -79,6 +87,7 @@ const UI_SCALE_METRICS = {
     collapsedBarH: 38,
     archivedHeaderH: 40,
     archivedRowH: 46,
+    milestonePinSz: 28,
     dayDefaultWidth: 38,
     colDefaults: { task: 225, owner: 108, days: 76 },
   },
@@ -106,47 +115,6 @@ const COLS_STORAGE_KEY = 'wbs_lt_cols';
 
 const COL_MINS = { task: 72, owner: 48, days: 44 };
 const COL_MAX = 640;
-
-// Direction A: base color is the task type color; completed portion (0%..progress%) is faded
-// with a 50% white translucent mask, while remaining work stays vivid in the base color.
-function buildTaskProgressBackground(baseColor, progress) {
-  const c = baseColor || '#94a3b8';
-  const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
-  if (pct <= 0) {
-    return c;
-  }
-  if (pct >= 100) {
-    return `linear-gradient(90deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.5) 100%), ${c}`;
-  }
-  return `linear-gradient(90deg, rgba(255, 255, 255, 0.5) 0%, rgba(255, 255, 255, 0.5) ${pct}%, transparent ${pct}%, transparent 100%), ${c}`;
-}
-
-function getTaskContrastTextColor(hex, progress = 0) {
-  if (!hex || typeof hex !== 'string') return '#0f172a';
-  const clean = hex.replace('#', '').trim();
-  if (clean.length !== 6) return '#0f172a';
-  let r = parseInt(clean.slice(0, 2), 16);
-  let g = parseInt(clean.slice(2, 4), 16);
-  let b = parseInt(clean.slice(4, 6), 16);
-  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return '#0f172a';
-  const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
-  if (pct >= 75) {
-    // 50% white overlay covers most/all of the bar -> evaluate blended luminance
-    r = Math.round((r + 255) / 2);
-    g = Math.round((g + 255) / 2);
-    b = Math.round((b + 255) / 2);
-  }
-  const yiq = (r * 299 + g * 587 + b * 114) / 1000;
-  return yiq >= 125 ? '#0f172a' : '#ffffff';
-}
-
-function buildGroupProgressBackground(progress) {
-  const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
-  if (pct <= 0) {
-    return 'var(--bg-group-collapsed)';
-  }
-  return `linear-gradient(90deg, color-mix(in srgb, var(--accent) 18%, var(--bg-group-collapsed)) 0%, color-mix(in srgb, var(--accent) 18%, var(--bg-group-collapsed)) ${pct}%, var(--bg-group-collapsed) ${pct}%, var(--bg-group-collapsed) 100%)`;
-}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -1424,16 +1392,18 @@ export class GanttView {
     const centerDay = this.getViewportCenterDay();
     this.uiScale = next;
     this.metrics = UI_SCALE_METRICS[next];
+    this.dayScaleWidth = this.metrics.dayDefaultWidth;
     if (this.scale === 'day') {
-      this.dayScaleWidth = this.metrics.dayDefaultWidth;
       this.dayWidth = this.metrics.dayDefaultWidth;
     }
     if (!this.hasSavedColWidths) {
       this.colWidths = { ...this.metrics.colDefaults };
-      this.ltPanelWidth =
+      const totalCols =
         this.colWidths.task + this.colWidths.owner + this.colWidths.days;
+      this.ltPanelWidth = clamp(totalCols, 160, this._getMaxPanelWidth());
       this._applyColumnWidths();
     }
+    this.cb.onViewPrefsChange?.(this.getViewPrefs());
     this.render();
     if (centerDay !== null) {
       this.scrollToCenterDay(centerDay);
@@ -2973,9 +2943,15 @@ export class GanttView {
     const e = endDay(s, task.duration_days, this.holidaySet);
     const span = mapSpanToColumns(s, e, this.visibleDays);
     if (!span) return null;
-    const centerX = Math.round((span.startCol + span.colSpan / 2) * this.dayWidth);
+    const padX = this.scale === 'day' ? (task.parent_id ? 3 : 2) : 1;
+    const geo = computeMilestoneGeometry(
+      span,
+      this.dayWidth,
+      this.metrics.milestonePinSz,
+      padX
+    );
     const guide = el('div', 'g-milestone-guide');
-    guide.style.left = `${centerX}px`;
+    guide.style.left = `${geo.guideX}px`;
     guide.style.top = `${topPx}px`;
     guide.style.height = `${heightPx}px`;
     return guide;
@@ -3005,7 +2981,7 @@ export class GanttView {
       ms.dataset.taskId = task.id;
       if (task.id === this.selectedTaskId) ms.classList.add('is-selected');
       if (task.id === this.hoveredTaskId) ms.classList.add('is-hovered');
-      if (task.status === 'done' || progress >= 100) ms.classList.add('is-done');
+      if (task.status === 'done') ms.classList.add('is-done');
       if (isOverdue) ms.classList.add('is-overdue');
       if (isConflict) ms.classList.add('is-conflict');
       if (dimmed) ms.classList.add('is-dimmed');
@@ -3013,27 +2989,37 @@ export class GanttView {
       if (this.canEdit) ms.classList.add('is-editable');
 
       const padX = this.scale === 'day' ? (task.parent_id ? 3 : 2) : 1;
-      const leftPx = Math.round(span.startCol * this.dayWidth) + padX;
-      const widthPx = Math.max(
-        22,
-        Math.round(span.colSpan * this.dayWidth) - padX * 2
+      const geo = computeMilestoneGeometry(
+        span,
+        this.dayWidth,
+        this.metrics.milestonePinSz,
+        padX
       );
-      ms.style.left = `${leftPx}px`;
+      if (geo.hasSpanBand && task.duration_days > 1) {
+        ms.classList.add('has-span-band');
+      }
+      ms.style.left = `${geo.leftPx}px`;
       ms.style.top = `${topPx}px`;
-      ms.style.width = `${widthPx}px`;
+      ms.style.width = `${geo.widthPx}px`;
       ms.style.height = `${heightPx}px`;
       ms.title = this._formatTaskTooltip(task, e, owner, typeObj, `🚩 ${progress}%`);
 
       const pin = el('span', 'g-milestone-pin');
-      pin.style.setProperty('--owner-color', ownerColor);
       pin.appendChild(el('span', 'g-milestone-flag', '🚩'));
 
       const lbl = el('span', 'g-milestone-label');
+      const oDot = el('span', 'owner-dot');
+      oDot.style.backgroundColor = ownerColor;
       lbl.append(
+        oDot,
         el('span', `status-icon status-${status.key}`, status.icon),
         el('span', 'g-milestone-name', task.name)
       );
       ms.append(pin, lbl);
+      if (this.canEdit && geo.hasSpanBand && task.duration_days > 1) {
+        if (!span.clippedLeft) ms.appendChild(el('div', 'g-handle-l'));
+        if (!span.clippedRight) ms.appendChild(el('div', 'g-handle-r'));
+      }
       return ms;
     }
 
@@ -3155,6 +3141,9 @@ export class GanttView {
     bar.title = this._formatTaskTooltip(task, e, owner, typeObj);
 
     const content = el('div', 'g-bar-content');
+    if (task.is_milestone) {
+      content.appendChild(el('span', 'ms-badge', '🚩'));
+    }
     if (widthPx >= 36) {
       content.appendChild(el('span', 'g-bar-name', task.name));
     }

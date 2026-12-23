@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from collections.abc import Iterable
 from datetime import date, datetime
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from backend.core.config import get_tz, now_iso_in_tz
 from backend.core.db import (
@@ -49,6 +51,21 @@ STATUS_LABELS: dict[str, str] = {
 }
 
 _PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
+_REMINDER_DISPATCH_LOCK = threading.Lock()
+
+
+def _escape_md_link_text(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+
+
+def _build_task_board_url(board_url: str, task_id: str) -> str:
+    clean = str(board_url or "").strip()
+    if not clean:
+        return ""
+    parts = urlsplit(clean)
+    query_pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "task"]
+    query_pairs.append(("task", str(task_id)))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_pairs), parts.fragment))
 
 
 def evaluate_due_reminders(
@@ -140,11 +157,12 @@ def render_reminder_message(
     *,
     users_by_id: dict[int, dict[str, Any]] | None = None,
     holidays: set[str] | None = None,
+    task_name_override: str | None = None,
 ) -> str:
     end_str = end_date_val.isoformat() if isinstance(end_date_val, date) else str(end_date_val)
     owner_name = owner["display_name"] if owner else ""
     owner_mention = _format_owner_mention(owner)
-    display_name = _format_task_display_name(task)
+    display_name = task_name_override if task_name_override is not None else _format_task_display_name(task)
     parent_info = _format_parent_info(parent_task, users_by_id, holidays)
 
     reminder_note = (task.get("reminder_note") or "").strip()
@@ -178,7 +196,9 @@ def render_reminder_message(
         "reminder_note_line": reminder_note_line,
         "links": links,
         "links_line": links_line,
-        "board_url": str(board_url or "").strip(),
+        "board_url": _build_task_board_url(board_url, str(task.get("id") or ""))
+        if board_url and task.get("id")
+        else str(board_url or "").strip(),
     }
 
     template = template_text or DEFAULT_REMINDER_TEMPLATE
@@ -193,6 +213,7 @@ def render_daily_digest(
     today_iso: str,
     *,
     board_url: str = "",
+    template_text: str | None = None,
 ) -> str:
     """Render all due reminders for the day as a single grouped Mattermost digest post."""
     grouped: dict[str, list[dict[str, Any]]] = {}
@@ -204,6 +225,9 @@ def render_daily_digest(
     if clean_board_url:
         header += f"  [ボードを開く]({clean_board_url})"
     lines: list[str] = [header]
+
+    raw_tpl = (template_text or "").strip()
+    use_custom_template = bool(raw_tpl) and raw_tpl != DEFAULT_REMINDER_TEMPLATE.strip()
 
     ordered_events = [ev for ev in EVENT_ORDER if ev in grouped] + [
         ev for ev in grouped if ev not in EVENT_ORDER
@@ -220,17 +244,36 @@ def render_daily_digest(
             owner = users_by_id.get(task["owner_id"])
             owner_mention = _format_owner_mention(owner)
             display_name = _format_task_display_name(task)
+            task_url = _build_task_board_url(clean_board_url, str(task["id"])) if clean_board_url else ""
+            task_link_name = (
+                f"[{_escape_md_link_text(display_name)}]({task_url})" if task_url else f"**{display_name}**"
+            )
+
+            if use_custom_template:
+                rendered_item = render_reminder_message(
+                    template_text or DEFAULT_REMINDER_TEMPLATE,
+                    task,
+                    parent_task,
+                    owner,
+                    ev,
+                    item["end_date"],
+                    board_url=clean_board_url,
+                    users_by_id=users_by_id,
+                    holidays=holidays,
+                    task_name_override=task_link_name if task_url else display_name,
+                )
+                item_lines = [ln for ln in rendered_item.splitlines() if ln.strip()]
+                if item_lines:
+                    lines.append(f"- {item_lines[0]}")
+                    for extra_ln in item_lines[1:]:
+                        lines.append(f"  - {extra_ln}")
+                continue
+
             s_str = str(task.get("start_date") or "")
             e_str = str(item["end_date"])
             span = s_str if s_str == e_str else f"{s_str} 〜 {e_str}"
             prog = int(task.get("progress", 0))
 
-            task_link_sep = "&" if "?" in clean_board_url else "?"
-            task_link_name = (
-                f"[{display_name}]({clean_board_url}{task_link_sep}task={task['id']})"
-                if clean_board_url
-                else f"**{display_name}**"
-            )
             head_parts = [f"{task_link_name}（{span} · 進捗 {prog}%）"]
             if owner_mention:
                 head_parts.append(f"担当: {owner_mention}")
@@ -249,7 +292,7 @@ def render_daily_digest(
                 if isinstance(cf, dict) and cf.get("type") == "url":
                     val = str(cf.get("value") or "").strip()
                     if val:
-                        lbl = str(cf.get("label") or "").strip() or val
+                        lbl = _escape_md_link_text(str(cf.get("label") or "").strip() or val)
                         url_links.append(f"[{lbl}]({val})")
             if url_links:
                 lines.append(f"  - リンク: {', '.join(url_links)}")
@@ -259,6 +302,11 @@ def render_daily_digest(
 
 def run_reminder_check(*, force: bool = False, today_override: str | None = None) -> dict[str, int]:
     """Evaluate enabled notification channels and dispatch a single daily digest per channel."""
+    with _REMINDER_DISPATCH_LOCK:
+        return _run_reminder_check_locked(force=force, today_override=today_override)
+
+
+def _run_reminder_check_locked(*, force: bool = False, today_override: str | None = None) -> dict[str, int]:
     now_dt = datetime.now(get_tz())
     today_iso = today_override or now_dt.date().isoformat()
     now_hhmm = now_dt.strftime("%H:%M")
@@ -329,6 +377,7 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
             holidays,
             today_iso,
             board_url=board_url,
+            template_text=ch.get("template_text"),
         )
 
         try:
@@ -337,11 +386,13 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
             ok, err = False, str(exc)
 
         log_status = "sent" if ok else "failed"
-        preview = digest_text[:500]
+        digest_preview = digest_text[:500]
         sent_at = now_iso_in_tz()
 
         with DB_LOCK, get_connection() as conn:
-            if ok:
+            # Record scheduled daily_digest sentinel ONLY on scheduled runs (not manual force=True),
+            # so a manual check earlier in the day never suppresses the scheduled digest for new tasks.
+            if ok and not force:
                 try:
                     conn.execute(
                         """
@@ -355,7 +406,7 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
                             DAILY_DIGEST_TASK_ID,
                             DAILY_DIGEST_EVENT,
                             today_iso,
-                            preview,
+                            digest_preview,
                             sent_at,
                         ),
                     )
@@ -367,6 +418,10 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
                 task = item["task"]
                 ev = item["event_type"]
                 key = (ch["id"], task["id"], ev)
+                s_str = str(task.get("start_date") or "")
+                e_str = str(item["end_date"])
+                span = s_str if s_str == e_str else f"{s_str} 〜 {e_str}"
+                item_preview = f"[{EVENT_LABELS.get(ev, ev)}] {_format_task_display_name(task)} ({span})"
                 try:
                     conn.execute(
                         """
@@ -381,7 +436,7 @@ def run_reminder_check(*, force: bool = False, today_override: str | None = None
                             ev,
                             today_iso,
                             log_status,
-                            preview,
+                            item_preview[:500],
                             err[:500] if err else "",
                             sent_at,
                         ),

@@ -27,7 +27,7 @@ endif
 
 COMPOSE_ENV = IMAGE_NAME=$(IMAGE_NAME) IMAGE_TAG=$(IMAGE_TAG) PORT=$(PORT)
 
-.PHONY: help sync lint fmt fmt-check ty test test-ext check dev \
+.PHONY: help sync lint fmt fmt-check ty test test-js test-ext check dev \
 	pull build build-nocache run up stop restart logs ps status \
 	deploy redeploy pull-redeploy remove down purge cleanup
 
@@ -57,10 +57,13 @@ ty: ## Run ty static type checker on backend and tests
 test: ## Run pytest test suite
 	$(UV_RUN) run pytest -v
 
+test-js: ## Run frontend Node unit tests
+	$(NODE_RUN) --test tests/*.mjs
+
 test-ext: ## Run browser extension Node unit tests
 	$(NODE_RUN) --test extension/tests/*.test.mjs
 
-check: lint fmt-check ty test test-ext ## Run full quality gate (lint, fmt-check, ty, test, test-ext)
+check: lint fmt-check ty test test-js test-ext ## Run full quality gate (lint, fmt-check, ty, test, test-js, test-ext)
 
 dev: ## Start local uvicorn dev server with reload on PORT
 ifeq ($(USE_AGENT_RUNNER),1)

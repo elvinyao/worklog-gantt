@@ -78,6 +78,27 @@ def test_place_child_anchors_to_today_clamped_within_parent():
     # Last 3 working days of [06-05..06-16] are Wed 06-14, Thu 06-15, Fri 06-16
     assert s_past_parent == date(2028, 6, 14)
 
+    # Case 4: anchor after parent end AND last slot on lane 0 is occupied -> must fall back
+    # to the NEAREST free slot before the end (2028-06-15), NOT jump back to parent start (06-05)!
+    blocker = {
+        "id": "c_end",
+        "kind": "task",
+        "parent_id": "g1",
+        "start_date": "2028-06-16",
+        "duration_days": 1,
+        "lane_index": 0,
+    }
+    lane_busy, s_busy = place_child(
+        [parent, blocker],
+        "g1",
+        1,
+        holidays,
+        lane_index=0,
+        anchor_date=date(2028, 7, 1),
+    )
+    assert lane_busy == 0
+    assert s_busy == date(2028, 6, 15)
+
 
 def test_api_create_child_defaults_start_date_to_today_not_old_parent_start(admin_client: TestClient):
     _clear_board(admin_client)
@@ -317,3 +338,142 @@ def test_mattermost_daily_digest_single_post_parent_info_milestone_and_once_per_
     assert len(sent_texts) == 2
     assert "Late Added Overdue Task" in sent_texts[1]
     assert "RLS当日" not in sent_texts[1]
+
+
+def test_daily_digest_uses_custom_template_escapes_links_and_force_does_not_suppress_schedule(
+    admin_client: TestClient, monkeypatch
+):
+    import backend.services.notifiers.mattermost as mm_mod
+
+    _clear_board(admin_client)
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+    users, type_ids = _ids(admin_client)
+
+    parent = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "API刷新",
+            "owner_id": users["admin"],
+            "start_date": "2025-01-06",
+            "duration_days": 5,
+        },
+    ).json()["task"]
+    t_bracket = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": parent["id"],
+            "name": "[RLS] 本番反映",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2025-01-10",
+            "duration_days": 1,
+            "status": "in_progress",
+            "progress": 50,
+            "is_milestone": True,
+        },
+    ).json()["task"]
+
+    custom_tpl = "CUSTOM_TAG {task_name} | 親: {parent_info} | {progress}"
+    assert (
+        admin_client.put(
+            "/api/notifications/channels/default_mattermost",
+            json={
+                "enabled": True,
+                "config": {
+                    "webhook_url": "https://mm.example.com/hooks/custom",
+                    "board_url": "https://wbs.example.com/board#section",
+                },
+                "schedule_time": "00:00",
+                "events": ["overdue"],
+                "template_text": custom_tpl,
+            },
+        ).status_code
+        == 200
+    )
+
+    sent_texts: list[str] = []
+
+    def _capture(req, timeout=10):
+        sent_texts.append(json.loads(req.data.decode("utf-8"))["text"])
+        return _OkHttpResp()
+
+    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _capture)
+
+    # 1) Manual check (force=True) MUST honor custom template_text, escape `[RLS]`,
+    #    place `?task=` before `#section`, and NOT write the scheduled daily_digest sentinel!
+    r_manual = run_reminder_check(force=True, today_override="2026-12-22")
+    assert r_manual["sent"] == 2
+    assert len(sent_texts) == 1
+    body = sent_texts[0]
+    assert "CUSTOM_TAG" in body
+    assert r"\[RLS\] 本番反映" in body
+    assert f"https://wbs.example.com/board?task={t_bracket['id']}#section" in body
+
+    # Per-task log rows should store concise per-task previews rather than duplicating the full digest header
+    logs = admin_client.get("/api/notifications/logs").json()["logs"]
+    task_logs = [lg for lg in logs if lg["task_id"] == t_bracket["id"]]
+    assert len(task_logs) == 1
+    assert "### 📅 WBS リマインド" not in task_logs[0]["message_preview"]
+    assert not any(lg["event_type"] == "daily_digest" for lg in logs)
+
+    # 2) Adding a new overdue task AFTER a manual force=True check MUST still be sent
+    #    when the scheduled run (force=False) fires later that day!
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Added After Manual Check",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2025-01-08",
+            "duration_days": 1,
+            "status": "todo",
+        },
+    )
+    r_sched = run_reminder_check(force=False, today_override="2026-12-22")
+    assert r_sched["sent"] == 1
+    assert r_sched["skipped"] == 2
+    assert len(sent_texts) == 2
+    assert "Added After Manual Check" in sent_texts[1]
+    assert "CUSTOM_TAG" in sent_texts[1]
+
+
+def test_legacy_default_reminder_template_migrated_while_custom_preserved(tmp_path):
+    import sqlite3
+
+    from backend.core.db import DEFAULT_REMINDER_TEMPLATE, run_migrations
+
+    old_default = (
+        "**[{event}] {task_name}**\n"
+        "親タスク: {parent_name} | 担当: {owner_mention} | 期間: {start_date} 〜 {end_date}"
+        "{reminder_note_line}{links_line}"
+    )
+    db_file = tmp_path / "legacy_tpl.db"
+    conn = sqlite3.connect(str(db_file))
+    try:
+        run_migrations(conn)
+        conn.execute(
+            "UPDATE notification_channels SET template_text = ? WHERE id = 'default_mattermost'",
+            (old_default,),
+        )
+        conn.commit()
+        run_migrations(conn)
+        row = conn.execute(
+            "SELECT template_text FROM notification_channels WHERE id = 'default_mattermost'"
+        ).fetchone()
+        assert row is not None and row[0] == DEFAULT_REMINDER_TEMPLATE
+
+        # Custom template must NOT be overwritten
+        conn.execute(
+            "UPDATE notification_channels SET template_text = 'MY CUSTOM' WHERE id = 'default_mattermost'"
+        )
+        conn.commit()
+        run_migrations(conn)
+        row2 = conn.execute(
+            "SELECT template_text FROM notification_channels WHERE id = 'default_mattermost'"
+        ).fetchone()
+        assert row2 is not None and row2[0] == "MY CUSTOM"
+    finally:
+        conn.close()

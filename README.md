@@ -85,7 +85,7 @@ frontend/
 ├── styles/main.css
 └── js/
     ├── app.js
-    ├── core/                # api.js, calendar.js, i18n.js
+    ├── core/                # api.js, calendar.js, i18n.js, report.js, gantt_helpers.js
     └── ui/                  # gantt.js, modals.js
 extension/                   # Optional zero-build MV3 Chromium extension (Jira/Confluence preview)
 tests/                       # pytest suite
@@ -101,8 +101,9 @@ Run `make help` to list all targets (variables `PORT`, `IMAGE_NAME`, `IMAGE_TAG`
 | `make lint` / `make fmt` / `make fmt-check` | Run Ruff lint, auto-format+fix, or format check |
 | `make ty` | Run `ty` static type checker on `backend` and `tests` |
 | `make test` | Run `pytest -v` test suite |
+| `make test-js` | Run frontend pure-logic Node unit tests (`tests/*.mjs`) |
 | `make test-ext` | Run browser extension Node unit tests (`extension/tests/*.test.mjs`) |
-| `make check` | Full quality gate (`lint`, `fmt-check`, `ty`, `test`, `test-ext`) |
+| `make check` | Full quality gate (`lint`, `fmt-check`, `ty`, `test`, `test-js`, `test-ext`) |
 | `make dev` | Start local `uvicorn` dev server with `--reload` on `PORT` |
 | `make pull` | Fast-forward `git pull` on current branch |
 | `make build` / `make build-nocache` | Build Docker image from local source (cached / no-cache) |
