@@ -3,6 +3,7 @@
 import { api } from '../core/api.js';
 import { endIso, parseIsoDay } from '../core/calendar.js';
 import { buildReportText } from '../core/report.js';
+import { buildTemplatePayload } from '../core/template_helpers.js';
 import {
   getKindLabel,
   getLang,
@@ -2451,6 +2452,8 @@ export function openAdminModal({
     const placeholders = [
       '{event}',
       '{task_name}',
+      '{task_link}',
+      '{task_url}',
       '{parent_info}',
       '{parent_name}',
       '{progress}',
@@ -3232,26 +3235,16 @@ async function renderTemplatesPanel(
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       setErr(null);
-      const payload = {
-        name: nameIn.value.trim(),
-        group_name: gNameIn.value.trim(),
-        group_duration_days: parseInt(gDurIn.value, 10) || 1,
-        default_owner_id: Number(defOwnerSel.value) || null,
-        note: noteIn.value,
-        children: draft.children.map((c) => ({
-          name: (c.name || '').trim(),
-          type_id: c.type_id ?? null,
-          owner_id: c.owner_id ?? null,
-          offset_working_days: parseInt(c.offset_working_days, 10) || 0,
-          duration_days: parseInt(c.duration_days, 10) || 1,
-          lane_index: parseInt(c.lane_index, 10) || 0,
-          is_milestone: Boolean(c.is_milestone),
-          note: c.note || '',
-          reminder_enabled: c.reminder_enabled !== undefined ? Boolean(c.reminder_enabled) : true,
-          reminder_note: c.reminder_note || '',
-          custom_fields: Array.isArray(c.custom_fields) ? c.custom_fields : [],
-        })),
-      };
+      const payload = buildTemplatePayload(
+        {
+          name: nameIn.value,
+          groupName: gNameIn.value,
+          groupDurationDays: gDurIn.value,
+          defaultOwnerId: defOwnerSel.value,
+          note: noteIn.value,
+        },
+        draft.children
+      );
       saveBtn.disabled = true;
       try {
         if (draft.id) {

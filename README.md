@@ -85,7 +85,7 @@ frontend/
 ├── styles/main.css
 └── js/
     ├── app.js
-    ├── core/                # api.js, calendar.js, i18n.js, report.js, gantt_helpers.js
+    ├── core/                # api.js, calendar.js, i18n.js, report.js, gantt_helpers.js, template_helpers.js
     └── ui/                  # gantt.js, modals.js
 extension/                   # Optional zero-build MV3 Chromium extension (Jira/Confluence preview)
 tests/                       # pytest suite

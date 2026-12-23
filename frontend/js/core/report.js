@@ -22,9 +22,7 @@ export function formatShortDate(iso) {
 export function escapeWikiText(text) {
   return String(text || '')
     .replace(/\\/g, '\\\\')
-    .replace(/\[/g, '\\[')
-    .replace(/\]/g, '\\]')
-    .replace(/\*/g, '\\*');
+    .replace(/([[\]{}|*_+~^])/g, '\\$1');
 }
 
 export function buildReportText(
@@ -146,7 +144,12 @@ export function buildReportText(
     const gSym = reportStatusSymbol(g.status);
     const gOwner = formatOwner(g.owner_id);
     const gSpan = formatSpanBracket(g);
-    const gTitle = isWiki ? `*${escapeWikiText(g.name)}*` : g.name;
+    const trimmedGroupName = String(g.name || '').trim();
+    const gTitle = isWiki
+      ? trimmedGroupName
+        ? `*${escapeWikiText(trimmedGroupName)}*`
+        : ''
+      : g.name;
     detailLines.push(`${gSym} ${gTitle}${GAP}${gSpan}${gOwner ? `${GAP}${gOwner}` : ''}`);
     detailLines.push(...formatCustomFieldLines(g, `${GAP}${GAP}`));
 

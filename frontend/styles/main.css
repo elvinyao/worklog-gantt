@@ -2040,7 +2040,10 @@ body.is-col-resizing {
 }
 
 .g-bar.is-dark-fill .g-bar-content {
-  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.35);
+  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.4);
+}
+.g-bar.is-split-dark .g-bar-content {
+  text-shadow: 0 1px 2px rgba(15, 23, 42, 0.88), 0 0 4px rgba(15, 23, 42, 0.62);
 }
 
 /* Milestone (Release / RLS Day) visual markers */
@@ -2082,7 +2085,7 @@ body.is-col-resizing {
   border-radius: 0;
   overflow: visible;
   justify-content: center;
-  z-index: 15;
+  z-index: 11;
 }
 .g-bar.g-milestone.has-span-band {
   background: rgba(225, 29, 72, 0.14);
@@ -2100,7 +2103,7 @@ body.is-col-resizing {
 }
 .g-bar.g-milestone.is-selected {
   box-shadow: none;
-  z-index: 20;
+  z-index: 15;
 }
 .g-bar.g-milestone.is-overdue,
 .g-bar.g-milestone.is-conflict {
@@ -2163,7 +2166,10 @@ body.is-col-resizing {
   font-weight: 700;
   white-space: nowrap;
   box-shadow: var(--shadow-sm);
-  pointer-events: none;
+  pointer-events: auto;
+}
+.g-bar.g-milestone.has-span-band .g-milestone-label {
+  left: calc(100% + 8px);
 }
 :root[data-theme="dark"] .g-milestone-label {
   background: color-mix(in srgb, var(--bg-surface) 88%, #4c0519);

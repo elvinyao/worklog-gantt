@@ -24,10 +24,16 @@ import {
   workingDaysInclusive,
 } from '../core/calendar.js';
 import {
+  MAX_DAY_WIDTH,
+  MIN_DAY_WIDTH,
+  UI_SCALE_METRICS,
   buildGroupProgressBackground,
   buildTaskProgressBackground,
   computeMilestoneGeometry,
-  getTaskContrastTextColor,
+  computeUiScaleTransition,
+  getTaskBarTextStyle,
+  normalizeUiScale,
+  resolveViewPrefs,
 } from '../core/gantt_helpers.js';
 import {
   formatDays,
@@ -39,67 +45,7 @@ import {
   t,
 } from '../core/i18n.js';
 
-const UI_SCALE_METRICS = {
-  compact: {
-    singleRowH: 38,
-    groupHeaderH: 36,
-    laneH: 34,
-    groupBottomH: 8,
-    spareRowH: 10,
-    barH: 26,
-    tempBarH: 28,
-    barPadY: 4,
-    tempPadY: 5,
-    collapsedBarH: 30,
-    archivedHeaderH: 32,
-    archivedRowH: 36,
-    milestonePinSz: 22,
-    dayDefaultWidth: 28,
-    colDefaults: { task: 176, owner: 86, days: 62 },
-  },
-  standard: {
-    singleRowH: 44,
-    groupHeaderH: 42,
-    laneH: 40,
-    groupBottomH: 10,
-    spareRowH: 10,
-    barH: 30,
-    tempBarH: 32,
-    barPadY: 5,
-    tempPadY: 6,
-    collapsedBarH: 34,
-    archivedHeaderH: 36,
-    archivedRowH: 42,
-    milestonePinSz: 26,
-    dayDefaultWidth: 34,
-    colDefaults: { task: 205, owner: 98, days: 70 },
-  },
-  large: {
-    singleRowH: 48,
-    groupHeaderH: 46,
-    laneH: 44,
-    groupBottomH: 10,
-    spareRowH: 12,
-    barH: 34,
-    tempBarH: 36,
-    barPadY: 5,
-    tempPadY: 6,
-    collapsedBarH: 38,
-    archivedHeaderH: 40,
-    archivedRowH: 46,
-    milestonePinSz: 28,
-    dayDefaultWidth: 38,
-    colDefaults: { task: 225, owner: 108, days: 76 },
-  },
-};
-
-function normalizeUiScale(scale) {
-  return UI_SCALE_METRICS[scale] ? scale : 'standard';
-}
-
 const ZOOM_STEPS = [18, 22, 26, 30, 36, 44, 54, 66, 84];
-const MIN_DAY_WIDTH = 16;
-const MAX_DAY_WIDTH = 84;
 const DRAG_THRESHOLD_PX = 4;
 
 const SCALE_ORDER = ['quarter', 'month', 'week', 'day'];
@@ -226,6 +172,7 @@ export class GanttView {
     this.scale = 'day';
     this.dayScaleWidth = this.metrics.dayDefaultWidth;
     this.dayWidth = this.metrics.dayDefaultWidth;
+    this.dayWidthCustomized = false;
     this.hideWeekends = true;
     this.hideHolidays = true;
     this.canEdit = false;
@@ -609,6 +556,7 @@ export class GanttView {
 
           this.dayWidth = nextW;
           this.dayScaleWidth = nextW;
+          this.dayWidthCustomized = true;
           this.cb.onViewPrefsChange?.(this.getViewPrefs());
           this.render();
 
@@ -1355,6 +1303,7 @@ export class GanttView {
     return {
       scale: this.scale,
       dayWidth: this.dayScaleWidth,
+      dayWidthCustomized: this.dayWidthCustomized,
       hideWeekends: this.hideWeekends,
       hideHolidays: this.hideHolidays,
     };
@@ -1364,13 +1313,9 @@ export class GanttView {
     if (prefs.scale && SCALE_PRESETS[prefs.scale]) {
       this.scale = prefs.scale;
     }
-    if (Number.isFinite(prefs.dayWidth)) {
-      this.dayScaleWidth = clamp(
-        Math.round(prefs.dayWidth),
-        MIN_DAY_WIDTH,
-        MAX_DAY_WIDTH
-      );
-    }
+    const resolved = resolveViewPrefs(prefs, this.uiScale);
+    this.dayScaleWidth = resolved.dayScaleWidth;
+    this.dayWidthCustomized = resolved.dayWidthCustomized;
     if (typeof prefs.hideWeekends === 'boolean') {
       this.hideWeekends = prefs.hideWeekends;
     }
@@ -1390,17 +1335,22 @@ export class GanttView {
     const next = normalizeUiScale(scale);
     if (next === this.uiScale) return;
     const centerDay = this.getViewportCenterDay();
-    this.uiScale = next;
-    this.metrics = UI_SCALE_METRICS[next];
-    this.dayScaleWidth = this.metrics.dayDefaultWidth;
-    if (this.scale === 'day') {
-      this.dayWidth = this.metrics.dayDefaultWidth;
+    const tr = computeUiScaleTransition({
+      nextScale: next,
+      currentTimelineScale: this.scale,
+      hasSavedColWidths: this.hasSavedColWidths,
+      maxPanelWidth: this._getMaxPanelWidth(),
+    });
+    this.uiScale = tr.uiScale;
+    this.metrics = tr.metrics;
+    this.dayScaleWidth = tr.dayScaleWidth;
+    this.dayWidthCustomized = tr.dayWidthCustomized;
+    if (tr.dayWidth !== null) {
+      this.dayWidth = tr.dayWidth;
     }
-    if (!this.hasSavedColWidths) {
-      this.colWidths = { ...this.metrics.colDefaults };
-      const totalCols =
-        this.colWidths.task + this.colWidths.owner + this.colWidths.days;
-      this.ltPanelWidth = clamp(totalCols, 160, this._getMaxPanelWidth());
+    if (tr.colWidths && tr.ltPanelWidth !== null) {
+      this.colWidths = tr.colWidths;
+      this.ltPanelWidth = tr.ltPanelWidth;
       this._applyColumnWidths();
     }
     this.cb.onViewPrefsChange?.(this.getViewPrefs());
@@ -1519,6 +1469,7 @@ export class GanttView {
         const cols = Math.max(10, fitDays.length);
         this.dayWidth = clamp(Math.floor(vpW / cols), 22, 58);
         this.dayScaleWidth = this.dayWidth;
+        this.dayWidthCustomized = false;
         this.cb.onViewPrefsChange?.(this.getViewPrefs());
       }
     } else {
@@ -1587,6 +1538,7 @@ export class GanttView {
       this.dayWidth = nextW;
     }
     this.dayScaleWidth = this.dayWidth;
+    this.dayWidthCustomized = true;
     this.cb.onViewPrefsChange?.(this.getViewPrefs());
     this.render();
     this.scrollToCenterDay(centerDay);
@@ -3049,14 +3001,15 @@ export class GanttView {
     else if (isNarrow) bar.classList.add('is-narrow');
     if (widthPx < 28) bar.classList.add('is-narrow-handles');
 
-    const fgColor = getTaskContrastTextColor(typeColor, progress);
+    const textStyle = getTaskBarTextStyle(typeColor, progress);
     bar.style.left = `${leftPx}px`;
     bar.style.top = `${topPx}px`;
     bar.style.width = `${widthPx}px`;
     bar.style.height = `${heightPx}px`;
     bar.style.background = buildTaskProgressBackground(typeColor, progress);
-    bar.style.color = fgColor;
-    if (fgColor === '#ffffff') bar.classList.add('is-dark-fill');
+    bar.style.color = textStyle.color;
+    if (textStyle.isDarkFill) bar.classList.add('is-dark-fill');
+    if (textStyle.isSplitDark) bar.classList.add('is-split-dark');
     bar.style.borderLeftColor = ownerColor;
     bar.title = this._formatTaskTooltip(task, e, owner, typeObj, `${progress}%`);
 

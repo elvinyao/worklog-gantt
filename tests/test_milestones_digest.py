@@ -375,7 +375,7 @@ def test_daily_digest_uses_custom_template_escapes_links_and_force_does_not_supp
         },
     ).json()["task"]
 
-    custom_tpl = "CUSTOM_TAG {task_name} | 親: {parent_info} | {progress}"
+    custom_tpl = "CUSTOM_TAG {task_link} | 親: {parent_info} | {progress}"
     assert (
         admin_client.put(
             "/api/notifications/channels/default_mattermost",
@@ -410,6 +410,7 @@ def test_daily_digest_uses_custom_template_escapes_links_and_force_does_not_supp
     assert "CUSTOM_TAG" in body
     assert r"\[RLS\] 本番反映" in body
     assert f"https://wbs.example.com/board?task={t_bracket['id']}#section" in body
+    assert "[[" not in body  # Never produce broken nested Markdown links!
 
     # Per-task log rows should store concise per-task previews rather than duplicating the full digest header
     logs = admin_client.get("/api/notifications/logs").json()["logs"]
@@ -438,6 +439,141 @@ def test_daily_digest_uses_custom_template_escapes_links_and_force_does_not_supp
     assert len(sent_texts) == 2
     assert "Added After Manual Check" in sent_texts[1]
     assert "CUSTOM_TAG" in sent_texts[1]
+
+
+def test_custom_template_with_explicit_link_never_nests_and_escapes_custom_url_labels():
+    from backend.domain.reminders import render_daily_digest, render_reminder_message
+
+    task = {
+        "id": "t-1",
+        "kind": "task",
+        "parent_id": None,
+        "name": "API対応",
+        "owner_id": 1,
+        "status": "in_progress",
+        "progress": 50,
+        "is_milestone": True,
+        "start_date": "2026-12-21",
+        "duration_days": 1,
+        "reminder_note": "",
+        "custom_fields": [
+            {"id": "cf1", "label": "[Jira] AUTH-1", "type": "url", "value": "https://jira.local/AUTH-1"}
+        ],
+    }
+    users = {1: {"id": 1, "username": "kang", "display_name": "Kang", "chat_handle": "kang"}}
+    tpl = "[{task_name}]({task_url}) | board={board_url}{links_line}"
+
+    single = render_reminder_message(
+        tpl,
+        task,
+        None,
+        users[1],
+        "overdue",
+        "2026-12-21",
+        board_url="https://wbs.local/app#v",
+        users_by_id=users,
+        holidays=set(),
+    )
+    assert "[🚩 API対応](https://wbs.local/app?task=t-1#v)" in single
+    assert "board=https://wbs.local/app#v" in single
+    assert r"[\[Jira\] AUTH-1](https://jira.local/AUTH-1)" in single
+    assert "[[" not in single
+
+    digest = render_daily_digest(
+        [{"task": task, "event_type": "overdue", "end_date": "2026-12-21"}],
+        {"t-1": task},
+        users,
+        set(),
+        "2026-12-22",
+        board_url="https://wbs.local/app#v",
+        template_text=tpl,
+    )
+    assert "[🚩 API対応](https://wbs.local/app?task=t-1#v)" in digest
+    assert "[[" not in digest
+    assert r"[\[Jira\] AUTH-1](https://jira.local/AUTH-1)" in digest
+
+
+def test_scheduled_window_seals_after_early_manual_run_and_caps_outage_retries(
+    admin_client: TestClient, monkeypatch
+):
+    import backend.services.notifiers.mattermost as mm_mod
+
+    _clear_board(admin_client)
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+    users, type_ids = _ids(admin_client)
+
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Early Overdue Task",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2025-01-06",
+            "duration_days": 1,
+            "status": "todo",
+        },
+    )
+    assert (
+        admin_client.put(
+            "/api/notifications/channels/default_mattermost",
+            json={
+                "enabled": True,
+                "config": {"webhook_url": "https://mm.example.com/hooks/seal"},
+                "schedule_time": "00:00",
+                "events": ["overdue"],
+            },
+        ).status_code
+        == 200
+    )
+
+    sent_texts: list[str] = []
+
+    def _capture_seal(req, timeout=10):
+        sent_texts.append(json.loads(req.data.decode("utf-8"))["text"])
+        return _OkHttpResp()
+
+    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _capture_seal)
+
+    # 1) Early manual run sends the only due task
+    assert run_reminder_check(force=True, today_override="2026-12-23")["sent"] == 1
+    assert len(sent_texts) == 1
+
+    # 2) Scheduled run fires at schedule_time with 0 pending items -> MUST seal the day!
+    assert run_reminder_check(force=False, today_override="2026-12-23")["sent"] == 0
+    assert len(sent_texts) == 1
+
+    # 3) Later that day, a new overdue task is created -> scheduled poll MUST NOT fire out-of-schedule!
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Afternoon Overdue Task",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2025-01-07",
+            "duration_days": 1,
+            "status": "todo",
+        },
+    )
+    res_afternoon = run_reminder_check(force=False, today_override="2026-12-23")
+    assert res_afternoon["sent"] == 0
+    assert len(sent_texts) == 1
+
+    # 4) Next day outage: scheduled retries MUST be capped (not infinite every-minute flood)
+    fail_calls = 0
+
+    def _always_fail(req, timeout=10):
+        nonlocal fail_calls
+        fail_calls += 1
+        raise TimeoutError("mattermost down")
+
+    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _always_fail)
+    for _ in range(6):
+        run_reminder_check(force=False, today_override="2026-12-24")
+    # Immediate back-to-back scheduled ticks are throttled/capped (<= 3 attempts, in fact 1 within cooldown!)
+    assert fail_calls <= 3
+    assert fail_calls >= 1
 
 
 def test_legacy_default_reminder_template_migrated_while_custom_preserved(tmp_path):

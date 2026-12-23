@@ -43,6 +43,8 @@ EVENT_ICONS: dict[str, str] = {
 
 DAILY_DIGEST_TASK_ID = "__daily_digest__"
 DAILY_DIGEST_EVENT = "daily_digest"
+MAX_SCHEDULED_DAILY_RETRIES = 3
+SCHEDULED_RETRY_COOLDOWN_SECONDS = 300
 
 STATUS_LABELS: dict[str, str] = {
     "todo": "未着手",
@@ -157,13 +159,21 @@ def render_reminder_message(
     *,
     users_by_id: dict[int, dict[str, Any]] | None = None,
     holidays: set[str] | None = None,
-    task_name_override: str | None = None,
 ) -> str:
     end_str = end_date_val.isoformat() if isinstance(end_date_val, date) else str(end_date_val)
     owner_name = owner["display_name"] if owner else ""
     owner_mention = _format_owner_mention(owner)
-    display_name = task_name_override if task_name_override is not None else _format_task_display_name(task)
+    display_name = _format_task_display_name(task)
     parent_info = _format_parent_info(parent_task, users_by_id, holidays)
+
+    clean_board_url = str(board_url or "").strip()
+    raw_task_id = str(task.get("id") or "")
+    task_url = (
+        _build_task_board_url(clean_board_url, raw_task_id)
+        if clean_board_url and raw_task_id and raw_task_id != "sample_task"
+        else ""
+    )
+    task_link = f"[{_escape_md_link_text(display_name)}]({task_url})" if task_url else f"**{display_name}**"
 
     reminder_note = (task.get("reminder_note") or "").strip()
     reminder_note_line = f"\nメモ: {reminder_note}" if reminder_note else ""
@@ -173,7 +183,7 @@ def render_reminder_message(
         if isinstance(cf, dict) and cf.get("type") == "url":
             val = str(cf.get("value") or "").strip()
             if val:
-                label = str(cf.get("label") or "").strip() or val
+                label = _escape_md_link_text(str(cf.get("label") or "").strip() or val)
                 url_links.append(f"[{label}]({val})")
     links = ", ".join(url_links)
     links_line = f"\nリンク: {links}" if links else ""
@@ -183,6 +193,8 @@ def render_reminder_message(
     replacements = {
         "event": EVENT_LABELS.get(event_type, event_type),
         "task_name": display_name,
+        "task_link": task_link,
+        "task_url": task_url or clean_board_url,
         "parent_name": str(parent_task["name"]) if parent_task else "-",
         "parent_info": parent_info,
         "owner": owner_name,
@@ -196,9 +208,7 @@ def render_reminder_message(
         "reminder_note_line": reminder_note_line,
         "links": links,
         "links_line": links_line,
-        "board_url": _build_task_board_url(board_url, str(task.get("id") or ""))
-        if board_url and task.get("id")
-        else str(board_url or "").strip(),
+        "board_url": clean_board_url,
     }
 
     template = template_text or DEFAULT_REMINDER_TEMPLATE
@@ -260,11 +270,13 @@ def render_daily_digest(
                     board_url=clean_board_url,
                     users_by_id=users_by_id,
                     holidays=holidays,
-                    task_name_override=task_link_name if task_url else display_name,
                 )
                 item_lines = [ln for ln in rendered_item.splitlines() if ln.strip()]
                 if item_lines:
-                    lines.append(f"- {item_lines[0]}")
+                    first_ln = item_lines[0]
+                    if task_url and task_url not in rendered_item:
+                        first_ln = f"{first_ln}  [開く]({task_url})"
+                    lines.append(f"- {first_ln}")
                     for extra_ln in item_lines[1:]:
                         lines.append(f"  - {extra_ln}")
                 continue
@@ -332,6 +344,18 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
                 (today_iso,),
             ).fetchall()
         }
+        failed_digest_rows = conn.execute(
+            """
+            SELECT channel_id, sent_at
+            FROM notification_logs
+            WHERE fire_date = ? AND task_id = ? AND event_type = ? AND status = 'failed'
+            ORDER BY id ASC
+            """,
+            (today_iso, DAILY_DIGEST_TASK_ID, DAILY_DIGEST_EVENT),
+        ).fetchall()
+        failed_digests_by_channel: dict[str, list[str]] = {}
+        for cid, f_sent_at in failed_digest_rows:
+            failed_digests_by_channel.setdefault(str(cid), []).append(str(f_sent_at or ""))
 
     tasks_by_id = {t["id"]: t for t in tasks}
     sent = 0
@@ -358,6 +382,21 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
             skipped += len(due_items)
             continue
 
+        # Throttle/cap scheduled retries during webhook outages to avoid log spam
+        if not force:
+            ch_fails = failed_digests_by_channel.get(ch["id"], [])
+            if len(ch_fails) >= MAX_SCHEDULED_DAILY_RETRIES:
+                skipped += len(due_items)
+                continue
+            if ch_fails:
+                try:
+                    last_fail_dt = datetime.fromisoformat(ch_fails[-1])
+                    if (now_dt - last_fail_dt).total_seconds() < SCHEDULED_RETRY_COOLDOWN_SECONDS:
+                        skipped += len(due_items)
+                        continue
+                except ValueError:
+                    pass
+
         pending_items: list[dict[str, Any]] = []
         for item in due_items:
             key = (ch["id"], item["task"]["id"], item["event_type"])
@@ -367,6 +406,30 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
                 pending_items.append(item)
 
         if not pending_items:
+            # Schedule window passed and all due tasks were already sent earlier today -> seal the day
+            if not force and digest_key not in sent_keys:
+                with DB_LOCK, get_connection() as conn:
+                    try:
+                        conn.execute(
+                            """
+                            INSERT INTO notification_logs (
+                                channel_id, task_id, event_type, fire_date, status,
+                                message_preview, error_detail, sent_at
+                            ) VALUES (?, ?, ?, ?, 'sent', ?, '', ?)
+                            """,
+                            (
+                                ch["id"],
+                                DAILY_DIGEST_TASK_ID,
+                                DAILY_DIGEST_EVENT,
+                                today_iso,
+                                f"Scheduled check sealed ({today_iso})",
+                                now_iso_in_tz(),
+                            ),
+                        )
+                        conn.commit()
+                    except sqlite3.IntegrityError:
+                        pass
+                    sent_keys.add(digest_key)
             continue
 
         board_url = str((ch["config"] or {}).get("board_url") or "")
@@ -391,28 +454,35 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
 
         with DB_LOCK, get_connection() as conn:
             # Record scheduled daily_digest sentinel ONLY on scheduled runs (not manual force=True),
-            # so a manual check earlier in the day never suppresses the scheduled digest for new tasks.
-            if ok and not force:
+            # so a manual check earlier in the day never suppresses the scheduled digest for new tasks,
+            # while failed scheduled runs are tracked for retry capping/cooldown.
+            if not force:
                 try:
                     conn.execute(
                         """
                         INSERT INTO notification_logs (
                             channel_id, task_id, event_type, fire_date, status,
                             message_preview, error_detail, sent_at
-                        ) VALUES (?, ?, ?, ?, 'sent', ?, '', ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             ch["id"],
                             DAILY_DIGEST_TASK_ID,
                             DAILY_DIGEST_EVENT,
                             today_iso,
+                            log_status,
                             digest_preview,
+                            err[:500] if err else "",
                             sent_at,
                         ),
                     )
-                    sent_keys.add(digest_key)
+                    if ok:
+                        sent_keys.add(digest_key)
+                    else:
+                        failed_digests_by_channel.setdefault(ch["id"], []).append(sent_at)
                 except sqlite3.IntegrityError:
-                    sent_keys.add(digest_key)
+                    if ok:
+                        sent_keys.add(digest_key)
 
             for item in pending_items:
                 task = item["task"]

@@ -2,22 +2,34 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-// Load frontend modules/sources to reproduce concrete review findings before fixing.
-const ganttSrc = fs.readFileSync(new URL('../frontend/js/ui/gantt.js', import.meta.url), 'utf8');
-const modalsSrc = fs.readFileSync(new URL('../frontend/js/ui/modals.js', import.meta.url), 'utf8');
 const cssSrc = fs.readFileSync(new URL('../frontend/styles/main.css', import.meta.url), 'utf8');
 
-test('report.js formats Confluence Wiki with escaped brackets and non-collapsing ideographic spaces', async () => {
+function makeTStub() {
+  return (k, p) => {
+    if (k === 'reportOverviewHeading') return '――概況――';
+    if (k === 'reportDetailHeading') return '――詳細――';
+    if (k === 'reportTempSection') return '【臨時タスク】';
+    if (k === 'reportOverallSummary') {
+      return `完了 ${p.done}\u3000/\u3000進行中 ${p.inProgress}\u3000/\u3000未着手 ${p.todo}`;
+    }
+    return k;
+  };
+}
+
+test('report.js escapes full Confluence Wiki special chars, custom fields, and filters', async () => {
   const { buildReportText } = await import('../frontend/js/core/report.js');
   const board = {
     holidays: [],
-    users: [{ id: 1, username: 'kang', display_name: 'Kang' }],
+    users: [
+      { id: 1, username: 'kang', display_name: 'Kang' },
+      { id: 2, username: 'alice', display_name: 'Alice' },
+    ],
     tasks: [
       {
         id: 'g1',
         kind: 'group',
         parent_id: null,
-        name: 'API*刷新 [v2]',
+        name: ' API*刷新 {id} [v2] user_auth ',
         owner_id: 1,
         status: 'in_progress',
         progress: 50,
@@ -40,49 +52,61 @@ test('report.js formats Confluence Wiki with escaped brackets and non-collapsing
         duration_days: 1,
         row_index: 0,
         lane_index: 0,
+        custom_fields: [
+          { label: 'Jira|Ticket', type: 'url', value: 'https://jira.local/browse/AUTH-1' },
+          { label: 'Memo', type: 'text', value: 'check {env} + v1_2' },
+        ],
+      },
+      {
+        id: 'c2',
+        kind: 'task',
+        parent_id: 'g1',
+        name: 'Done Task',
+        type_id: 2,
+        owner_id: 2,
+        status: 'done',
+        progress: 100,
+        start_date: '2026-12-15',
+        duration_days: 1,
+        row_index: 0,
+        lane_index: 1,
       },
     ],
-  };
-
-  const tStub = (k, p) => {
-    if (k === 'reportOverviewHeading') return '――概況――';
-    if (k === 'reportDetailHeading') return '――詳細――';
-    if (k === 'reportTempSection') return '【臨時タスク】';
-    if (k === 'reportOverallSummary') {
-      return `完了 ${p.done}\u3000/\u3000進行中 ${p.inProgress}\u3000/\u3000未着手 ${p.todo}`;
-    }
-    return k;
   };
 
   const wiki = buildReportText(board, {
     format: 'wiki',
     includeDone: true,
-    includeCustom: false,
+    includeCustom: true,
     filteredOnly: false,
     filter: null,
-    t: tStub,
+    t: makeTStub(),
   });
-  // Must NOT contain raw percentages
   assert.doesNotMatch(wiki, /\d+%/);
-  // Confluence Wiki must escape [MM/DD] so it is not rendered as a red broken page link
   assert.match(wiki, /\\\[12\/21\\\]/);
   assert.match(wiki, /\\\[12\/15 - 12\/21\\\]/);
-  // Must escape * and [] inside parent name
-  assert.match(wiki, /API\\\*刷新 \\\[v2\\\]/);
-  // Must use non-collapsing full-width space (\u3000) so Confluence preserves wider spacing
-  assert.ok(wiki.includes('\u3000'), 'Expected full-width non-collapsing space in Confluence report');
+  // Trimmed bold parent title + escaped *, {}, [], _
+  assert.match(wiki, /\*API\\\*刷新 \\\{id\\\} \\\[v2\\\] user\\_auth\*/);
+  // Pipe inside custom URL label escaped so [label|url] stays valid
+  assert.match(wiki, /\[Jira\\\|Ticket\|https:\/\/jira\.local\/browse\/AUTH-1\]/);
+  // Macro braces, +, _ escaped in text custom fields
+  assert.match(wiki, /check \\\{env\\\} \\\+ v1\\_2/);
+  assert.ok(wiki.includes('\u3000'));
 
-  const plain = buildReportText(board, {
+  // includeDone=false + filteredOnly=true excludes done/other-owner tasks cleanly
+  const filtered = buildReportText(board, {
     format: 'text',
-    includeDone: true,
+    includeDone: false,
     includeCustom: false,
-    filteredOnly: false,
-    filter: null,
-    t: tStub,
+    filteredOnly: true,
+    filter: { ownerId: 1, status: null, typeId: null },
+    t: makeTStub(),
   });
-  assert.match(plain, /\[12\/21\]/);
-  assert.doesNotMatch(plain, /\\\[12\/21\\\]/);
-  assert.ok(plain.includes('\u3000'));
+  assert.match(filtered, /🚩 RLS当日/);
+  assert.doesNotMatch(filtered, /Done Task/);
+  assert.doesNotMatch(filtered, /Jira\|Ticket/);
+  assert.match(filtered, /\[12\/21\]/);
+  assert.doesNotMatch(filtered, /\\\[12\/21\\\]/);
 });
 
 test('milestone pin stays centered on vertical guide line across all scales (day/week/month/quarter)', async () => {
@@ -99,39 +123,134 @@ test('milestone pin stays centered on vertical guide line across all scales (day
   }
 });
 
-test('dark task type bar at 50% progress selects dark readable text for left-aligned title', async () => {
-  const { getTaskContrastTextColor } = await import('../frontend/js/core/gantt_helpers.js');
-  assert.equal(getTaskContrastTextColor('#1d4ed8', 0), '#ffffff');
-  assert.equal(getTaskContrastTextColor('#1d4ed8', 50), '#0f172a');
-  assert.equal(getTaskContrastTextColor('#1d4ed8', 100), '#0f172a');
+test('split-bar text style keeps dark custom task types legible at 0%, 50%, and 100%', async () => {
+  const { getTaskBarTextStyle } = await import('../frontend/js/core/gantt_helpers.js');
+
+  // Dark navy custom color: 0% -> white + dark fill; 50% -> white + split-dark halo (NOT illegible black-on-navy!); 100% -> dark slate
+  assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 0), {
+    color: '#ffffff',
+    isDarkFill: true,
+    isSplitDark: false,
+  });
+  assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 50), {
+    color: '#ffffff',
+    isDarkFill: true,
+    isSplitDark: true,
+  });
+  assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 100), {
+    color: '#0f172a',
+    isDarkFill: false,
+    isSplitDark: false,
+  });
+
+  // Pastel default colors stay crisp dark slate throughout
+  assert.deepEqual(getTaskBarTextStyle('#7fcf9b', 50), {
+    color: '#0f172a',
+    isDarkFill: false,
+    isSplitDark: false,
+  });
 });
 
-test('template editor preserves is_milestone on child rows', () => {
-  const updateBlock = modalsSrc.slice(
-    modalsSrc.indexOf('children: draft.children.map'),
-    modalsSrc.indexOf('await api.updateTemplate')
+test('resolveViewPrefs upgrades legacy 28px default on standard/large while preserving manual zoom', async () => {
+  const { UI_SCALE_METRICS, resolveViewPrefs, computeUiScaleTransition } = await import(
+    '../frontend/js/core/gantt_helpers.js'
   );
-  assert.match(updateBlock, /is_milestone/);
-});
 
-test('setUiScale updates dayScaleWidth in all scales, clamps ltPanelWidth, and persists prefs', () => {
-  const fnStart = ganttSrc.indexOf('setUiScale(scale) {');
-  const fnEnd = ganttSrc.indexOf('setScale(nextScale) {', fnStart);
-  const body = ganttSrc.slice(fnStart, fnEnd);
-  assert.match(body, /onViewPrefsChange/);
-  assert.match(body, /clamp\(/);
-  // dayScaleWidth must be updated unconditionally (not gated inside `if (this.scale === 'day')`)
-  const dayIfIdx = body.indexOf("if (this.scale === 'day')");
-  const dsIdx = body.indexOf('this.dayScaleWidth = this.metrics.dayDefaultWidth');
-  assert.ok(dsIdx !== -1 && (dayIfIdx === -1 || dsIdx < dayIfIdx));
-});
+  // Legacy saved prefs (no dayWidthCustomized flag) with old compact default 28px -> upgrades to standard 34px!
+  const upgraded = resolveViewPrefs({ scale: 'day', dayWidth: 28 }, 'standard');
+  assert.equal(upgraded.dayScaleWidth, UI_SCALE_METRICS.standard.dayDefaultWidth);
+  assert.equal(upgraded.dayWidthCustomized, false);
 
-test('milestone label does not hijack clicks and dead CSS variables are removed', () => {
-  const labelBlock = cssSrc.slice(
-    cssSrc.indexOf('.g-milestone-label {'),
-    cssSrc.indexOf(':root[data-theme="dark"] .g-milestone-label')
+  // Legacy saved prefs on compact stays 28px
+  const compact = resolveViewPrefs({ scale: 'day', dayWidth: 28 }, 'compact');
+  assert.equal(compact.dayScaleWidth, 28);
+
+  // Legacy custom zoomed dayWidth (e.g. 54px) is preserved!
+  const legacyCustom = resolveViewPrefs({ scale: 'day', dayWidth: 54 }, 'standard');
+  assert.equal(legacyCustom.dayScaleWidth, 54);
+  assert.equal(legacyCustom.dayWidthCustomized, true);
+
+  // Explicit dayWidthCustomized=false follows active scale default
+  const autoLarge = resolveViewPrefs(
+    { scale: 'day', dayWidth: 34, dayWidthCustomized: false },
+    'large'
   );
-  assert.match(labelBlock, /pointer-events:\s*none/);
+  assert.equal(autoLarge.dayScaleWidth, UI_SCALE_METRICS.large.dayDefaultWidth);
+
+  // Switching UI scale while in `week` view updates dayScaleWidth, resets dayWidthCustomized, and clamps narrow panel
+  const transition = computeUiScaleTransition({
+    nextScale: 'large',
+    currentTimelineScale: 'week',
+    hasSavedColWidths: false,
+    maxPanelWidth: 320,
+  });
+  assert.equal(transition.dayScaleWidth, UI_SCALE_METRICS.large.dayDefaultWidth);
+  assert.equal(transition.dayWidthCustomized, false);
+  assert.equal(transition.ltPanelWidth, 320); // clamped from 409 down to maxPanelWidth=320
+});
+
+test('buildTemplatePayload preserves is_milestone, reminders, and custom_fields on child rows', async () => {
+  const { buildTemplatePayload } = await import('../frontend/js/core/template_helpers.js');
+
+  const payload = buildTemplatePayload(
+    {
+      name: '  RLS Template  ',
+      groupName: ' RLS Group ',
+      groupDurationDays: '10',
+      defaultOwnerId: '2',
+      note: 'release notes',
+    },
+    [
+      {
+        name: ' RLS当日 ',
+        type_id: 1,
+        owner_id: 2,
+        offset_working_days: 9,
+        duration_days: 1,
+        lane_index: 0,
+        is_milestone: true,
+        note: 'go live',
+        reminder_enabled: false,
+        reminder_note: 'notify #ops',
+        custom_fields: [{ label: 'Jira', type: 'url', value: 'https://jira.local/1' }],
+      },
+    ]
+  );
+
+  assert.equal(payload.name, 'RLS Template');
+  assert.equal(payload.group_name, 'RLS Group');
+  assert.equal(payload.group_duration_days, 10);
+  assert.equal(payload.default_owner_id, 2);
+  assert.equal(payload.children.length, 1);
+  assert.deepEqual(payload.children[0], {
+    name: 'RLS当日',
+    type_id: 1,
+    owner_id: 2,
+    offset_working_days: 9,
+    duration_days: 1,
+    lane_index: 0,
+    is_milestone: true,
+    note: 'go live',
+    reminder_enabled: false,
+    reminder_note: 'notify #ops',
+    custom_fields: [{ label: 'Jira', type: 'url', value: 'https://jira.local/1' }],
+  });
+});
+
+test('milestone CSS layers sit below regular bars while keeping label clickable and clear of multi-day resize handle', () => {
+  // Regular .g-bar base z-index (12) > .g-bar.g-milestone base z-index (11)
+  const barZ = Number(cssSrc.match(/\.g-bar\s*\{[^}]*z-index:\s*(\d+)/)?.[1]);
+  const msZ = Number(cssSrc.match(/\.g-bar\.g-milestone\s*\{[^}]*z-index:\s*(\d+)/)?.[1]);
+  assert.ok(barZ > msZ, `Expected .g-bar z-index (${barZ}) > .g-bar.g-milestone z-index (${msZ})`);
+
+  // Label remains clickable over empty grid space
+  const labelRule = cssSrc.match(/\.g-milestone-label\s*\{([^}]*)\}/)?.[1] || '';
+  assert.match(labelRule, /pointer-events:\s*auto/);
+
+  // Multi-day milestone positions label outside the dashed span band & right resize handle
+  assert.match(
+    cssSrc,
+    /\.g-bar\.g-milestone\.has-span-band\s+\.g-milestone-label\s*\{[^}]*left:\s*calc\(100%\s*\+/
+  );
   assert.doesNotMatch(cssSrc, /--bar-bg-empty:/);
-  assert.doesNotMatch(ganttSrc, /pin\.style\.setProperty\('--owner-color'/);
 });
