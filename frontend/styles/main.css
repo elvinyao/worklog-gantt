@@ -79,9 +79,12 @@
   --fs-modal-title: 17px;
   --ctrl-h-xs: 34px;
   --ctrl-h-sm: 36px;
+  --ctrl-h-md: 38px;
   --ctrl-h-xxs: 26px;
   --scale-btn-h: 32px;
   --icon-btn-sm: 30px;
+  --tb-date-w: 130px;
+  --qa-target-w: 218px;
   --header-h: 62px;
   --month-row-h: 28px;
   --day-row-h: 34px;
@@ -106,9 +109,12 @@
   --fs-modal-title: 15.5px;
   --ctrl-h-xs: 28px;
   --ctrl-h-sm: 30px;
+  --ctrl-h-md: 34px;
   --ctrl-h-xxs: 22px;
   --scale-btn-h: 26px;
   --icon-btn-sm: 24px;
+  --tb-date-w: 120px;
+  --qa-target-w: 200px;
   --header-h: 56px;
   --month-row-h: 26px;
   --day-row-h: 30px;
@@ -133,9 +139,12 @@
   --fs-modal-title: 18px;
   --ctrl-h-xs: 36px;
   --ctrl-h-sm: 38px;
+  --ctrl-h-md: 42px;
   --ctrl-h-xxs: 28px;
   --scale-btn-h: 34px;
   --icon-btn-sm: 32px;
+  --tb-date-w: 134px;
+  --qa-target-w: 228px;
   --header-h: 68px;
   --month-row-h: 30px;
   --day-row-h: 38px;
@@ -316,7 +325,8 @@ body.is-col-resizing {
 
 .btn-sm {
   font-size: var(--fs-sm);
-  padding: 6px 12px;
+  padding: 0 13px;
+  height: var(--ctrl-h-sm);
 }
 
 .btn-xs {
@@ -463,15 +473,32 @@ body.is-col-resizing {
   color: var(--text-primary);
   font-family: inherit;
   font-size: var(--fs-base);
-  padding: 7px 10px;
+  line-height: 1.3;
+  padding: 6px 10px;
   outline: none;
   transition: border-color 0.14s, box-shadow 0.14s;
+}
+
+.form-input,
+.form-select {
+  min-height: var(--ctrl-h-md);
 }
 
 .form-select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+select.form-select {
+  padding: 0 9px 0 10px;
+  height: var(--ctrl-h-md);
+  line-height: calc(var(--ctrl-h-md) - 2px);
+  cursor: pointer;
+}
+
+select.form-select option {
+  line-height: 1.4;
 }
 
 .form-input:focus,
@@ -484,7 +511,7 @@ body.is-col-resizing {
 .form-input:disabled,
 .form-select:disabled,
 .form-textarea:disabled {
-  background: var(--bg-subtle);
+  background-color: var(--bg-subtle);
   color: var(--text-muted);
   cursor: not-allowed;
 }
@@ -492,15 +519,31 @@ body.is-col-resizing {
 .form-input-sm,
 .form-select-sm {
   font-size: var(--fs-sm);
-  padding: 4px 9px;
+  padding: 0 10px;
+  min-height: 0;
   height: var(--ctrl-h-sm);
+  line-height: 1.25;
+}
+
+select.form-select-sm {
+  padding: 0 8px 0 10px;
+  height: var(--ctrl-h-sm);
+  line-height: calc(var(--ctrl-h-sm) - 2px);
 }
 
 .form-input-xs,
 .form-select-xs {
   font-size: var(--fs-sm);
-  padding: 3px 8px;
+  padding: 0 9px;
+  min-height: 0;
   height: var(--ctrl-h-xs);
+  line-height: 1.25;
+}
+
+select.form-select-xs {
+  padding: 0 8px 0 9px;
+  height: var(--ctrl-h-xs);
+  line-height: calc(var(--ctrl-h-xs) - 2px);
 }
 
 .form-textarea {
@@ -742,7 +785,7 @@ body.is-col-resizing {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   padding: 6px 10px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border);
@@ -757,7 +800,7 @@ body.is-col-resizing {
 }
 
 .tb-nav-group .btn-xs {
-  padding: 0 7px;
+  padding: 0 6px;
 }
 
 .tb-check {
@@ -798,12 +841,13 @@ body.is-col-resizing {
 
 .tb-snap-select {
   width: 128px;
-  min-width: 108px;
-  max-width: 165px;
+  min-width: 112px;
+  max-width: 175px;
 }
 
 .tb-date-input {
-  width: 126px;
+  width: var(--tb-date-w);
+  padding: 0 7px;
 }
 
 .tb-push-group {
@@ -811,7 +855,7 @@ body.is-col-resizing {
 }
 
 .tb-push-memo {
-  width: 82px;
+  width: 74px;
 }
 
 /* Quick-Add Bar */
@@ -840,12 +884,13 @@ body.is-col-resizing {
 }
 
 .qa-name {
-  width: 210px;
-  min-width: 140px;
+  flex: 1 1 140px;
+  min-width: 120px;
+  max-width: 215px;
 }
 
 .qa-target {
-  width: 195px;
+  width: var(--qa-target-w);
 }
 
 /* Searchable Target Combobox (A6) */
@@ -946,7 +991,7 @@ body.is-col-resizing {
 }
 
 .qa-type {
-  width: 105px;
+  width: 112px;
 }
 
 .qa-days-wrap {
@@ -956,13 +1001,13 @@ body.is-col-resizing {
 }
 
 .qa-days {
-  width: 58px;
+  width: 60px;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
 
 .qa-owner {
-  width: 120px;
+  width: 126px;
 }
 
 .qa-sel-actions {
@@ -2057,7 +2102,7 @@ body.is-col-resizing {
 /* Milestone (Release / RLS Day) visual markers */
 .qa-milestone-wrap {
   white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--fs-sm);
 }
 
 .lt-item-milestone {
@@ -2080,7 +2125,7 @@ body.is-col-resizing {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(--milestone-flag-fs);
   line-height: 1;
   margin-right: 4px;
   cursor: pointer;
@@ -2884,8 +2929,8 @@ body.is-col-resizing {
 }
 
 .audit-filter-input {
-  width: 165px;
-  height: 28px;
+  width: 180px;
+  height: var(--ctrl-h-xs);
 }
 
 @media (max-width: 760px) {
@@ -2981,7 +3026,7 @@ body.is-col-resizing {
 }
 
 .admin-table .form-select-sm {
-  min-width: 96px;
+  min-width: 112px;
 }
 
 .admin-table th {
@@ -3007,9 +3052,13 @@ body.is-col-resizing {
   white-space: nowrap;
 }
 
+.admin-table .actions-cell .btn-xs {
+  height: var(--ctrl-h-sm);
+}
+
 .color-input {
-  width: 34px;
-  height: 28px;
+  width: calc(var(--ctrl-h-sm) + 4px);
+  height: var(--ctrl-h-sm);
   padding: 2px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -3049,7 +3098,7 @@ body.is-col-resizing {
 }
 
 .admin-add-grid-users {
-  grid-template-columns: 1fr 1fr 0.95fr 1fr 88px 38px auto;
+  grid-template-columns: 1fr 1fr 0.95fr 1fr 110px 42px auto;
 }
 
 .admin-add-grid-types {
@@ -3170,7 +3219,7 @@ body.is-col-resizing {
 .cf-select-readonly {
   flex: 1;
   min-width: 0;
-  min-height: 28px;
+  min-height: var(--ctrl-h-xs);
   padding: 2px 7px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -3192,7 +3241,7 @@ body.is-col-resizing {
 }
 
 .cf-empty-placeholder {
-  font-size: 12.5px;
+  font-size: var(--fs-sm);
   color: var(--text-muted);
   opacity: 0.72;
 }
@@ -3204,7 +3253,7 @@ body.is-col-resizing {
   max-width: 100%;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--fs-2xs);
   font-weight: 600;
   line-height: 1.35;
 }
@@ -3525,7 +3574,7 @@ body.is-col-resizing {
 
 .report-fmt-sel {
   width: auto;
-  min-width: 170px;
+  min-width: 270px;
 }
 
 .report-textarea {
@@ -3636,9 +3685,19 @@ body.is-col-resizing {
 
 .tpl-child-row {
   display: grid;
-  grid-template-columns: 1fr 96px 104px 58px 58px 54px auto auto;
+  grid-template-columns: minmax(110px, 1fr) minmax(98px, 114px) minmax(112px, 128px) 60px 60px 56px auto auto;
   gap: 6px;
   align-items: center;
+}
+.tpl-child-row .input-num-xs {
+  width: 100%;
+  min-width: 0;
+  padding: 0 6px;
+  text-align: right;
+}
+.tpl-child-row .icon-btn-sm {
+  width: var(--ctrl-h-sm);
+  height: var(--ctrl-h-sm);
 }
 .tpl-ms-check {
   gap: 3px;
