@@ -312,6 +312,20 @@ def _fits_in_bucket(
     return all(not ranges_overlap(cand_start, cand_end, s, e) for s, e in bucket)
 
 
+def shift_top_rows_down(tasks: list[dict[str, Any]], *, from_row: int = 0) -> None:
+    """Shift existing top-level tasks at or below `from_row` down by 1 row."""
+    for t in tasks:
+        if t.get("parent_id") is None and int(t["row_index"]) >= from_row:
+            t["row_index"] = int(t["row_index"]) + 1
+
+
+def shift_child_lanes_down(tasks: list[dict[str, Any]], parent_id: str, *, from_lane: int = 0) -> None:
+    """Shift existing children of `parent_id` at or below `from_lane` down by 1 lane."""
+    for t in tasks:
+        if t.get("parent_id") == parent_id and int(t["lane_index"]) >= from_lane:
+            t["lane_index"] = int(t["lane_index"]) + 1
+
+
 def place_top(
     tasks: list[dict[str, Any]],
     duration_days: int,
@@ -321,6 +335,7 @@ def place_top(
     row_index: int | None = None,
     anchor_date: date | None = None,
     prefer_bottom: bool = False,
+    prefer_top: bool = False,
 ) -> tuple[int, date]:
     """Find a valid (row_index, start_date) for a new top-level item."""
     validate_duration(duration_days)
@@ -342,6 +357,8 @@ def place_top(
             if not _fits_in_bucket(s, e, top_by_row.get(row_index, [])):
                 raise AppError(409, "TASK_OVERLAP", "Task overlaps an existing task on that row")
             return row_index, s
+        if prefer_top:
+            return 0, s
         if prefer_bottom:
             return max_row + 1, s
         for r in range(0, max_row + 2):
@@ -360,6 +377,8 @@ def place_top(
             cur = shift_working_days(cur, 1, hset)
         raise AppError(409, "TASK_OVERLAP", "No free slot available on that row within 365 working days")
 
+    if prefer_top:
+        return 0, base
     if prefer_bottom:
         return max_row + 1, base
 
@@ -383,6 +402,7 @@ def place_child(
     lane_index: int | None = None,
     anchor_date: date | None = None,
     prefer_bottom: bool = False,
+    prefer_top: bool = False,
 ) -> tuple[int, date]:
     """Find a valid (lane_index, start_date) for a new child task inside `parent_id`."""
     validate_duration(duration_days)
@@ -414,6 +434,8 @@ def place_child(
             if not _fits_in_bucket(s, e, kids_by_lane.get(lane_index, [])):
                 raise AppError(409, "TASK_OVERLAP", "Child task overlaps an existing task on that lane")
             return lane_index, s
+        if prefer_top:
+            return 0, s
         if prefer_bottom:
             return max_lane + 1, s
         for ln in range(0, num_lanes + 1):
@@ -457,6 +479,8 @@ def place_child(
                 return lane_index, s
         raise AppError(409, "OUTSIDE_PARENT", "No free space on that lane inside parent group")
 
+    if prefer_top:
+        return 0, ordered_candidates[0][0]
     if prefer_bottom:
         return max_lane + 1, ordered_candidates[0][0]
 

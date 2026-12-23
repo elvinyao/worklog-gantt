@@ -30,6 +30,7 @@ from backend.domain.scheduler import (
     next_working_day,
     parse_date,
     place_top,
+    shift_top_rows_down,
     shift_working_days,
     validate_tasks_scoped,
     working_day_diff,
@@ -516,8 +517,9 @@ def apply_template(
             group_duration_days,
             holidays,
             start_date=start_d,
-            prefer_bottom=True,
+            prefer_top=True,
         )
+        shift_top_rows_down(active, from_row=row_idx)
 
         group_id = str(uuid.uuid4())
         children_spec = tpl["children"]

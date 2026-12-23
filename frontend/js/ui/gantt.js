@@ -25,6 +25,7 @@ import {
   workingDaysInclusive,
 } from '../core/calendar.js';
 import {
+  DEFAULT_PAST_DAYS,
   MAX_DAY_WIDTH,
   MIN_DAY_WIDTH,
   UI_SCALE_METRICS,
@@ -329,7 +330,16 @@ export class GanttView {
       if (inner.scrollWidth > inner.clientWidth) {
         contentW = Math.max(contentW, inner.scrollWidth);
       }
-      maxNeeded = Math.max(maxNeeded, contentW + pad + 10);
+      let extraW = 0;
+      for (const child of td.children) {
+        if (child === inner) continue;
+        const cStyle = getComputedStyle(child);
+        extraW +=
+          Math.ceil(child.getBoundingClientRect().width) +
+          (parseFloat(cStyle.marginLeft) || 0) +
+          (parseFloat(cStyle.marginRight) || 0);
+      }
+      maxNeeded = Math.max(maxNeeded, contentW + extraW + pad + 10);
     }
 
     const nextColW = clamp(Math.ceil(maxNeeded), COL_MINS[colKey], COL_MAX);
@@ -1606,8 +1616,8 @@ export class GanttView {
       if (preserveSavedDayWidth) {
         this.dayWidth = this.dayScaleWidth;
       } else {
-        // Fit ~1 week before today + ~4 weeks after so Today sits cleanly near left 1/4–1/3
-        const fitStart = this.todayDay - 7;
+        // Fit ~2 weeks before today + ~4 weeks after so past 2 weeks & upcoming month are visible
+        const fitStart = this.todayDay - DEFAULT_PAST_DAYS;
         const fitEnd = this.todayDay + 28;
         const fitDays = buildVisibleDays(fitStart, fitEnd, {
           hideWeekends: this.hideWeekends,
@@ -1627,7 +1637,7 @@ export class GanttView {
 
     this.render();
     if (this.scale === 'day') {
-      this.scrollToDayWithOffset(this.todayDay, 7);
+      this.scrollToDayWithOffset(this.todayDay, DEFAULT_PAST_DAYS);
     } else {
       this.scrollToDayAtFraction(this.todayDay, 1 / 3);
     }
@@ -1785,7 +1795,7 @@ export class GanttView {
     this.dom.headWrap.scrollLeft = vp.scrollLeft;
   }
 
-  scrollToDayWithOffset(dayNum, calendarDaysBefore = 7) {
+  scrollToDayWithOffset(dayNum, calendarDaysBefore = DEFAULT_PAST_DAYS) {
     if (!this.visibleDays.length) return;
     const anchorDay = dayNum - calendarDaysBefore;
     const col = findNearestColumnAtOrAfter(anchorDay, this.visibleDays);
@@ -2475,6 +2485,23 @@ export class GanttView {
           });
           cTaskInner.appendChild(nameBtn);
 
+          if (item.is_milestone) {
+            const flagEl = el('span', 'lt-row-ms-flag', '🚩');
+            flagEl.dataset.taskId = item.id;
+            flagEl.title = `🚩 ${item.name} (${item.start_date})`;
+            if (dimmed) flagEl.classList.add('is-dimmed');
+            flagEl.addEventListener('click', (e) => {
+              e.stopPropagation();
+              this._blurActiveControl();
+              this.ensureTaskVisibleX(item.id);
+            });
+            flagEl.addEventListener('dblclick', (e) => {
+              e.stopPropagation();
+              this.cb.onOpenDetail?.(item.id);
+            });
+            cTask.appendChild(flagEl);
+          }
+
           if (this.canEdit) {
             const actWrap = el('span', 'lt-arch-actions');
             const resBtn = el('button', 'btn btn-xxs btn-secondary', t('archiveUnarchiveBtn'));
@@ -2573,6 +2600,35 @@ export class GanttView {
           });
         }
 
+        // Pin milestone flag at the far left of the task cell (outside ellipsis clipping)
+        // so it stays visible even when the task column is dragged narrow or holds merged items.
+        const milestoneItems = rowItems.filter((it) => it.is_milestone);
+        if (milestoneItems.length > 0) {
+          const primaryMs = milestoneItems[0];
+          const flagEl = el('span', 'lt-row-ms-flag', '🚩');
+          flagEl.dataset.taskId = primaryMs.id;
+          flagEl.title = milestoneItems
+            .map((it) => `🚩 ${it.name} (${it.start_date})`)
+            .join('\n');
+          const allMsDimmed = milestoneItems.every(
+            (it) => !this._isTaskMatchingFilter(it, childrenByParent)
+          );
+          if (allMsDimmed) flagEl.classList.add('is-dimmed');
+          flagEl.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._blurActiveControl();
+            this.selectedTaskId = primaryMs.id;
+            this.cb.onSelect?.(primaryMs.id);
+            this._updateSelectionClasses();
+            this.ensureTaskVisibleX(primaryMs.id);
+          });
+          flagEl.addEventListener('dblclick', (e) => {
+            e.stopPropagation();
+            this.cb.onOpenDetail?.(primaryMs.id);
+          });
+          cTask.appendChild(flagEl);
+        }
+
         if (rowItems.length === 0) {
           cTaskInner.appendChild(el('span', 'lt-empty-dash', '—'));
         } else {
@@ -2632,9 +2688,6 @@ export class GanttView {
 
             const stSpan = el('span', `status-icon status-${status.key}`, status.icon);
             nameBtn.appendChild(stSpan);
-            if (item.is_milestone) {
-              nameBtn.appendChild(el('span', 'ms-badge', '🚩'));
-            }
             if (item.recurring_rule_id) {
               const rb = el('span', 'rec-badge', '↻');
               if (item.occurrence_date) rb.title = item.occurrence_date;

@@ -393,3 +393,27 @@ test('applyDragPreview with insert=true promotes overlapping temp/child to first
   assert.equal(byId3.get('tB').row_index, 0);
   assert.equal(byId3.get('tA').row_index, 1);
 });
+
+test('default day viewport shows 2 past weeks and milestone flag is pinned leftmost without inline duplicate', async () => {
+  const { DEFAULT_PAST_DAYS } = await import('../frontend/js/core/gantt_helpers.js');
+  assert.equal(DEFAULT_PAST_DAYS, 14);
+
+  const ganttSrc = fs.readFileSync(
+    new URL('../frontend/js/ui/gantt.js', import.meta.url),
+    'utf8'
+  );
+
+  // Day-scale initial/today scroll & auto-fit use DEFAULT_PAST_DAYS (14 calendar days)
+  assert.match(ganttSrc, /fitStart\s*=\s*this\.todayDay\s*-\s*DEFAULT_PAST_DAYS/);
+  assert.match(ganttSrc, /scrollToDayWithOffset\(this\.todayDay,\s*DEFAULT_PAST_DAYS\)/);
+  assert.match(ganttSrc, /scrollToDayWithOffset\(dayNum,\s*calendarDaysBefore\s*=\s*DEFAULT_PAST_DAYS\)/);
+
+  // Left-table milestone flag is pinned outside .lt-cell-inner and non-shrinking
+  assert.match(ganttSrc, /el\('span',\s*'lt-row-ms-flag',\s*'🚩'\)/);
+  assert.doesNotMatch(ganttSrc, /nameBtn\.appendChild\(el\('span',\s*'ms-badge'/);
+
+  const flagRule = cssSrc.match(/(?:^|\n)\.lt-row-ms-flag\s*\{[^}]*\}/)?.[0] || '';
+  assert.match(flagRule, /flex-shrink:\s*0/);
+  const innerRule = cssSrc.match(/(?:^|\n)\.lt-cell-inner\s*\{[^}]*\}/)?.[0] || '';
+  assert.match(innerRule, /flex:\s*1\s+1\s+0/);
+});

@@ -1425,6 +1425,7 @@ body.is-col-resizing {
 
 .lt-cell-inner {
   display: block;
+  flex: 1 1 0;
   width: 100%;
   min-width: 0;
   overflow: hidden;
@@ -2069,6 +2070,22 @@ body.is-col-resizing {
   line-height: 1;
   margin-right: 3px;
   flex-shrink: 0;
+}
+
+.lt-row-ms-flag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 12px;
+  line-height: 1;
+  margin-right: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.lt-row-ms-flag.is-dimmed {
+  opacity: 0.25;
 }
 
 .g-milestone-guide {

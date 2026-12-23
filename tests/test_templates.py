@@ -128,7 +128,9 @@ def test_templates_create_validate_update_apply_and_from_group(app):
         assert sorted({c["lane_index"] for c in tpl["children"]}) == [0, 1]
 
         # Apply template starting on Saturday 2028-06-03 -> snaps to Monday 2028-06-05!
-        rev_before = admin_c.get("/api/board").json()["board_rev"]
+        board_before = admin_c.get("/api/board").json()
+        rev_before = board_before["board_rev"]
+        top_before = {t["id"]: t["row_index"] for t in board_before["tasks"] if t.get("parent_id") is None}
         apply_r = admin_c.post(
             f"/api/templates/{tpl['id']}/apply",
             json={
@@ -145,10 +147,14 @@ def test_templates_create_validate_update_apply_and_from_group(app):
 
         group = applied["group"]
         assert group["name"] == "Release v2.0"
+        assert group["row_index"] == 0
         assert group["start_date"] == "2028-06-05"
         assert group["duration_days"] == 6
         assert group["owner_id"] == users["member_c"]
         assert group["lanes"] == 2
+        top_after = {t["id"]: t["row_index"] for t in applied["tasks"] if t.get("parent_id") is None}
+        for tid, old_r in top_before.items():
+            assert top_after[tid] == old_r + 1
 
         kids = [t for t in applied["tasks"] if t.get("parent_id") == group["id"]]
         kids_by_name = {k["name"]: k for k in kids}

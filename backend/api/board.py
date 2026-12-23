@@ -40,6 +40,8 @@ from backend.domain.scheduler import (
     place_top,
     ranges_overlap,
     repair_board_conflicts,
+    shift_child_lanes_down,
+    shift_top_rows_down,
     task_span,
     validate_duration,
     validate_tasks_scoped,
@@ -254,8 +256,10 @@ def create_task(
                 start_date=body.start_date,
                 row_index=body.row_index,
                 anchor_date=today_in_tz(),
-                prefer_bottom=True,
+                prefer_top=True,
             )
+            if body.row_index is None:
+                shift_top_rows_down(tasks, from_row=row_idx)
             lane_idx = 0
         else:
             lane_idx, start_d = place_child(
@@ -266,8 +270,10 @@ def create_task(
                 start_date=body.start_date,
                 lane_index=body.lane_index,
                 anchor_date=today_in_tz(),
-                prefer_bottom=True,
+                prefer_top=True,
             )
+            if body.lane_index is None:
+                shift_child_lanes_down(tasks, body.parent_id, from_lane=lane_idx)
             row_idx = 0
 
         task_id = str(uuid.uuid4())

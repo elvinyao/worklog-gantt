@@ -3,6 +3,7 @@
 export const MIN_DAY_WIDTH = 16;
 export const MAX_DAY_WIDTH = 84;
 export const LEGACY_DAY_DEFAULT_WIDTH = 28;
+export const DEFAULT_PAST_DAYS = 14;
 
 export const UI_SCALE_METRICS = {
   compact: {

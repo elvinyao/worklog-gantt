@@ -57,24 +57,22 @@ def test_place_child_anchors_to_today_clamped_within_parent():
     }
 
     # Case 1: anchor (today) inside parent -> starts at anchor (snapped to next working day)
-    lane, s = place_child([parent], "g1", 2, holidays, anchor_date=date(2028, 6, 8), prefer_bottom=True)
+    lane, s = place_child([parent], "g1", 2, holidays, anchor_date=date(2028, 6, 8), prefer_top=True)
     assert lane == 0
     assert s == date(2028, 6, 8)
 
     # Case 1b: anchor falls on Saturday -> snaps to Monday inside parent
-    _, s_weekend = place_child([parent], "g1", 2, holidays, anchor_date=date(2028, 6, 10), prefer_bottom=True)
+    _, s_weekend = place_child([parent], "g1", 2, holidays, anchor_date=date(2028, 6, 10), prefer_top=True)
     assert s_weekend == date(2028, 6, 12)
 
     # Case 2: anchor before parent start -> starts at parent start
     _, s_future_parent = place_child(
-        [parent], "g1", 3, holidays, anchor_date=date(2028, 5, 20), prefer_bottom=True
+        [parent], "g1", 3, holidays, anchor_date=date(2028, 5, 20), prefer_top=True
     )
     assert s_future_parent == date(2028, 6, 5)
 
     # Case 3: anchor after parent end (or insufficient tail room) -> latest valid start inside parent
-    _, s_past_parent = place_child(
-        [parent], "g1", 3, holidays, anchor_date=date(2028, 7, 1), prefer_bottom=True
-    )
+    _, s_past_parent = place_child([parent], "g1", 3, holidays, anchor_date=date(2028, 7, 1), prefer_top=True)
     # Last 3 working days of [06-05..06-16] are Wed 06-14, Thu 06-15, Fri 06-16
     assert s_past_parent == date(2028, 6, 14)
 

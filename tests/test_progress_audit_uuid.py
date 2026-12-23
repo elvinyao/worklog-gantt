@@ -6,7 +6,13 @@ import uuid
 from pathlib import Path
 
 from backend.core.db import get_db_path
-from backend.domain.scheduler import apply_reorder, place_child, place_top
+from backend.domain.scheduler import (
+    apply_reorder,
+    place_child,
+    place_top,
+    shift_child_lanes_down,
+    shift_top_rows_down,
+)
 
 
 def _task(
@@ -48,7 +54,12 @@ def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_clie
     admin_id = next(u["id"] for u in users if u["username"] == "admin")
     type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
 
-    # Create parent group -> UUID ID, placed at bottom
+    # Create parent group -> UUID ID, placed at top (row 0), shifting existing rows down
+    before_top = {
+        t["id"]: t["row_index"]
+        for t in admin_client.get("/api/board").json()["tasks"]
+        if t["parent_id"] is None
+    }
     g_res = admin_client.post(
         "/api/tasks",
         json={
@@ -63,10 +74,10 @@ def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_clie
     assert g_res.status_code == 200
     group = g_res.json()["task"]
     assert str(uuid.UUID(group["id"])) == group["id"]
-    max_existing_row = max(
-        t["row_index"] for t in g_res.json()["tasks"] if t["parent_id"] is None and t["id"] != group["id"]
-    )
-    assert group["row_index"] == max_existing_row + 1
+    assert group["row_index"] == 0
+    after_top = {t["id"]: t["row_index"] for t in g_res.json()["tasks"] if t["parent_id"] is None}
+    for tid, old_r in before_top.items():
+        assert after_top[tid] == old_r + 1
 
     # Create two child tasks with progress 20 and 80 -> group progress becomes 50 (in API and in DB!)
     c1 = admin_client.post(
@@ -100,7 +111,10 @@ def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_clie
         },
     )
     c2 = c2_res.json()["task"]
-    assert c2["lane_index"] == 1
+    # New child defaults to top lane (lane 0), shifting c1 down to lane 1
+    assert c2["lane_index"] == 0
+    c1_after = next(t for t in c2_res.json()["tasks"] if t["id"] == c1["id"])
+    assert c1_after["lane_index"] == 1
     parent_after = next(t for t in c2_res.json()["tasks"] if t["id"] == group["id"])
     assert parent_after["progress"] == 50
 
@@ -149,7 +163,7 @@ def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
     admin_id = next(u["id"] for u in users if u["username"] == "admin")
     type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
 
-    # Create two top-level groups with IDENTICAL overlapping dates
+    # Create two top-level groups with IDENTICAL overlapping dates (newest lands at row 0)
     g1 = admin_client.post(
         "/api/tasks",
         json={
@@ -160,7 +174,7 @@ def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
             "duration_days": 8,
         },
     ).json()["task"]
-    g2 = admin_client.post(
+    g2_res = admin_client.post(
         "/api/tasks",
         json={
             "kind": "group",
@@ -169,21 +183,24 @@ def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
             "start_date": "2026-12-14",
             "duration_days": 8,
         },
-    ).json()["task"]
-    assert g2["row_index"] > g1["row_index"]
+    ).json()
+    g2 = g2_res["task"]
+    by_id_before = {t["id"]: t for t in g2_res["tasks"]}
+    assert g2["row_index"] == 0
+    assert by_id_before[g1["id"]]["row_index"] == 1
 
-    # Reorder g2 to row 0 -> succeeds cleanly despite overlapping dates!
+    # Reorder g1 (row 1) back to row 0 -> succeeds cleanly despite overlapping dates!
     reord_res = admin_client.put(
         "/api/board/tasks/reorder",
-        json={"task_id": g2["id"], "target_index": 0},
+        json={"task_id": g1["id"], "target_index": 0},
         headers={"X-Forwarded-For": "198.51.100.42"},
     )
     assert reord_res.status_code == 200
     tasks_after = {t["id"]: t for t in reord_res.json()["tasks"]}
-    assert tasks_after[g2["id"]]["row_index"] == 0
-    assert tasks_after[g1["id"]]["row_index"] == g1["row_index"] + 1
+    assert tasks_after[g1["id"]]["row_index"] == 0
+    assert tasks_after[g2["id"]]["row_index"] == 1
 
-    # Add two overlapping children inside g2 and reorder lane 1 above lane 0
+    # Add two overlapping children inside g2 (newest c2 lands at lane 0, c1 shifts to lane 1)
     c1 = admin_client.post(
         "/api/tasks",
         json={
@@ -196,7 +213,7 @@ def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
             "duration_days": 4,
         },
     ).json()["task"]
-    c2 = admin_client.post(
+    c2_res = admin_client.post(
         "/api/tasks",
         json={
             "kind": "task",
@@ -207,22 +224,25 @@ def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
             "start_date": "2026-12-14",
             "duration_days": 4,
         },
-    ).json()["task"]
-    assert c1["lane_index"] == 0
-    assert c2["lane_index"] == 1
+    ).json()
+    c2 = c2_res["task"]
+    kids_before = {t["id"]: t for t in c2_res["tasks"]}
+    assert c2["lane_index"] == 0
+    assert kids_before[c1["id"]]["lane_index"] == 1
 
+    # Reorder c1 (lane 1) above c2 (lane 0)
     reord_child = admin_client.put(
         "/api/board/tasks/reorder",
-        json={"task_id": c2["id"], "target_index": 0},
+        json={"task_id": c1["id"], "target_index": 0},
     )
     assert reord_child.status_code == 200
     kids_after = {t["id"]: t for t in reord_child.json()["tasks"]}
-    assert kids_after[c2["id"]]["lane_index"] == 0
-    assert kids_after[c1["id"]]["lane_index"] == 1
+    assert kids_after[c1["id"]]["lane_index"] == 0
+    assert kids_after[c2["id"]]["lane_index"] == 1
 
     # Audit log recorded reorder_task
     logs = admin_client.get("/api/admin/audit-logs?limit=10").json()["logs"]
-    rlog = next(lg for lg in logs if lg["action"] == "reorder_task" and lg["target_id"] == g2["id"])
+    rlog = next(lg for lg in logs if lg["action"] == "reorder_task" and lg["target_id"] == g1["id"])
     assert rlog["ip_address"] == "198.51.100.42"
 
     # Invalid input and RBAC guards
@@ -274,6 +294,7 @@ def test_move_with_insert_promotes_temp_and_child_to_first_and_splits_merged_row
             "owner_id": admin_id,
             "start_date": "2026-12-15",
             "duration_days": 3,
+            "row_index": 1,
         },
     ).json()["task"]
     assert g0["row_index"] == 0
@@ -421,7 +442,7 @@ def test_move_with_insert_promotes_temp_and_child_to_first_and_splits_merged_row
     assert mcs[c1["id"]]["lane_index"] == 2
 
 
-def test_place_top_and_place_child_prefer_bottom_vs_recurring_pack(admin_client):
+def test_place_top_and_place_child_prefer_top_bottom_vs_recurring_pack(admin_client):
     top_tasks = [
         _task("t1", start_date="2026-12-14", duration_days=3, row_index=0),
         _task("t2", start_date="2026-12-14", duration_days=3, row_index=2),
@@ -429,7 +450,13 @@ def test_place_top_and_place_child_prefer_bottom_vs_recurring_pack(admin_client)
     # Default packs non-overlapping dates onto row 0 (used by recurring rules)
     row_pack, _ = place_top(top_tasks, 2, [], start_date="2026-12-21")
     assert row_pack == 0
-    # Manual creation uses prefer_bottom=True -> bottom of board
+    # Manual creation uses prefer_top=True -> row 0 + shifts existing rows down
+    row_top, _ = place_top(top_tasks, 2, [], start_date="2026-12-21", prefer_top=True)
+    assert row_top == 0
+    shifted_top = [dict(t) for t in top_tasks]
+    shift_top_rows_down(shifted_top, from_row=0)
+    assert [t["row_index"] for t in shifted_top] == [1, 3]
+    # Explicit prefer_bottom still places at max_row + 1
     row_bottom, _ = place_top(top_tasks, 2, [], start_date="2026-12-21", prefer_bottom=True)
     assert row_bottom == 3
 
@@ -437,6 +464,11 @@ def test_place_top_and_place_child_prefer_bottom_vs_recurring_pack(admin_client)
     kid = _task("k1", parent_id="g1", start_date="2026-12-14", duration_days=2, lane_index=0)
     lane_pack, _ = place_child([group, kid], "g1", 2, [])
     assert lane_pack == 0
+    lane_top, _ = place_child([group, kid], "g1", 2, [], prefer_top=True)
+    assert lane_top == 0
+    shifted_kids = [dict(group), dict(kid)]
+    shift_child_lanes_down(shifted_kids, "g1", from_lane=0)
+    assert shifted_kids[1]["lane_index"] == 1
     lane_bottom, _ = place_child([group, kid], "g1", 2, [], prefer_bottom=True)
     assert lane_bottom == 1
 
