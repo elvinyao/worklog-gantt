@@ -1368,10 +1368,14 @@ body.is-col-resizing {
   letter-spacing: -1px;
   color: var(--text-muted);
   cursor: grab;
-  opacity: 0.45;
+  opacity: 0.65;
   flex-shrink: 0;
   user-select: none;
   transition: opacity 0.12s, color 0.12s;
+}
+.lt-row.is-reorderable {
+  cursor: grab;
+  user-select: none;
 }
 .lt-row:hover .lt-drag-grip,
 .lt-row.is-band-hovered .lt-drag-grip {
@@ -1884,19 +1888,19 @@ body.is-col-resizing {
   position: absolute;
   left: 0;
   right: 0;
-  height: 2px;
+  height: 3px;
   background: var(--accent);
   pointer-events: none;
   z-index: 45;
-  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 45%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 .reorder-drop-line::before {
   content: '';
   position: absolute;
   left: 2px;
   top: -3px;
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   background: var(--accent);
 }

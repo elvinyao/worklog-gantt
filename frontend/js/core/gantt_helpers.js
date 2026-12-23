@@ -209,3 +209,133 @@ export function computeUiScaleTransition({
   }
   return result;
 }
+
+// Resolve top-level vertical drag target:
+// - Top/bottom edge of any row (or above row 0 / below last row) -> insert as its own row
+// - Middle of a row -> merge onto that row if non-overlapping, with automatic insert fallback
+export function resolveTopVerticalDrop(realRows, relY) {
+  const n = realRows.length;
+  if (n === 0) {
+    return { insert: true, insertIndex: 0, rowIndex: 0, lineY: 2 };
+  }
+  const first = realRows[0];
+  const last = realRows[n - 1];
+  const firstEdge = first.hasExpandedGroup
+    ? Math.min(28, Math.max(12, Math.round(first.height * 0.22)))
+    : Math.min(14, Math.max(8, Math.round(first.height * 0.28)));
+  const lastEdge = last.hasExpandedGroup
+    ? Math.min(28, Math.max(12, Math.round(last.height * 0.22)))
+    : Math.min(14, Math.max(8, Math.round(last.height * 0.28)));
+
+  if (relY < first.y + firstEdge) {
+    return {
+      insert: true,
+      insertIndex: first.rowIndex,
+      rowIndex: first.rowIndex,
+      lineY: Math.max(2, Math.round(first.y)),
+    };
+  }
+  if (relY >= last.y + last.height - lastEdge) {
+    return {
+      insert: true,
+      insertIndex: last.rowIndex + 1,
+      rowIndex: last.rowIndex + 1,
+      lineY: Math.max(2, Math.round(last.y + last.height - 2)),
+    };
+  }
+
+  for (let i = 0; i < n; i++) {
+    const r = realRows[i];
+    if (relY < r.y || relY >= r.y + r.height) continue;
+    const edge = r.hasExpandedGroup
+      ? Math.min(28, Math.max(12, Math.round(r.height * 0.22)))
+      : Math.min(14, Math.max(8, Math.round(r.height * 0.28)));
+    if (relY < r.y + edge) {
+      return {
+        insert: true,
+        insertIndex: r.rowIndex,
+        rowIndex: r.rowIndex,
+        lineY: Math.max(2, Math.round(r.y - 1)),
+      };
+    }
+    if (relY >= r.y + r.height - edge) {
+      return {
+        insert: true,
+        insertIndex: r.rowIndex + 1,
+        rowIndex: r.rowIndex + 1,
+        lineY: Math.max(2, Math.round(r.y + r.height - 1)),
+      };
+    }
+    const upperHalf = relY < r.y + r.height / 2;
+    return {
+      insert: false,
+      rowIndex: r.rowIndex,
+      fallbackInsertIndex: upperHalf ? r.rowIndex : r.rowIndex + 1,
+      fallbackLineY: upperHalf
+        ? Math.max(2, Math.round(r.y - 1))
+        : Math.max(2, Math.round(r.y + r.height - 1)),
+    };
+  }
+
+  return {
+    insert: true,
+    insertIndex: last.rowIndex + 1,
+    rowIndex: last.rowIndex + 1,
+    lineY: Math.max(2, Math.round(last.y + last.height - 2)),
+  };
+}
+
+// Resolve child-lane vertical drag target inside a parent group:
+// - Top/bottom edge of any lane (or above lane 0 / below last lane) -> insert as its own lane
+// - Middle of a lane -> merge onto that lane if non-overlapping, with automatic insert fallback
+export function resolveChildVerticalDrop({ lanesTopY, laneH, lanesCount, relY }) {
+  const n = Math.max(1, lanesCount || 1);
+  const edge = Math.min(12, Math.max(8, Math.round(laneH * 0.28)));
+  const bottomY = lanesTopY + n * laneH;
+
+  if (relY < lanesTopY + edge) {
+    return {
+      insert: true,
+      insertIndex: 0,
+      laneIndex: 0,
+      lineY: Math.max(2, Math.round(lanesTopY)),
+    };
+  }
+  if (relY >= bottomY - edge) {
+    return {
+      insert: true,
+      insertIndex: n,
+      laneIndex: n,
+      lineY: Math.max(2, Math.round(bottomY - 1)),
+    };
+  }
+
+  const lane = clamp(Math.floor((relY - lanesTopY) / laneH), 0, n - 1);
+  const laneTop = lanesTopY + lane * laneH;
+  const offset = relY - laneTop;
+  if (offset < edge) {
+    return {
+      insert: true,
+      insertIndex: lane,
+      laneIndex: lane,
+      lineY: Math.max(2, Math.round(laneTop - 1)),
+    };
+  }
+  if (offset >= laneH - edge) {
+    return {
+      insert: true,
+      insertIndex: lane + 1,
+      laneIndex: lane + 1,
+      lineY: Math.max(2, Math.round(laneTop + laneH - 1)),
+    };
+  }
+  const upperHalf = offset < laneH / 2;
+  return {
+    insert: false,
+    laneIndex: lane,
+    fallbackInsertIndex: upperHalf ? lane : lane + 1,
+    fallbackLineY: upperHalf
+      ? Math.max(2, Math.round(laneTop - 1))
+      : Math.max(2, Math.round(laneTop + laneH - 1)),
+  };
+}

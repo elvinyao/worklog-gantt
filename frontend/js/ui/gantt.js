@@ -5,6 +5,7 @@
 
 import {
   addMonthsDay,
+  applyDragPreview,
   applyReorderPreview,
   buildVisibleDays,
   cloneTasks,
@@ -33,6 +34,8 @@ import {
   computeUiScaleTransition,
   getTaskBarTextStyle,
   normalizeUiScale,
+  resolveChildVerticalDrop,
+  resolveTopVerticalDrop,
   resolveViewPrefs,
 } from '../core/gantt_helpers.js';
 import {
@@ -669,9 +672,8 @@ export class GanttView {
     }
   }
 
-  _startLeftGripDrag(task, e) {
+  _startLeftGripDrag(task, e, { splitSingleItem = false } = {}) {
     if (!this.canEdit || e.button !== 0) return;
-    e.preventDefault();
     e.stopPropagation();
     this._blurActiveControl();
 
@@ -692,12 +694,14 @@ export class GanttView {
       durationDays: task.duration_days,
       rowIndex: task.parent_id ? undefined : task.row_index,
       laneIndex: task.parent_id ? task.lane_index : undefined,
+      insert: false,
     };
 
     this.drag = {
       pointerId: e.pointerId,
       taskId: task.id,
       mode: 'reorder',
+      splitSingleItem: Boolean(splitSingleItem),
       verticalOnly: true,
       startX: e.clientX,
       startY: e.clientY,
@@ -716,6 +720,7 @@ export class GanttView {
       childSpareVisible: false,
       reorderOrigIndex: task.parent_id ? task.lane_index : task.row_index,
       reorderTargetIndex: task.parent_id ? task.lane_index : task.row_index,
+      reorderInsertSlot: null,
       lastValidSpec: initialSpec,
       lastValidPayload: null,
       lastValidTasks: null,
@@ -928,7 +933,7 @@ export class GanttView {
         line = el('div', 'reorder-drop-line');
         container.appendChild(line);
       }
-      line.style.top = `${Math.max(0, Math.round(this.reorderLineY))}px`;
+      line.style.top = `${Math.max(2, Math.round(this.reorderLineY))}px`;
     }
   }
 
@@ -981,11 +986,12 @@ export class GanttView {
       if (!drag.origTask.parent_id) {
         const realRows = drag.baseRowLayouts.filter((r) => !r.isSpareRow);
         const n = realRows.length;
-        if (n <= 1) return;
+        if (n === 0) return;
         const origIdx = realRows.findIndex(
           (r) => r.rowIndex === drag.origTask.row_index
         );
         if (origIdx === -1) return;
+        if (!drag.splitSingleItem && n <= 1) return;
 
         let insertSlot = n;
         for (let i = 0; i < n; i++) {
@@ -996,10 +1002,20 @@ export class GanttView {
         }
         const lineY =
           insertSlot === 0
-            ? realRows[0].y
+            ? Math.max(2, realRows[0].y)
             : insertSlot >= n
               ? realRows[n - 1].y + realRows[n - 1].height - 2
               : realRows[insertSlot].y - 1;
+
+        if (drag.splitSingleItem) {
+          drag.reorderOrigIndex = origIdx;
+          drag.reorderInsertSlot = insertSlot;
+          drag.reorderTargetIndex = insertSlot;
+          this.reorderLineY = lineY;
+          this._updateReorderDropLineDom();
+          return;
+        }
+
         const targetIndex =
           insertSlot === origIdx || insertSlot === origIdx + 1
             ? origIdx
@@ -1015,8 +1031,9 @@ export class GanttView {
         const parentRow = drag.baseRowLayouts.find((r) =>
           r.groups.some((g) => g.id === drag.origTask.parent_id)
         );
-        if (!parentRow || parentRow.lanesCount <= 1) return;
+        if (!parentRow || parentRow.lanesCount === 0) return;
         const n = parentRow.lanesCount;
+        if (!drag.splitSingleItem && n <= 1) return;
         const origIdx = drag.origTask.lane_index;
         const lanesTopY = parentRow.y + this.metrics.groupHeaderH;
 
@@ -1027,7 +1044,20 @@ export class GanttView {
             break;
           }
         }
-        const lineY = lanesTopY + insertSlot * this.metrics.laneH - 1;
+        const lineY =
+          insertSlot === 0
+            ? Math.max(2, lanesTopY)
+            : lanesTopY + insertSlot * this.metrics.laneH - 1;
+
+        if (drag.splitSingleItem) {
+          drag.reorderOrigIndex = origIdx;
+          drag.reorderInsertSlot = insertSlot;
+          drag.reorderTargetIndex = insertSlot;
+          this.reorderLineY = lineY;
+          this._updateReorderDropLineDom();
+          return;
+        }
+
         const targetIndex =
           insertSlot === origIdx || insertSlot === origIdx + 1
             ? origIdx
@@ -1051,6 +1081,9 @@ export class GanttView {
     let newDuration = drag.origTask.duration_days;
     let newRowIndex = drag.origTask.row_index;
     let newLaneIndex = drag.origTask.lane_index;
+    let wantInsert = false;
+    let insertLineY = null;
+    let fallbackInsert = null;
 
     const maxCol = Math.max(0, this.visibleDays.length - 1);
     let renderDragOpts = {};
@@ -1072,26 +1105,26 @@ export class GanttView {
       const relY = e.clientY - rect.top;
 
       if (!drag.origTask.parent_id) {
-        const rows = drag.baseRowLayouts;
-        let hitRow = drag.origTask.row_index;
-        if (rows.length > 0) {
-          if (relY < rows[0].y) {
-            hitRow = rows[0].rowIndex;
-          } else if (
-            relY >=
-            rows[rows.length - 1].y + rows[rows.length - 1].height
-          ) {
-            hitRow = rows[rows.length - 1].rowIndex;
-          } else {
-            for (const r of rows) {
-              if (relY >= r.y && relY < r.y + r.height) {
-                hitRow = r.rowIndex;
-                break;
-              }
-            }
-          }
+        const realRows = drag.baseRowLayouts.filter((r) => !r.isSpareRow);
+        const drop = resolveTopVerticalDrop(realRows, relY);
+        const ownRow = drag.origTask.row_index;
+        const nearOwnRowEdge =
+          drop.insert &&
+          (drop.insertIndex === ownRow || drop.insertIndex === ownRow + 1) &&
+          Math.abs(dy) < 10;
+        if (drop.insert && !nearOwnRowEdge) {
+          wantInsert = true;
+          newRowIndex = drop.insertIndex;
+          insertLineY = drop.lineY;
+        } else if (nearOwnRowEdge) {
+          newRowIndex = ownRow;
+        } else {
+          newRowIndex = drop.rowIndex;
+          fallbackInsert = {
+            rowIndex: drop.fallbackInsertIndex,
+            lineY: drop.fallbackLineY,
+          };
         }
-        newRowIndex = hitRow;
         renderDragOpts = { minRowCount: drag.baseTopRowCount };
       } else {
         const parentRow = drag.baseRowLayouts.find((r) =>
@@ -1099,33 +1132,34 @@ export class GanttView {
         );
         if (parentRow && parentRow.lanesCount > 0) {
           const lanesTopY = parentRow.y + this.metrics.groupHeaderH;
-          const baseLanesBottomY = lanesTopY + parentRow.lanesCount * this.metrics.laneH;
-          const rawLane = Math.floor((relY - lanesTopY) / this.metrics.laneH);
-
-          // Open spare child lane ONLY when pointer enters the bottom of this parent
-          const pointerInsideParentBottom =
-            relY >= baseLanesBottomY - this.metrics.laneH * 0.3 &&
-            relY <= parentRow.y + parentRow.height + this.metrics.laneH;
-
-          const siblings = drag.origTasks.filter(
-            (item) => item.parent_id === drag.origTask.parent_id
-          );
-          const soleInBottomLane =
-            drag.origTask.lane_index === parentRow.lanesCount - 1 &&
-            siblings.filter((s) => s.lane_index === drag.origTask.lane_index)
-              .length === 1;
-
-          const allowSpare = pointerInsideParentBottom && !soleInBottomLane;
-          drag.childSpareVisible = allowSpare;
-          const maxAllowedLane = allowSpare
-            ? parentRow.lanesCount
-            : parentRow.lanesCount - 1;
-          newLaneIndex = clamp(rawLane, 0, maxAllowedLane);
-
+          const drop = resolveChildVerticalDrop({
+            lanesTopY,
+            laneH: this.metrics.laneH,
+            lanesCount: parentRow.lanesCount,
+            relY,
+          });
+          const ownLane = drag.origTask.lane_index;
+          const nearOwnLaneEdge =
+            drop.insert &&
+            (drop.insertIndex === ownLane || drop.insertIndex === ownLane + 1) &&
+            Math.abs(dy) < 10;
+          if (drop.insert && !nearOwnLaneEdge) {
+            wantInsert = true;
+            newLaneIndex = drop.insertIndex;
+            insertLineY = drop.lineY;
+          } else if (nearOwnLaneEdge) {
+            newLaneIndex = ownLane;
+          } else {
+            newLaneIndex = drop.laneIndex;
+            fallbackInsert = {
+              laneIndex: drop.fallbackInsertIndex,
+              lineY: drop.fallbackLineY,
+            };
+          }
           renderDragOpts = {
             minLanesForGroup: {
               id: drag.origTask.parent_id,
-              count: allowSpare ? parentRow.lanesCount + 1 : parentRow.lanesCount,
+              count: parentRow.lanesCount,
             },
           };
         }
@@ -1167,30 +1201,95 @@ export class GanttView {
       durationDays: newDuration,
       rowIndex: drag.origTask.parent_id ? undefined : newRowIndex,
       laneIndex: drag.origTask.parent_id ? newLaneIndex : undefined,
+      insert: wantInsert,
     };
 
-    const solved = findNearestValidMove(
+    let solved = findNearestValidMove(
       drag.origTasks,
       this.holidaySet,
       drag.lastValidSpec,
       targetSpec
     );
 
+    // Smart fallback: when dragging vertically into the middle of another row/lane whose dates
+    // overlap, automatically promote to inserting as its own row/lane above or below!
+    if (
+      drag.mode === 'move' &&
+      !wantInsert &&
+      fallbackInsert &&
+      solved.blocked &&
+      solved.error_code === 'TASK_OVERLAP'
+    ) {
+      const isDifferentRowOrLane = drag.origTask.parent_id
+        ? newLaneIndex !== drag.origTask.lane_index
+        : newRowIndex !== drag.origTask.row_index;
+      if (isDifferentRowOrLane) {
+        const fbSpec = {
+          ...targetSpec,
+          rowIndex: drag.origTask.parent_id ? undefined : fallbackInsert.rowIndex,
+          laneIndex: drag.origTask.parent_id ? fallbackInsert.laneIndex : undefined,
+          insert: true,
+        };
+        const fbSolved = findNearestValidMove(
+          drag.origTasks,
+          this.holidaySet,
+          drag.lastValidSpec,
+          fbSpec
+        );
+        if (fbSolved.result) {
+          solved = fbSolved;
+          wantInsert = true;
+          insertLineY = fallbackInsert.lineY;
+        }
+      }
+    }
+
     if (solved.result) {
       drag.lastValidSpec = solved.result.spec;
       drag.lastValidPayload = solved.result.movePayload;
       drag.lastValidTasks = solved.result.tasks;
 
-      if (drag.mode === 'move') {
-        this.dropTargetBandKey = this._resolveDropTargetBandKey(
-          drag.baseRowLayouts,
-          drag.origTask,
-          solved.result.spec.rowIndex,
-          solved.result.spec.laneIndex
+      if (drag.mode === 'move' && solved.result.spec.insert) {
+        if (insertLineY !== null) {
+          drag.lastInsertLineY = insertLineY;
+        }
+        const effectiveLineY =
+          insertLineY !== null ? insertLineY : (drag.lastInsertLineY ?? null);
+        const orderChanged = !this._tasksOrderEqual(
+          drag.origTasks,
+          solved.result.tasks
         );
+        this.dropTargetBandKey = null;
+        this.reorderLineY = orderChanged ? effectiveLineY : null;
+        const horizPreview = applyDragPreview(drag.origTasks, this.holidaySet, {
+          taskId: drag.taskId,
+          mode: 'move',
+          startDay: solved.result.spec.startDay,
+          durationDays: solved.result.spec.durationDays,
+          rowIndex: drag.origTask.parent_id ? undefined : drag.origTask.row_index,
+          laneIndex: drag.origTask.parent_id ? drag.origTask.lane_index : undefined,
+          insert: false,
+        });
+        this._renderBody(
+          horizPreview.ok ? horizPreview.tasks : drag.origTasks,
+          renderDragOpts
+        );
+        this._updateReorderDropLineDom();
+      } else {
+        drag.lastInsertLineY = null;
+        this.reorderLineY = null;
+        this._updateReorderDropLineDom();
+        if (drag.mode === 'move') {
+          this.dropTargetBandKey = this._resolveDropTargetBandKey(
+            drag.baseRowLayouts,
+            drag.origTask,
+            solved.result.spec.rowIndex,
+            solved.result.spec.laneIndex
+          );
+        }
+        this._renderBody(solved.result.tasks, renderDragOpts);
       }
 
-      this._renderBody(solved.result.tasks, renderDragOpts);
       if (!drag.verticalOnly) {
         this._updateDragDatePill(
           drag.taskId,
@@ -1203,6 +1302,41 @@ export class GanttView {
     if (solved.blocked && solved.blockingIds?.length) {
       this.flashBlockingTasks(solved.blockingIds);
     }
+  }
+
+  _tasksOrderEqual(aTasks, bTasks) {
+    if (!Array.isArray(aTasks) || !Array.isArray(bTasks) || aTasks.length !== bTasks.length) {
+      return false;
+    }
+    const bMap = new Map(bTasks.map((t) => [t.id, t]));
+    for (const a of aTasks) {
+      const b = bMap.get(a.id);
+      if (!b) return false;
+      if (a.row_index !== b.row_index || a.lane_index !== b.lane_index) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  _tasksLayoutEqual(aTasks, bTasks) {
+    if (!Array.isArray(aTasks) || !Array.isArray(bTasks) || aTasks.length !== bTasks.length) {
+      return false;
+    }
+    const bMap = new Map(bTasks.map((t) => [t.id, t]));
+    for (const a of aTasks) {
+      const b = bMap.get(a.id);
+      if (!b) return false;
+      if (
+        a.start_date !== b.start_date ||
+        a.duration_days !== b.duration_days ||
+        a.row_index !== b.row_index ||
+        a.lane_index !== b.lane_index
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   _onDragEnd(cancelled) {
@@ -1219,6 +1353,24 @@ export class GanttView {
     if (!drag || !drag.active) return;
 
     if (drag.mode === 'reorder') {
+      if (!cancelled && drag.splitSingleItem && Number.isInteger(drag.reorderInsertSlot)) {
+        const preview = applyDragPreview(drag.origTasks, this.holidaySet, {
+          taskId: drag.taskId,
+          mode: 'move',
+          startDay: drag.origStartDay,
+          durationDays: drag.origTask.duration_days,
+          rowIndex: drag.origTask.parent_id ? undefined : drag.reorderInsertSlot,
+          laneIndex: drag.origTask.parent_id ? drag.reorderInsertSlot : undefined,
+          insert: true,
+        });
+        if (preview.ok && !this._tasksLayoutEqual(drag.origTasks, preview.tasks)) {
+          this._renderBody(preview.tasks);
+          this.cb.onCommitMove?.(preview.movePayload, drag.origTasks);
+          return;
+        }
+        this._renderBody(drag.origTasks);
+        return;
+      }
       if (
         !cancelled &&
         Number.isInteger(drag.reorderTargetIndex) &&
@@ -1240,14 +1392,11 @@ export class GanttView {
     }
 
     const payload = drag.lastValidPayload;
-    const orig = drag.origTask;
     const changed =
       !cancelled &&
       payload &&
-      (payload.start_date !== orig.start_date ||
-        payload.duration_days !== orig.duration_days ||
-        (!orig.parent_id && payload.row_index !== orig.row_index) ||
-        (orig.parent_id && payload.lane_index !== orig.lane_index));
+      drag.lastValidTasks &&
+      !this._tasksLayoutEqual(drag.origTasks, drag.lastValidTasks);
 
     if (changed) {
       this._renderBody(drag.lastValidTasks || this.board.tasks);
@@ -2391,18 +2540,37 @@ export class GanttView {
           cDays.classList.add('is-multi');
         }
 
-        // Vertical drag grip on #LT rows (shown when Edit Mode is ON)
+        // Vertical drag grip + whole-row drag on #LT rows (shown when Edit Mode is ON)
         if (this.canEdit && rowItems.length > 0) {
           cTask.classList.add('has-drag-grip');
+          tr.classList.add('is-reorderable');
           const grip = el('span', 'lt-drag-grip', '⋮⋮');
           grip.setAttribute('aria-hidden', 'true');
           grip.addEventListener('pointerdown', (e) => {
+            e.preventDefault();
             const dragTarget =
               rowItems.find((it) => it.id === this.selectedTaskId) ||
               rowItems[0];
-            this._startLeftGripDrag(dragTarget, e);
+            this._startLeftGripDrag(dragTarget, e, { splitSingleItem: false });
           });
           cTask.appendChild(grip);
+
+          // Allow dragging anywhere on the left-table row (> 4px threshold preserves click/dblclick)
+          tr.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            if (e.target.closest('button, .lt-drag-grip')) return;
+            const itemEl = e.target.closest('.lt-item');
+            const clickedItem = itemEl
+              ? rowItems.find((it) => it.id === itemEl.dataset.taskId)
+              : null;
+            const dragTarget =
+              clickedItem ||
+              rowItems.find((it) => it.id === this.selectedTaskId) ||
+              rowItems[0];
+            // If dragging one specific task from a multi-task merged row, split that task cleanly!
+            const splitSingleItem = Boolean(clickedItem && rowItems.length > 1);
+            this._startLeftGripDrag(dragTarget, e, { splitSingleItem });
+          });
         }
 
         if (rowItems.length === 0) {

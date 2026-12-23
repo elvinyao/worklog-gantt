@@ -254,3 +254,142 @@ test('milestone CSS layers sit below regular bars while keeping label clickable 
   );
   assert.doesNotMatch(cssSrc, /--bar-bg-empty:/);
 });
+
+test('resolveVerticalDropTarget supports inserting before row 0, between rows, and inside child lanes', async () => {
+  const { resolveTopVerticalDrop, resolveChildVerticalDrop } = await import(
+    '../frontend/js/core/gantt_helpers.js'
+  );
+
+  const realRows = [
+    { rowIndex: 0, y: 0, height: 132, hasExpandedGroup: true },
+    { rowIndex: 1, y: 132, height: 44, hasExpandedGroup: false },
+    { rowIndex: 2, y: 176, height: 44, hasExpandedGroup: false },
+  ];
+
+  // Dragging near/above top of row 0 -> insert at index 0 (#1!)
+  const topHit = resolveTopVerticalDrop(realRows, 5);
+  assert.equal(topHit.insert, true);
+  assert.equal(topHit.insertIndex, 0);
+  assert.ok(topHit.lineY >= 2, 'Top insertion line must stay visible (not clipped at y=0)');
+
+  // Dragging into middle of row 1 -> merge onto row 1, with automatic insert fallback
+  const midHit = resolveTopVerticalDrop(realRows, 154);
+  assert.equal(midHit.insert, false);
+  assert.equal(midHit.rowIndex, 1);
+  assert.equal(typeof midHit.fallbackInsertIndex, 'number');
+
+  // Dragging near bottom of row 1 -> insert between row 1 and row 2 (index 2)
+  const betweenHit = resolveTopVerticalDrop(realRows, 173);
+  assert.equal(betweenHit.insert, true);
+  assert.equal(betweenHit.insertIndex, 2);
+
+  // Dragging below last row -> insert at end (index 3)
+  const bottomHit = resolveTopVerticalDrop(realRows, 230);
+  assert.equal(bottomHit.insert, true);
+  assert.equal(bottomHit.insertIndex, 3);
+
+  // Child lanes: top of lane 0 -> insert at lane 0 (#1 inside parent!)
+  const childTop = resolveChildVerticalDrop({ lanesTopY: 42, laneH: 40, lanesCount: 2, relY: 45 });
+  assert.equal(childTop.insert, true);
+  assert.equal(childTop.insertIndex, 0);
+
+  // Child lanes: bottom below lane 1 -> insert at lane 2
+  const childBottom = resolveChildVerticalDrop({ lanesTopY: 42, laneH: 40, lanesCount: 2, relY: 130 });
+  assert.equal(childBottom.insert, true);
+  assert.equal(childBottom.insertIndex, 2);
+});
+
+test('applyDragPreview with insert=true promotes overlapping temp/child to first and splits merged rows', async () => {
+  const { applyDragPreview, parseIsoDay } = await import('../frontend/js/core/calendar.js');
+  const hset = new Set();
+
+  const tasks = [
+    {
+      id: 'g0',
+      kind: 'group',
+      parent_id: null,
+      start_date: '2026-12-14',
+      duration_days: 8,
+      row_index: 0,
+      lane_index: 0,
+      lanes: 2,
+    },
+    {
+      id: 'c0',
+      kind: 'task',
+      parent_id: 'g0',
+      start_date: '2026-12-14',
+      duration_days: 3,
+      row_index: 0,
+      lane_index: 0,
+    },
+    {
+      id: 'c1',
+      kind: 'task',
+      parent_id: 'g0',
+      start_date: '2026-12-14',
+      duration_days: 3,
+      row_index: 0,
+      lane_index: 1,
+    },
+    {
+      id: 't_new',
+      kind: 'task',
+      parent_id: null,
+      start_date: '2026-12-15',
+      duration_days: 2,
+      row_index: 1,
+      lane_index: 0,
+    },
+  ];
+
+  // 1) Promote overlapping temp task t_new to row 0 (#1!)
+  const rTop = applyDragPreview(tasks, hset, {
+    taskId: 't_new',
+    mode: 'move',
+    startDay: parseIsoDay('2026-12-15'),
+    durationDays: 2,
+    rowIndex: 0,
+    insert: true,
+  });
+  assert.equal(rTop.ok, true);
+  assert.equal(rTop.movePayload.insert, true);
+  assert.equal(rTop.movePayload.row_index, 0);
+  const byId1 = new Map(rTop.tasks.map((x) => [x.id, x]));
+  assert.equal(byId1.get('t_new').row_index, 0);
+  assert.equal(byId1.get('g0').row_index, 1);
+
+  // 2) Promote overlapping child c1 to lane 0 (#1 inside g0!)
+  const rChild = applyDragPreview(tasks, hset, {
+    taskId: 'c1',
+    mode: 'move',
+    startDay: parseIsoDay('2026-12-14'),
+    durationDays: 3,
+    laneIndex: 0,
+    insert: true,
+  });
+  assert.equal(rChild.ok, true);
+  assert.equal(rChild.movePayload.insert, true);
+  assert.equal(rChild.movePayload.lane_index, 0);
+  const byId2 = new Map(rChild.tasks.map((x) => [x.id, x]));
+  assert.equal(byId2.get('c1').lane_index, 0);
+  assert.equal(byId2.get('c0').lane_index, 1);
+
+  // 3) Split a merged row (tA + tB both row 0) by inserting tB at row 0!
+  const merged = [
+    { id: 'tA', kind: 'task', parent_id: null, start_date: '2026-12-14', duration_days: 2, row_index: 0, lane_index: 0 },
+    { id: 'tB', kind: 'task', parent_id: null, start_date: '2026-12-18', duration_days: 2, row_index: 0, lane_index: 0 },
+  ];
+  const rSplit = applyDragPreview(merged, hset, {
+    taskId: 'tB',
+    mode: 'move',
+    startDay: parseIsoDay('2026-12-18'),
+    durationDays: 2,
+    rowIndex: 0,
+    insert: true,
+  });
+  assert.equal(rSplit.ok, true);
+  const byId3 = new Map(rSplit.tasks.map((x) => [x.id, x]));
+  assert.equal(byId3.get('tB').row_index, 0);
+  assert.equal(byId3.get('tA').row_index, 1);
+});

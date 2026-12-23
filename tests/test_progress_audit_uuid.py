@@ -244,6 +244,183 @@ def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
     )
 
 
+def test_move_with_insert_promotes_temp_and_child_to_first_and_splits_merged_rows(admin_client):
+    board = admin_client.get("/api/board").json()
+    for t in [x for x in board["tasks"] if x["parent_id"] is None]:
+        assert admin_client.delete(f"/api/tasks/{t['id']}").status_code == 200
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+
+    users = {u["username"]: u["id"] for u in admin_client.get("/api/users").json()["users"]}
+    type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
+    admin_id = users["admin"]
+
+    # Row 0: Parent group, Row 1: New temp task overlapping Row 0 dates!
+    g0 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "Existing First Group",
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 8,
+        },
+    ).json()["task"]
+    t_new = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "New Temp Task",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-15",
+            "duration_days": 3,
+        },
+    ).json()["task"]
+    assert g0["row_index"] == 0
+    assert t_new["row_index"] == 1
+
+    # 1) Insert temp task at row 0 (#1) even though its dates overlap Row 0 group!
+    r1 = admin_client.put(
+        "/api/board/tasks/move",
+        json={
+            "task_id": t_new["id"],
+            "mode": "move",
+            "start_date": t_new["start_date"],
+            "duration_days": t_new["duration_days"],
+            "row_index": 0,
+            "insert": True,
+        },
+    )
+    assert r1.status_code == 200, r1.text
+    m1 = {t["id"]: t for t in r1.json()["tasks"]}
+    assert m1[t_new["id"]]["row_index"] == 0
+    assert m1[g0["id"]]["row_index"] == 1
+
+    # 2) Merge a non-overlapping temp task onto Row 0, then split it out into #1 via insert=True!
+    t_merged = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Shared Row Temp",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-22",
+            "duration_days": 2,
+            "row_index": 0,
+        },
+    ).json()["task"]
+    assert t_merged["row_index"] == 0
+
+    r_split = admin_client.put(
+        "/api/board/tasks/move",
+        json={
+            "task_id": t_merged["id"],
+            "mode": "move",
+            "start_date": t_merged["start_date"],
+            "duration_days": t_merged["duration_days"],
+            "row_index": 0,
+            "insert": True,
+        },
+    )
+    assert r_split.status_code == 200, r_split.text
+    ms = {t["id"]: t for t in r_split.json()["tasks"]}
+    assert ms[t_merged["id"]]["row_index"] == 0
+    assert ms[t_new["id"]]["row_index"] == 1
+    assert ms[g0["id"]]["row_index"] == 2
+
+    # 3) Dragging #1 (t_merged) down below g0 (insert at row 3) moves it cleanly to bottom!
+    r_down = admin_client.put(
+        "/api/board/tasks/move",
+        json={
+            "task_id": t_merged["id"],
+            "mode": "move",
+            "start_date": t_merged["start_date"],
+            "duration_days": t_merged["duration_days"],
+            "row_index": 3,
+            "insert": True,
+        },
+    )
+    assert r_down.status_code == 200, r_down.text
+    md = {t["id"]: t for t in r_down.json()["tasks"]}
+    assert md[t_new["id"]]["row_index"] == 0
+    assert md[g0["id"]]["row_index"] == 1
+    assert md[t_merged["id"]]["row_index"] == 2
+
+    # 4) Child tasks inside g0: promote overlapping child2 to lane 0, and split merged child3 to lane 0!
+    c1 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g0["id"],
+            "name": "Child 1",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 3,
+            "lane_index": 0,
+        },
+    ).json()["task"]
+    c2 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g0["id"],
+            "name": "Child 2 Overlap",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 3,
+            "lane_index": 1,
+        },
+    ).json()["task"]
+    rc1 = admin_client.put(
+        "/api/board/tasks/move",
+        json={
+            "task_id": c2["id"],
+            "mode": "move",
+            "start_date": c2["start_date"],
+            "duration_days": c2["duration_days"],
+            "lane_index": 0,
+            "insert": True,
+        },
+    )
+    assert rc1.status_code == 200, rc1.text
+    mc1 = {t["id"]: t for t in rc1.json()["tasks"]}
+    assert mc1[c2["id"]]["lane_index"] == 0
+    assert mc1[c1["id"]]["lane_index"] == 1
+
+    c3 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g0["id"],
+            "name": "Child 3 Merged",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-21",
+            "duration_days": 2,
+            "lane_index": 0,
+        },
+    ).json()["task"]
+    assert c3["lane_index"] == 0
+    rc_split = admin_client.put(
+        "/api/board/tasks/move",
+        json={
+            "task_id": c3["id"],
+            "mode": "move",
+            "start_date": c3["start_date"],
+            "duration_days": c3["duration_days"],
+            "lane_index": 0,
+            "insert": True,
+        },
+    )
+    assert rc_split.status_code == 200, rc_split.text
+    mcs = {t["id"]: t for t in rc_split.json()["tasks"]}
+    assert mcs[c3["id"]]["lane_index"] == 0
+    assert mcs[c2["id"]]["lane_index"] == 1
+    assert mcs[c1["id"]]["lane_index"] == 2
+
+
 def test_place_top_and_place_child_prefer_bottom_vs_recurring_pack(admin_client):
     top_tasks = [
         _task("t1", start_date="2026-12-14", duration_days=3, row_index=0),

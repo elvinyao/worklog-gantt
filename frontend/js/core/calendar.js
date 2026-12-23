@@ -291,7 +291,8 @@ export function cloneTasks(tasks) {
 // Client-side drag/resize validation & preview matching backend/scheduler.py
 // Returns blockingIds on constraint violation for silent amber container flash.
 export function applyDragPreview(origTasks, holidaySet, moveSpec) {
-  const { taskId, mode, startDay, durationDays, rowIndex, laneIndex } = moveSpec;
+  const { taskId, mode, startDay, durationDays, rowIndex, laneIndex, insert = false } = moveSpec;
+  const useInsert = Boolean(insert) && mode === 'move';
   if (!Number.isInteger(durationDays) || durationDays < 1) {
     return { ok: false, error_code: 'INVALID_DURATION', blockingIds: [taskId] };
   }
@@ -312,9 +313,20 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
   target.start_date = formatIsoDay(newStart);
   target.duration_days = durationDays;
 
+  let requestedRow = target.parent_id ? undefined : target.row_index;
+  let requestedLane = target.parent_id ? target.lane_index : undefined;
+
   if (target.parent_id) {
     // Child task: parent is immutable
     if (Number.isInteger(laneIndex) && laneIndex >= 0) {
+      requestedLane = laneIndex;
+      if (useInsert) {
+        for (const s of tasks) {
+          if (s.parent_id === target.parent_id && s.id !== target.id && s.lane_index >= laneIndex) {
+            s.lane_index += 1;
+          }
+        }
+      }
       target.lane_index = laneIndex;
     }
     const parent = tasks.find((t) => t.id === target.parent_id);
@@ -349,6 +361,14 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
   } else {
     // Top-level group or temporary task
     if (Number.isInteger(rowIndex) && rowIndex >= 0) {
+      requestedRow = rowIndex;
+      if (useInsert) {
+        for (const other of tasks) {
+          if (other.parent_id === null && other.id !== target.id && other.row_index >= rowIndex) {
+            other.row_index += 1;
+          }
+        }
+      }
       target.row_index = rowIndex;
     }
 
@@ -398,24 +418,28 @@ export function applyDragPreview(origTasks, holidaySet, moveSpec) {
     }
   }
 
+  const outTasks = useInsert ? compactTasks(tasks) : tasks;
+
   return {
     ok: true,
-    tasks,
+    tasks: outTasks,
     spec: {
       taskId: target.id,
       mode,
       startDay: newStart,
       durationDays,
-      rowIndex: target.parent_id ? undefined : target.row_index,
-      laneIndex: target.parent_id ? target.lane_index : undefined,
+      rowIndex: target.parent_id ? undefined : requestedRow,
+      laneIndex: target.parent_id ? requestedLane : undefined,
+      insert: useInsert,
     },
     movePayload: {
       task_id: target.id,
       mode,
       start_date: target.start_date,
       duration_days: target.duration_days,
-      row_index: target.parent_id ? undefined : target.row_index,
-      lane_index: target.parent_id ? target.lane_index : undefined,
+      row_index: target.parent_id ? undefined : requestedRow,
+      lane_index: target.parent_id ? requestedLane : undefined,
+      insert: useInsert,
     },
   };
 }
@@ -445,6 +469,9 @@ export function findNearestValidMove(origTasks, holidaySet, lastValidSpec, targe
     const baseLaneIndex = sameHorizAtTargetRow.ok
       ? targetSpec.laneIndex
       : lastValidSpec.laneIndex;
+    const baseInsert = sameHorizAtTargetRow.ok
+      ? Boolean(targetSpec.insert)
+      : Boolean(lastValidSpec.insert);
 
     if (sameHorizAtTargetRow.ok) {
       bestResult = sameHorizAtTargetRow;
@@ -473,6 +500,7 @@ export function findNearestValidMove(origTasks, holidaySet, lastValidSpec, targe
           startDay: candStart,
           rowIndex: baseRowIndex,
           laneIndex: baseLaneIndex,
+          insert: baseInsert,
         });
         if (res.ok) {
           lo = mid;
@@ -597,10 +625,19 @@ export function computeKeyboardMove(origTasks, holidaySet, taskId, action) {
 
     if (target.parent_id) {
       const siblings = origTasks.filter((t) => t.parent_id === target.parent_id);
+      const sameLaneCount = siblings.filter((s) => s.lane_index === target.lane_index).length;
+      if (dir < 0 && target.lane_index === 0 && sameLaneCount > 1) {
+        return applyDragPreview(origTasks, holidaySet, {
+          taskId,
+          mode: 'move',
+          startDay: curStart,
+          durationDays: curDur,
+          laneIndex: 0,
+          insert: true,
+        });
+      }
       const maxLane = siblings.reduce((m, s) => Math.max(m, s.lane_index), 0);
-      const soleInBottomLane =
-        target.lane_index === maxLane &&
-        siblings.filter((s) => s.lane_index === maxLane).length === 1;
+      const soleInBottomLane = target.lane_index === maxLane && sameLaneCount === 1;
       const upperBound = dir > 0 && !soleInBottomLane ? maxLane + 1 : maxLane;
 
       for (let l = target.lane_index + dir; l >= 0 && l <= upperBound; l += dir) {
@@ -619,10 +656,19 @@ export function computeKeyboardMove(origTasks, holidaySet, taskId, action) {
 
     // Top-level row_up / row_down
     const topItems = origTasks.filter((t) => !t.parent_id);
+    const sameRowCount = topItems.filter((item) => item.row_index === target.row_index).length;
+    if (dir < 0 && target.row_index === 0 && sameRowCount > 1) {
+      return applyDragPreview(origTasks, holidaySet, {
+        taskId,
+        mode: 'move',
+        startDay: curStart,
+        durationDays: curDur,
+        rowIndex: 0,
+        insert: true,
+      });
+    }
     const maxRow = topItems.reduce((m, item) => Math.max(m, item.row_index), 0);
-    const soleInBottomRow =
-      target.row_index === maxRow &&
-      topItems.filter((item) => item.row_index === maxRow).length === 1;
+    const soleInBottomRow = target.row_index === maxRow && sameRowCount === 1;
     const upperBound = dir > 0 && !soleInBottomRow ? maxRow + 1 : maxRow;
 
     for (let r = target.row_index + dir; r >= 0 && r <= upperBound; r += dir) {

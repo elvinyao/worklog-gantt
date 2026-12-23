@@ -523,6 +523,7 @@ def move_task(
             holidays,
             row_index=body.row_index,
             lane_index=body.lane_index,
+            insert=bool(body.insert),
         )
         persist_task_layout(conn, updated_tasks, now_iso)
         board_rev = bump_board_rev(conn)
@@ -535,7 +536,12 @@ def move_task(
             "move_task",
             target_id=body.task_id,
             target_name=moved_name,
-            detail={"mode": body.mode, "start_date": body.start_date, "duration_days": duration_days},
+            detail={
+                "mode": body.mode,
+                "start_date": body.start_date,
+                "duration_days": duration_days,
+                "insert": bool(body.insert),
+            },
         )
         conn.commit()
         return {

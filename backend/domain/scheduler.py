@@ -520,6 +520,7 @@ def apply_move(
     *,
     row_index: int | None = None,
     lane_index: int | None = None,
+    insert: bool = False,
 ) -> list[dict[str, Any]]:
     """Apply an atomic move/resize to a copy of `tasks`, validate constraints, and compact."""
     if mode not in ("move", "resize_left", "resize_right"):
@@ -541,7 +542,16 @@ def apply_move(
     affected_ids = {task_id}
     if target["kind"] == "group":
         if row_index is not None:
-            target["row_index"] = int(row_index)
+            ins_row = max(0, int(row_index))
+            if insert and mode == "move":
+                for other in updated:
+                    if (
+                        other["id"] != task_id
+                        and other.get("parent_id") is None
+                        and int(other["row_index"]) >= ins_row
+                    ):
+                        other["row_index"] = int(other["row_index"]) + 1
+            target["row_index"] = ins_row
         if mode == "move":
             delta = working_day_diff(old_start, new_start, hset)
             if delta != 0:
@@ -552,10 +562,29 @@ def apply_move(
                         affected_ids.add(t["id"])
     elif target.get("parent_id") is None:
         if row_index is not None:
-            target["row_index"] = int(row_index)
+            ins_row = max(0, int(row_index))
+            if insert and mode == "move":
+                for other in updated:
+                    if (
+                        other["id"] != task_id
+                        and other.get("parent_id") is None
+                        and int(other["row_index"]) >= ins_row
+                    ):
+                        other["row_index"] = int(other["row_index"]) + 1
+            target["row_index"] = ins_row
     else:
         if lane_index is not None:
-            target["lane_index"] = int(lane_index)
+            ins_lane = max(0, int(lane_index))
+            if insert and mode == "move":
+                pid = target["parent_id"]
+                for other in updated:
+                    if (
+                        other["id"] != task_id
+                        and other.get("parent_id") == pid
+                        and int(other["lane_index"]) >= ins_lane
+                    ):
+                        other["lane_index"] = int(other["lane_index"]) + 1
+            target["lane_index"] = ins_lane
 
     validate_tasks_scoped(updated, hset, affected_ids)
     return compact_board(updated)

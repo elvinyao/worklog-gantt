@@ -267,6 +267,7 @@ class TaskMoveRequest(BaseModel):
     duration_days: Any
     row_index: int | None = None
     lane_index: int | None = None
+    insert: bool = False
     expected_rev: int | None = None
 
 
