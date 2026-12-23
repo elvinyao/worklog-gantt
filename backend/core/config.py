@@ -78,3 +78,27 @@ def get_session_ttl_days() -> int:
 
 def get_seed_demo_data() -> bool:
     return os.environ.get("SEED_DEMO_DATA", "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_trust_proxy_headers() -> bool:
+    return os.environ.get("TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_cookie_secure_mode() -> str:
+    """Return 'true', 'false', or 'auto' for session cookie Secure attribute."""
+    raw = os.environ.get("COOKIE_SECURE", "auto").strip().lower()
+    if raw in ("1", "true", "yes", "on"):
+        return "true"
+    if raw in ("0", "false", "no", "off"):
+        return "false"
+    return "auto"
+
+
+def get_allow_private_webhooks() -> bool:
+    return os.environ.get("ALLOW_PRIVATE_WEBHOOKS", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
+MAX_DB_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
+MAX_JSON_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB
+MAX_CSV_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MiB
+MAX_ICAL_BYTES = 5 * 1024 * 1024  # 5 MiB

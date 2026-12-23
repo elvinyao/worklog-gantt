@@ -37,6 +37,8 @@ from backend.domain.scheduler import (
     apply_reorder,
     compact_board,
     detect_board_conflicts,
+    is_working_day,
+    next_working_day,
     parse_date,
     place_child,
     ranges_overlap,
@@ -603,7 +605,7 @@ def archive_task(
         check_expected_rev(conn, expected_rev)
 
         row = conn.execute(
-            "SELECT id, kind, name FROM tasks WHERE id = ? AND archived_at IS NULL",
+            "SELECT id, kind, parent_id, name FROM tasks WHERE id = ? AND archived_at IS NULL",
             (task_id,),
         ).fetchone()
         if row is None:
@@ -624,7 +626,10 @@ def archive_task(
         )
         remaining = compact_board(fetch_all_tasks(conn))
         persist_task_layout(conn, remaining, now_iso)
-        sync_parent_progress(conn)
+        if row["parent_id"] is not None:
+            sync_parent_progress(conn, [str(row["parent_id"])], reset_empty=True)
+        else:
+            sync_parent_progress(conn)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(
@@ -682,6 +687,9 @@ def unarchive_task(
         restored_ids: list[str] = []
 
         if target["kind"] == "group":
+            t_start_d = parse_date(target["start_date"])
+            if not is_working_day(t_start_d, holidays):
+                target["start_date"] = next_working_day(t_start_d, holidays).isoformat()
             target["row_index"] = _pick_non_overlapping_row(
                 active,
                 target["start_date"],
@@ -705,12 +713,48 @@ def unarchive_task(
                         """,
                     (task_id, batch_id),
                 ).fetchall()
+                p_start, p_end = task_span(target, holidays)
                 for kr in kids:
                     kid = row_to_task(kr)
+                    ks_d = parse_date(kid["start_date"])
+                    if not is_working_day(ks_d, holidays):
+                        kid["start_date"] = next_working_day(ks_d, holidays).isoformat()
+                    k_start, k_end = task_span(kid, holidays)
+                    if k_start >= p_start and k_end <= p_end:
+                        kid["lane_index"] = _pick_non_overlapping_lane(
+                            active,
+                            task_id,
+                            kid["start_date"],
+                            int(kid["duration_days"]),
+                            int(kid["lane_index"]),
+                            holidays,
+                        )
+                    else:
+                        try:
+                            lane_idx, start_d = place_child(
+                                active,
+                                task_id,
+                                int(kid["duration_days"]),
+                                holidays,
+                            )
+                            kid["lane_index"] = lane_idx
+                            kid["start_date"] = start_d.isoformat()
+                        except AppError:
+                            kid["lane_index"] = _pick_non_overlapping_lane(
+                                active,
+                                task_id,
+                                kid["start_date"],
+                                int(kid["duration_days"]),
+                                int(kid["lane_index"]),
+                                holidays,
+                            )
                     active.append(kid)
                     restored_ids.append(kid["id"])
 
         elif target["parent_id"] is None:
+            t_start_d = parse_date(target["start_date"])
+            if not is_working_day(t_start_d, holidays):
+                target["start_date"] = next_working_day(t_start_d, holidays).isoformat()
             target["row_index"] = _pick_non_overlapping_row(
                 active,
                 target["start_date"],
@@ -737,6 +781,9 @@ def unarchive_task(
                     )
                 raise AppError(404, "NOT_FOUND", f"Parent group {pid} not found")
 
+            c_start_d = parse_date(target["start_date"])
+            if not is_working_day(c_start_d, holidays):
+                target["start_date"] = next_working_day(c_start_d, holidays).isoformat()
             p_start, p_end = task_span(parent, holidays)
             c_start, c_end = task_span(target, holidays)
             if c_start >= p_start and c_end <= p_end:
@@ -800,14 +847,20 @@ def delete_task(
         conn.execute("BEGIN IMMEDIATE")
         check_expected_rev(conn, expected_rev)
 
-        row = conn.execute("SELECT id, name FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        row = conn.execute("SELECT id, kind, parent_id, name FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
+        if row["kind"] == "group":
+            # Prevent child recurring rules from turning into top-level temp-task generators
+            conn.execute("DELETE FROM recurring_rules WHERE parent_id = ?", (task_id,))
         conn.execute("DELETE FROM tasks WHERE parent_id = ?", (task_id,))
         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
         remaining = compact_board(fetch_all_tasks(conn))
         persist_task_layout(conn, remaining, now_iso)
-        sync_parent_progress(conn)
+        if row["parent_id"] is not None:
+            sync_parent_progress(conn, [str(row["parent_id"])], reset_empty=True)
+        else:
+            sync_parent_progress(conn)
         board_rev = bump_board_rev(conn)
         ensure_daily_snapshot(conn)
         record_audit_log(
@@ -1067,6 +1120,14 @@ def restore_snapshot(
         ordered = [t for t in remapped if t.get("parent_id") is None] + [
             t for t in remapped if t.get("parent_id") in group_ids
         ]
+
+        # Validate snapshot payload BEFORE deleting live board tasks
+        for t in ordered:
+            if t.get("kind") not in VALID_KINDS:
+                raise AppError(400, "INVALID_INPUT", f"Invalid task kind in snapshot: {t.get('kind')!r}")
+            parse_date(str(t.get("start_date") or ""))
+            validate_duration(t.get("duration_days"))
+            validate_status(str(t.get("status") or "todo"))
 
         conn.execute("DELETE FROM tasks WHERE archived_at IS NULL")
         # Remove archived copies colliding on PK or unique recurring occurrence

@@ -540,6 +540,7 @@
         };
         scanModal();
       } else if (msg.type === 'config_changed') {
+        sites = { jiraBaseUrl: '', confluenceBaseUrl: '' };
         clearAllPreviews();
         try {
           port.postMessage({ type: 'get_config' });
@@ -572,6 +573,16 @@
     port.onDisconnect.addListener(() => {
       port = null;
       pendingByReq.clear();
+      // Recover any in-flight loading cards so MV3 service worker restarts never leave stuck shimmers
+      for (const [row, entry] of cardsByRow.entries()) {
+        if (entry.state === 'loading') {
+          entry.requestId = null;
+          entry.state = 'error';
+          entry.data = null;
+          entry.error = { code: 'network' };
+          renderCard(row);
+        }
+      }
     });
 
     return port;
@@ -623,7 +634,8 @@
       const hostEl = document.createElement('div');
       hostEl.className = 'wbs-ext-preview-host';
       hostEl.dataset.theme = isDark() ? 'dark' : 'light';
-      const shadow = hostEl.attachShadow({ mode: 'open' });
+      // Closed shadow root prevents main-world page scripts from reading credentialed preview data
+      const shadow = hostEl.attachShadow({ mode: 'closed' });
       row.insertAdjacentElement('afterend', hostEl);
       entry = {
         hostEl,

@@ -1,6 +1,6 @@
-FROM python:3.13-slim
+FROM python:3.13-slim-bookworm
 
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /bin/
 
 ENV TZ=Asia/Tokyo \
     DATA_DIR=/data \
@@ -14,7 +14,9 @@ WORKDIR /app
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 1000 appuser \
+    && useradd --uid 1000 --gid 1000 --home-dir /app --shell /usr/sbin/nologin appuser
 
 COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev --no-install-project
@@ -22,8 +24,10 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY backend ./backend
 COPY frontend ./frontend
 
-RUN mkdir -p /data
+RUN mkdir -p /data && chown -R appuser:appuser /app /data
 VOLUME ["/data"]
+
+USER appuser
 
 EXPOSE 8000
 

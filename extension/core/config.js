@@ -65,6 +65,16 @@ export function hostPattern(baseUrl) {
   return `${url.origin}${pathPart}/*`;
 }
 
+export function contentScriptMatches(baseUrl) {
+  const base = canonicalBase(baseUrl);
+  if (!base) return [];
+  const url = new URL(base);
+  const pathPart = url.pathname && url.pathname !== '/' ? url.pathname : '';
+  if (!pathPart) return [`${url.origin}/*`];
+  // Match both exact subpath (/wbs) and descendant routes (/wbs/*)
+  return [`${url.origin}${pathPart}`, `${url.origin}${pathPart}/*`];
+}
+
 export function sitePermissions(sites) {
   const patterns = new Set();
   for (const key of SITE_KEYS) {
@@ -75,6 +85,34 @@ export function sitePermissions(sites) {
     }
   }
   return [...patterns];
+}
+
+export function removedPermissions(prevSites, nextSites) {
+  const prevOriginPatterns = new Set();
+  for (const key of SITE_KEYS) {
+    const val = prevSites?.[key];
+    if (val) {
+      try {
+        const u = new URL(canonicalBase(val));
+        prevOriginPatterns.add(`${u.origin}/*`);
+      } catch {
+        // ignore invalid legacy value
+      }
+    }
+  }
+  const nextOriginPatterns = new Set();
+  for (const key of SITE_KEYS) {
+    const val = nextSites?.[key];
+    if (val) {
+      try {
+        const u = new URL(canonicalBase(val));
+        nextOriginPatterns.add(`${u.origin}/*`);
+      } catch {
+        // ignore
+      }
+    }
+  }
+  return [...prevOriginPatterns].filter((p) => !nextOriginPatterns.has(p));
 }
 
 export function matchHost(candidateUrl, baseUrl) {

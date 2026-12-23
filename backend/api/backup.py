@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -9,7 +10,7 @@ from starlette.background import BackgroundTask
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from backend.core.auth import SESSION_COOKIE_NAME, require_admin
-from backend.core.config import today_in_tz
+from backend.core.config import MAX_DB_UPLOAD_BYTES, MAX_JSON_UPLOAD_BYTES, today_in_tz
 from backend.core.db import DB_LOCK, get_connection, record_audit_log
 from backend.core.errors import AppError
 from backend.services.backup import (
@@ -23,6 +24,45 @@ from backend.services.backup import (
 )
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
+
+
+async def _read_upload_limited(upload: UploadFile | StarletteUploadFile, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            limit_label = (
+                f"{max_bytes // (1024 * 1024)} MB" if max_bytes >= 1024 * 1024 else f"{max_bytes} bytes"
+            )
+            raise AppError(
+                413,
+                "PAYLOAD_TOO_LARGE",
+                f"Backup file exceeds maximum size ({limit_label})",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _read_body_limited(request: Request, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            limit_label = (
+                f"{max_bytes // (1024 * 1024)} MB" if max_bytes >= 1024 * 1024 else f"{max_bytes} bytes"
+            )
+            raise AppError(
+                413,
+                "PAYLOAD_TOO_LARGE",
+                f"Backup payload exceeds maximum size ({limit_label})",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 @router.get("/list")
@@ -80,12 +120,16 @@ async def restore_db(
     file: UploadFile = File(...),
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, bool]:
-    data = await file.read()
+    data = await _read_upload_limited(file, MAX_DB_UPLOAD_BYTES)
     token = request.cookies.get(SESSION_COOKIE_NAME)
-    restore_db_bytes(data, session_token=token, current_user=admin)
-    with DB_LOCK, get_connection() as conn:
-        record_audit_log(conn, admin, request, "restore_db_backup", target_name=file.filename or "")
-        conn.commit()
+
+    def _do_restore() -> None:
+        restore_db_bytes(data, session_token=token, current_user=admin)
+        with DB_LOCK, get_connection() as conn:
+            record_audit_log(conn, admin, request, "restore_db_backup", target_name=file.filename or "")
+            conn.commit()
+
+    await asyncio.to_thread(_do_restore)
     return {"ok": True}
 
 
@@ -100,9 +144,9 @@ async def restore_json(
         upload = form.get("file")
         if not isinstance(upload, StarletteUploadFile):
             raise AppError(400, "INVALID_BACKUP", "Missing backup file in multipart form")
-        raw_bytes = await upload.read()
+        raw_bytes = await _read_upload_limited(upload, MAX_JSON_UPLOAD_BYTES)
     else:
-        raw_bytes = await request.body()
+        raw_bytes = await _read_body_limited(request, MAX_JSON_UPLOAD_BYTES)
 
     try:
         parsed = json.loads(raw_bytes.decode("utf-8"))
@@ -110,8 +154,12 @@ async def restore_json(
         raise AppError(400, "INVALID_BACKUP", f"Invalid JSON backup: {exc}") from exc
 
     token = request.cookies.get(SESSION_COOKIE_NAME)
-    restore_json_payload(parsed, session_token=token, current_user=admin)
-    with DB_LOCK, get_connection() as conn:
-        record_audit_log(conn, admin, request, "restore_json_backup")
-        conn.commit()
+
+    def _do_restore() -> None:
+        restore_json_payload(parsed, session_token=token, current_user=admin)
+        with DB_LOCK, get_connection() as conn:
+            record_audit_log(conn, admin, request, "restore_json_backup")
+            conn.commit()
+
+    await asyncio.to_thread(_do_restore)
     return {"ok": True}

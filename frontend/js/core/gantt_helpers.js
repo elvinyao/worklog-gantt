@@ -433,3 +433,21 @@ export function resolveVerticalMoveIntent({
     },
   };
 }
+
+// Compute next day-column width for zoom buttons (+/-) without boundary inversion
+// when `currentWidth` sits below `steps[0]` (e.g. 16px reached via Ctrl+wheel).
+export function computeNextZoomWidth(
+  currentWidth,
+  direction,
+  steps = [18, 22, 26, 30, 36, 44, 54, 66, 84]
+) {
+  const cur = clamp(Math.round(Number(currentWidth) || steps[0]), MIN_DAY_WIDTH, MAX_DAY_WIDTH);
+  if (direction > 0) {
+    const nextStep = steps.find((w) => w > cur);
+    return nextStep !== undefined ? nextStep : clamp(cur + 6, MIN_DAY_WIDTH, MAX_DAY_WIDTH);
+  }
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i] < cur) return steps[i];
+  }
+  return clamp(cur - 6, MIN_DAY_WIDTH, MAX_DAY_WIDTH);
+}

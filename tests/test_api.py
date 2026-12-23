@@ -55,6 +55,12 @@ def test_health_and_static_assets(client: TestClient):
         "/static/js/core/calendar.js",
         "/static/js/ui/gantt.js",
         "/static/js/ui/modals.js",
+        "/static/js/ui/modals/shared.js",
+        "/static/js/ui/modals/task_modal.js",
+        "/static/js/ui/modals/templates_modal.js",
+        "/static/js/ui/modals/recurring_modal.js",
+        "/static/js/ui/modals/report_modal.js",
+        "/static/js/ui/modals/admin_modal.js",
     ]:
         r = client.get(asset)
         assert r.status_code == 200, f"Static asset {asset} failed: {r.status_code}"

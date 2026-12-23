@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from typing import Any
@@ -7,8 +8,8 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from backend.core.auth import get_current_user, hash_password, require_admin
-from backend.core.config import now_iso_in_tz
+from backend.core.auth import SESSION_COOKIE_NAME, get_current_user, hash_password, require_admin
+from backend.core.config import MAX_CSV_UPLOAD_BYTES, now_iso_in_tz
 from backend.core.db import (
     DB_LOCK,
     fetch_all_task_types,
@@ -132,7 +133,9 @@ def patch_user(
         if "chat_handle" in fields:
             chat_handle = normalize_chat_handle(body.chat_handle)
 
-        if "password" in fields and body.password:
+        password_changed = "password" in fields and bool(body.password)
+        role_changed = role != row["role"]
+        if password_changed and body.password:
             conn.execute(
                 """
                 UPDATE users
@@ -146,6 +149,15 @@ def patch_user(
                 "UPDATE users SET display_name = ?, role = ?, color = ?, chat_handle = ? WHERE id = ?",
                 (display_name, role, color, chat_handle, user_id),
             )
+        if password_changed or role_changed:
+            if user_id == admin["id"]:
+                current_token = request.cookies.get(SESSION_COOKIE_NAME) or ""
+                conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND token != ?",
+                    (user_id, current_token),
+                )
+            else:
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         record_audit_log(
             conn,
             admin,
@@ -378,6 +390,37 @@ def update_holidays(
     return result
 
 
+async def _read_upload_limited(upload: StarletteUploadFile, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            limit_label = (
+                f"{max_bytes // (1024 * 1024)} MB" if max_bytes >= 1024 * 1024 else f"{max_bytes} bytes"
+            )
+            raise AppError(413, "PAYLOAD_TOO_LARGE", f"Uploaded file exceeds limit ({limit_label})")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _read_body_limited(request: Request, max_bytes: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            limit_label = (
+                f"{max_bytes // (1024 * 1024)} MB" if max_bytes >= 1024 * 1024 else f"{max_bytes} bytes"
+            )
+            raise AppError(413, "PAYLOAD_TOO_LARGE", f"Request body exceeds limit ({limit_label})")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/holidays/import-csv")
 async def import_holidays_from_csv(
     request: Request,
@@ -395,10 +438,10 @@ async def import_holidays_from_csv(
         form_target = form.get("target")
         if isinstance(form_target, str) and form_target.strip():
             resolved_target = form_target.strip()
-        raw_bytes = await upload.read()
-        result = import_holidays_csv(raw_bytes, target=resolved_target)
+        raw_bytes = await _read_upload_limited(upload, MAX_CSV_UPLOAD_BYTES)
+        csv_input: bytes | str = raw_bytes
     else:
-        raw_body = await request.body()
+        raw_body = await _read_body_limited(request, MAX_CSV_UPLOAD_BYTES)
         try:
             parsed = json.loads(raw_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -408,19 +451,23 @@ async def import_holidays_from_csv(
             raise AppError(400, "INVALID_CSV", "Request JSON must include string field 'csv_text'")
         if isinstance(parsed.get("target"), str) and parsed["target"].strip():
             resolved_target = parsed["target"].strip()
-        result = import_holidays_csv(parsed["csv_text"], target=resolved_target)
+        csv_input = parsed["csv_text"]
 
-    with DB_LOCK, get_connection() as conn:
-        record_audit_log(
-            conn,
-            admin,
-            request,
-            "import_holidays_csv",
-            target_name=resolved_target,
-            detail={"imported": result.get("imported", 0)},
-        )
-        conn.commit()
-    return result
+    def _apply_csv() -> dict[str, Any]:
+        res = import_holidays_csv(csv_input, target=resolved_target)
+        with DB_LOCK, get_connection() as conn:
+            record_audit_log(
+                conn,
+                admin,
+                request,
+                "import_holidays_csv",
+                target_name=resolved_target,
+                detail={"imported": res.get("imported_count", 0)},
+            )
+            conn.commit()
+        return res
+
+    return await asyncio.to_thread(_apply_csv)
 
 
 @router.post("/holidays/sync-google")

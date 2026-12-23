@@ -49,7 +49,8 @@ def _task(
     }
 
 
-def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_client):
+def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_client, monkeypatch):
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "true")
     board = admin_client.get("/api/board").json()
     # Seeded tasks also use standard UUIDs
     assert len(board["tasks"]) > 0
@@ -164,7 +165,8 @@ def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_clie
     assert user_client.get("/api/admin/audit-logs").status_code == 403
 
 
-def test_reorder_overlapping_rows_and_lanes(admin_client, user_client):
+def test_reorder_overlapping_rows_and_lanes(admin_client, user_client, monkeypatch):
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "true")
     users = admin_client.get("/api/users").json()["users"]
     admin_id = next(u["id"] for u in users if u["username"] == "admin")
     type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
@@ -632,7 +634,8 @@ def test_negative_row_and_lane_indices_rejected_and_default_top_starts_today(adm
     assert after_top[g0["id"]]["row_index"] == 1
 
 
-def test_legacy_db_and_json_backup_compat_and_snapshot_backfill(admin_client, tmp_path: Path):
+def test_legacy_db_and_json_backup_compat_and_snapshot_backfill(admin_client, tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "true")
     # 1. Build a legacy SQLite DB (WITHOUT `progress` column and WITHOUT `audit_logs` table)
     legacy_db = tmp_path / "legacy.db"
     conn = sqlite3.connect(str(legacy_db))

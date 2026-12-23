@@ -6,6 +6,7 @@
 import { AdapterError, confluencePreview, jiraPreview } from './core/adapters.js';
 import {
   STORAGE_KEY,
+  contentScriptMatches,
   hostPattern,
   matchHost,
   parseSites,
@@ -45,9 +46,12 @@ async function hasPermission(origins) {
   }
 }
 
-async function syncContentScriptRegistration() {
+let regChain = Promise.resolve();
+
+async function _syncContentScriptRegistrationImpl() {
   const sites = await loadSites();
   const ganttPattern = sites.ganttBaseUrl ? hostPattern(sites.ganttBaseUrl) : '';
+  const matches = sites.ganttBaseUrl ? contentScriptMatches(sites.ganttBaseUrl) : [];
 
   try {
     await chrome.scripting.unregisterContentScripts({ ids: [CONTENT_SCRIPT_ID] });
@@ -55,7 +59,7 @@ async function syncContentScriptRegistration() {
     // Not registered yet
   }
 
-  if (!ganttPattern) return;
+  if (!ganttPattern || !matches.length) return;
   const granted = await hasPermission([ganttPattern]);
   if (!granted) return;
 
@@ -63,7 +67,7 @@ async function syncContentScriptRegistration() {
     await chrome.scripting.registerContentScripts([
       {
         id: CONTENT_SCRIPT_ID,
-        matches: [ganttPattern],
+        matches,
         js: ['content.js'],
         runAt: 'document_idle',
         persistAcrossSessions: true,
@@ -73,6 +77,13 @@ async function syncContentScriptRegistration() {
   } catch {
     // Ignore duplicate or revoked origin race
   }
+}
+
+function syncContentScriptRegistration() {
+  regChain = regChain
+    .catch(() => {})
+    .then(() => _syncContentScriptRegistrationImpl());
+  return regChain;
 }
 
 function allowedSender(port, sites) {
@@ -161,6 +172,7 @@ chrome.runtime.onConnect.addListener((port) => {
   let running = 0;
   const queue = [];
   const controllers = new Map();
+  const cancelledIds = new Set();
 
   activePorts.add(port);
 
@@ -185,8 +197,15 @@ chrome.runtime.onConnect.addListener((port) => {
   };
 
   const executePreview = async ({ requestId, url }) => {
+    if (cancelledIds.has(requestId)) {
+      cancelledIds.delete(requestId);
+      return;
+    }
     const sites = await loadSites();
-    if (closed) return;
+    if (closed || cancelledIds.has(requestId)) {
+      cancelledIds.delete(requestId);
+      return;
+    }
 
     if (!allowedSender(port, sites)) {
       safePost({
@@ -211,6 +230,10 @@ chrome.runtime.onConnect.addListener((port) => {
       resource.provider === 'jira' ? sites.jiraBaseUrl : sites.confluenceBaseUrl;
     const permPatterns = sitePermissions({ [resource.provider === 'jira' ? 'jiraBaseUrl' : 'confluenceBaseUrl']: targetBase });
     const granted = await hasPermission(permPatterns);
+    if (closed || cancelledIds.has(requestId)) {
+      cancelledIds.delete(requestId);
+      return;
+    }
     if (!granted) {
       safePost({
         type: 'preview_error',
@@ -227,15 +250,16 @@ chrome.runtime.onConnect.addListener((port) => {
         resource.provider === 'jira'
           ? await jiraPreview(resource, targetBase, { signal: ctrl.signal })
           : await confluencePreview(resource, targetBase, { signal: ctrl.signal });
-      if (!ctrl.signal.aborted) {
+      if (!ctrl.signal.aborted && !cancelledIds.has(requestId)) {
         safePost({ type: 'preview_ok', requestId, data });
       }
     } catch (err) {
-      if (!ctrl.signal.aborted) {
+      if (!ctrl.signal.aborted && !cancelledIds.has(requestId)) {
         safePost({ type: 'preview_error', requestId, error: serializeError(err) });
       }
     } finally {
       controllers.delete(requestId);
+      cancelledIds.delete(requestId);
     }
   };
 
@@ -261,6 +285,7 @@ chrome.runtime.onConnect.addListener((port) => {
     if (closed || !msg || typeof msg !== 'object') return;
 
     if (msg.type === 'preview' && typeof msg.requestId === 'string' && typeof msg.url === 'string') {
+      cancelledIds.delete(msg.requestId);
       if (controllers.has(msg.requestId)) {
         controllers.get(msg.requestId).abort();
         controllers.delete(msg.requestId);
@@ -268,6 +293,7 @@ chrome.runtime.onConnect.addListener((port) => {
       queue.push({ requestId: msg.requestId, url: msg.url });
       pump();
     } else if (msg.type === 'cancel' && typeof msg.requestId === 'string') {
+      cancelledIds.add(msg.requestId);
       const idx = queue.findIndex((item) => item.requestId === msg.requestId);
       if (idx !== -1) queue.splice(idx, 1);
       const ctrl = controllers.get(msg.requestId);
@@ -276,11 +302,19 @@ chrome.runtime.onConnect.addListener((port) => {
         controllers.delete(msg.requestId);
       }
     } else if (msg.type === 'cancel_all') {
+      for (const item of queue) cancelledIds.add(item.requestId);
       queue.length = 0;
-      for (const ctrl of controllers.values()) ctrl.abort();
+      for (const [rid, ctrl] of controllers.entries()) {
+        cancelledIds.add(rid);
+        ctrl.abort();
+      }
       controllers.clear();
     } else if (msg.type === 'open_options') {
-      chrome.runtime.openOptionsPage();
+      loadSites().then((sites) => {
+        if (allowedSender(port, sites)) {
+          chrome.runtime.openOptionsPage();
+        }
+      });
     } else if (msg.type === 'get_config') {
       loadSites().then((sites) => {
         if (!allowedSender(port, sites)) return;

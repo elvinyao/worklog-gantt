@@ -10,12 +10,13 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import date
 from pathlib import Path
 from typing import Any
 
-from backend.core.config import get_holidays_path
+from backend.core.config import MAX_ICAL_BYTES, get_holidays_path
 from backend.core.errors import AppError
 from backend.domain.jp_holidays import DEFAULT_COMPANY_HOLIDAYS, JP_STATUTORY_HOLIDAYS
 
@@ -382,15 +383,28 @@ def parse_ical_holidays(ics_text: str) -> list[dict[str, str]]:
     return [{"date": d, "name": by_date[d]} for d in sorted(by_date)]
 
 
+def _read_resp_limited(resp: Any, max_bytes: int) -> bytes:
+    try:
+        data = resp.read(max_bytes + 1)
+    except TypeError:
+        data = resp.read()
+    if len(data) > max_bytes:
+        raise AppError(502, "HOLIDAY_SYNC_FAILED", "Holiday iCal feed exceeds size limit")
+    return bytes(data)
+
+
 def sync_google_holidays(path: Path | None = None) -> dict[str, Any]:
     url = os.environ.get("GOOGLE_HOLIDAYS_ICS_URL") or DEFAULT_GOOGLE_ICS_URL
+    parsed_url = urllib.parse.urlsplit(url)
+    if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+        raise AppError(502, "HOLIDAY_SYNC_FAILED", "Invalid Google Calendar holiday URL")
     req = urllib.request.Request(url, headers={"User-Agent": "worklog-gantt/1.0"})
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             status = getattr(resp, "status", 200)
             if status and int(status) >= 400:
                 raise AppError(502, "HOLIDAY_SYNC_FAILED", f"Google Calendar returned HTTP {status}")
-            raw_bytes = resp.read()
+            raw_bytes = _read_resp_limited(resp, MAX_ICAL_BYTES)
     except AppError:
         raise
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:

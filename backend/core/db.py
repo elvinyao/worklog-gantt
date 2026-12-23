@@ -17,6 +17,7 @@ from backend.core.config import (
     get_backups_dir,
     get_db_path,
     get_seed_demo_data,
+    get_trust_proxy_headers,
     get_tz,
     now_iso_in_tz,
     today_in_tz,
@@ -136,7 +137,7 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE SET NULL,
+    FOREIGN KEY (parent_id) REFERENCES tasks(id) ON DELETE CASCADE,
     FOREIGN KEY (type_id) REFERENCES task_types(id) ON DELETE SET NULL,
     FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE RESTRICT
 );
@@ -293,7 +294,7 @@ def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
+    conn.execute("PRAGMA busy_timeout = 30000")
     return conn
 
 
@@ -512,11 +513,12 @@ def row_to_audit_log(row: sqlite3.Row) -> dict[str, Any]:
 def extract_client_ip(request: Any | None) -> str:
     if request is None:
         return ""
-    headers = getattr(request, "headers", None)
-    if headers is not None:
-        xff = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
-        if isinstance(xff, str) and xff.strip():
-            return xff.split(",")[0].strip()
+    if get_trust_proxy_headers():
+        headers = getattr(request, "headers", None)
+        if headers is not None:
+            xff = headers.get("x-forwarded-for") or headers.get("X-Forwarded-For")
+            if isinstance(xff, str) and xff.strip():
+                return xff.split(",")[0].strip()
     client = getattr(request, "client", None)
     host = getattr(client, "host", None) if client is not None else None
     return str(host) if host else ""
@@ -567,6 +569,8 @@ def record_audit_log(
 def sync_parent_progress(
     conn: sqlite3.Connection,
     parent_ids: Iterable[str] | None = None,
+    *,
+    reset_empty: bool = False,
 ) -> None:
     """Persist each parent group's computed average child progress to `tasks.progress`."""
     if parent_ids is not None:
@@ -584,6 +588,7 @@ def sync_parent_progress(
             ids,
         ).fetchall()
     else:
+        ids = None
         rows = conn.execute(
             """
             SELECT parent_id, ROUND(AVG(progress)) AS avg_prog
@@ -593,12 +598,26 @@ def sync_parent_progress(
             """
         ).fetchall()
 
-    updates = [(max(0, min(100, int(r[1] or 0))), str(r[0])) for r in rows]
+    avg_by_parent = {str(r[0]): max(0, min(100, int(r[1] or 0))) for r in rows}
+    updates = [(prog, pid) for pid, prog in avg_by_parent.items()]
     if updates:
         conn.executemany(
             "UPDATE tasks SET progress = ? WHERE id = ? AND kind = 'group'",
             updates,
         )
+
+    if reset_empty and ids:
+        empty_ids = [pid for pid in ids if pid not in avg_by_parent]
+        if empty_ids:
+            placeholders = ",".join("?" for _ in empty_ids)
+            conn.execute(
+                f"""
+                UPDATE tasks
+                SET progress = CASE WHEN status = 'done' THEN 100 ELSE 0 END
+                WHERE kind = 'group' AND archived_at IS NULL AND id IN ({placeholders})
+                """,
+                empty_ids,
+            )
 
 
 def compute_group_progress(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -746,11 +765,19 @@ def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
 
 
 def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], updated_at: str) -> None:
+    """Persist layout fields, touching `updated_at` ONLY for rows whose layout actually changed."""
     conn.executemany(
         """
         UPDATE tasks
         SET start_date = ?, duration_days = ?, row_index = ?, lane_index = ?, lanes = ?, updated_at = ?
         WHERE id = ?
+          AND (
+              start_date != ?
+              OR duration_days != ?
+              OR row_index != ?
+              OR lane_index != ?
+              OR lanes != ?
+          )
         """,
         [
             (
@@ -761,6 +788,11 @@ def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], u
                 int(t["lanes"]),
                 updated_at,
                 t["id"],
+                t["start_date"],
+                int(t["duration_days"]),
+                int(t["row_index"]),
+                int(t["lane_index"]),
+                int(t["lanes"]),
             )
             for t in tasks
         ],

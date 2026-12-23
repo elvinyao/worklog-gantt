@@ -1271,6 +1271,9 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
     onClose: () => {
       syncTaskToUrl(null);
     },
+    onBoardConflict: (err) => {
+      handleApiError(err);
+    },
     onSaved: (updatedTasks) => {
       state.board.tasks = updatedTasks;
       renderQuickAddControls();
@@ -1447,7 +1450,9 @@ async function handleKeyboardSchedule(action) {
   } catch (err) {
     state.board.tasks = origTasks;
     syncGanttData();
-    if (err?.status === 409) {
+    if (err?.error_code === 'BOARD_CONFLICT') {
+      handleApiError(err);
+    } else if (err?.status === 409) {
       gantt?.flashBlockingTasks([taskId]);
     } else {
       handleApiError(err);

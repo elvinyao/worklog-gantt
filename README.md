@@ -11,8 +11,8 @@ Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, an
 - **Pluggable Reminder Notifications**: Extensible notifier plugin registry (`backend/services/notifiers/`, built-in Mattermost Incoming Webhook using stdlib `urllib`, zero extra dependencies) delivering **one combined daily digest per channel** grouped by event (`🚨 期限超過`, `📌 終了日当日`, `⏳ 終了間近`, `🚀 開始日当日`) with rich parent task info on child items (`親タスク: <name>（<start>〜<end> · 進捗 <p>% · 担当: ...）`), `🚩` milestone prefixes, user `chat_handle` (`@mention`), per-task reminder toggle (default ON) & extra note, once-per-day scheduled suppression (preventing fragmented follow-ups), manual check, test send, and delivery logs.
 - **Structured Holidays & Conflict Repair**: Named `statutory` and `company` holidays (built-in 2025–2028 Japanese holidays), Shift_JIS / UTF-8 CSV import, 1-click Google Calendar iCal sync, and 1-click conflict repair if holiday changes cause drift.
 - **Recurring Cron Tasks & Templates**: Standard 5-field cron rules with live preview, automatic non-working-day snapping, and horizon materialization (`↻` badge), plus reusable `親タスク` + `子タスク` (`父任务` + `子任务`) templates (create/edit, save from existing `親タスク`, apply with a chosen start date).
-- **RBAC & Backups**: Admin full editing vs. read-only member access (members can customize their own color and password, and export reports), SQLite (WAL), live-reloaded `holidays.json`, daily rolling backups, and UI `.db` / portable JSON v2 backup & restore (backward-compatible with v1 backups).
-- **Jira / Confluence Preview Extension**: Optional zero-build, zero-PAT MV3 Chromium extension (`extension/`, see [`extension/README.md`](extension/README.md)) that renders inline Shadow DOM previews inside the Task Detail Modal using existing browser sessions (Jira 9.4.14 latest 2 comments, Confluence 7.19.17 page title & space).
+- **RBAC, Security & Backups**: Admin full editing vs. read-only member access (members can customize their own color and password, and export reports), sliding-window login rate limiting (`429 RATE_LIMITED`), automatic sibling/target session revocation on password or role changes, HTTP security headers with strict `Content-Security-Policy`, opt-in reverse-proxy header trust (`TRUST_PROXY_HEADERS`) and SSRF/redirect-guarded webhook delivery, SQLite (WAL + `busy_timeout`), live-reloaded `holidays.json`, session-scrubbed daily rolling backups (with automatic retention pruning including old pre-restore pairs), bounded upload limits (`413 PAYLOAD_TOO_LARGE`), and UI `.db` / portable JSON v2 backup & restore (backward-compatible with v1 backups).
+- **Jira / Confluence Preview Extension**: Optional zero-build, zero-PAT MV3 Chromium extension (`extension/`, see [`extension/README.md`](extension/README.md)) that renders inline closed-Shadow-DOM previews inside the Task Detail Modal using existing browser sessions (Jira 9.4.14 latest 2 comments, Confluence 7.19.17 page title & space) and automatically revokes obsolete host permissions on config change.
 
 ## Quick Start (Docker Compose)
 
@@ -52,8 +52,8 @@ All runtime state is stored under `./data` (mounted at `/data` in the container)
 
 ## Backups & Restore
 
-- **Automatic daily rolling backups**: Saved in `./data/backups/` as `wbs-YYYY-MM-DD.db` and `holidays-YYYY-MM-DD.json`. Old backups are pruned automatically after `BACKUP_RETENTION_DAYS` (default `30`).
-- **UI Backup & Restore**: Admins can open **Admin Settings → Backup & Restore** to run an on-demand rolling backup, download a consistent SQLite `.db` or portable JSON export (`format_version: 2`, covering users/handles, tasks, custom fields, reminders, archived items, snapshots, recurring rules, templates, notification channels, and named holidays), download rolling backup files, or upload `.db` / `.json` (supports both v1 and v2 JSON formats) to restore with an automatic pre-restore safety backup.
+- **Automatic daily rolling backups**: Saved in `./data/backups/` as `wbs-YYYY-MM-DD.db` (with active `sessions` scrubbed so backup files never leak live tokens) and `holidays-YYYY-MM-DD.json`. Old rolling backups and aged `pre-restore-*` backups (keeping the 5 newest pairs) are pruned automatically after `BACKUP_RETENTION_DAYS` (default `30`).
+- **UI Backup & Restore**: Admins can open **Admin Settings → Backup & Restore** to run an on-demand rolling backup, download a consistent, session-scrubbed SQLite `.db` or portable JSON export (`format_version: 2`, covering users/handles, tasks, custom fields, reminders, archived items, snapshots, recurring rules, templates, notification channels, and named holidays), download rolling backup files, or upload `.db` (max 50 MB) / `.json` (max 20 MB; supports both v1 and v2 JSON formats) to restore with an automatic pre-restore safety backup.
 
 ## Environment Variables
 
@@ -61,14 +61,18 @@ See [`.env.example`](.env.example) for a ready-to-copy template:
 
 | Variable | Default | Description |
 | --- | --- | --- |
+| `BIND_HOST` | `127.0.0.1` | Host interface bound by `docker-compose.yml` (set `0.0.0.0` only on a trusted LAN / behind a proxy) |
 | `PORT` | `8000` | Host port mapped to container port `8000` (used by `docker-compose.yml`) |
 | `TZ` | `Asia/Tokyo` | Timezone for working-day calculations, snapshot dates, and backups |
 | `DATA_DIR` | `/data` | Directory storing `wbs.db`, `holidays.json`, and `backups/` |
-| `BACKUP_RETENTION_DAYS` | `30` | Days to retain automatic daily rolling backups |
+| `BACKUP_RETENTION_DAYS` | `30` | Days to retain automatic daily rolling backups (and aged pre-restore backups) |
 | `SESSION_TTL_DAYS` | `30` | Login session cookie lifetime in days |
 | `ADMIN_USERNAME` | `admin` | Initial admin username seeded on fresh DB |
 | `ADMIN_PASSWORD` | `admin123` | Initial admin password seeded on fresh DB |
 | `SEED_DEMO_DATA` | `true` | Seed demo members, task types, sample tasks, and initial snapshot on fresh DB |
+| `COOKIE_SECURE` | `auto` | Session cookie `Secure` flag mode (`auto`, `true`, or `false`) |
+| `TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` / `X-Forwarded-Proto` headers when deployed behind a reverse proxy |
+| `ALLOW_PRIVATE_WEBHOOKS` | `false` | Allow Mattermost webhooks targeting loopback/link-local hosts (blocked by default for SSRF protection) |
 | `GOOGLE_HOLIDAYS_ICS_URL` | Google JP Holidays iCal URL | Optional override iCal feed URL for 1-click Google Calendar holiday sync |
 
 ## Project Layout
@@ -86,7 +90,7 @@ frontend/
 └── js/
     ├── app.js
     ├── core/                # api.js, calendar.js, i18n.js, report.js, gantt_helpers.js, template_helpers.js
-    └── ui/                  # gantt.js, modals.js
+    └── ui/                  # gantt.js, modals.js (barrel) + modals/{shared,task,templates,recurring,report,admin}_modal.js
 extension/                   # Optional zero-build MV3 Chromium extension (Jira/Confluence preview)
 tests/                       # pytest suite
 ```

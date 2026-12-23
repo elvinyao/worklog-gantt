@@ -34,6 +34,7 @@ import {
   buildTaskProgressBackground,
   computeDayOffsetScrollLeft,
   computeMilestoneGeometry,
+  computeNextZoomWidth,
   computeUiScaleTransition,
   getTaskBarTextStyle,
   normalizeUiScale,
@@ -1711,25 +1712,9 @@ export class GanttView {
     }
 
     const centerDay = this.getViewportCenterDay() ?? this.todayDay;
-    let idx = ZOOM_STEPS.findIndex((w) => w >= this.dayWidth);
-    if (idx === -1) idx = ZOOM_STEPS.length - 1;
-    if (direction > 0) {
-      idx = Math.min(ZOOM_STEPS.length - 1, idx + 1);
-    } else {
-      idx = Math.max(0, idx - 1);
-    }
-    const nextW = ZOOM_STEPS[idx];
-    if (nextW === this.dayWidth) {
-      const clamped = clamp(
-        this.dayWidth + direction * 6,
-        MIN_DAY_WIDTH,
-        MAX_DAY_WIDTH
-      );
-      if (clamped === this.dayWidth) return;
-      this.dayWidth = clamped;
-    } else {
-      this.dayWidth = nextW;
-    }
+    const nextW = computeNextZoomWidth(this.dayWidth, direction, ZOOM_STEPS);
+    if (nextW === this.dayWidth) return;
+    this.dayWidth = nextW;
     this.dayScaleWidth = this.dayWidth;
     this.dayWidthCustomized = true;
     this.cb.onViewPrefsChange?.(this.getViewPrefs());

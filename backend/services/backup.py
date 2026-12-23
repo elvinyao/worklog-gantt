@@ -45,11 +45,13 @@ from backend.domain.scheduler import parse_date, validate_duration
 
 _ROLLING_DB_RE = re.compile(r"^wbs-(\d{4}-\d{2}-\d{2})\.db$")
 _ROLLING_HOL_RE = re.compile(r"^holidays-(\d{4}-\d{2}-\d{2})\.json$")
+_PRE_RESTORE_RE = re.compile(r"^pre-restore-(\d{4})(\d{2})(\d{2})-\d{6}-[0-9a-f]+(?:\.db|-holidays\.json)$")
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _REQUIRED_TABLES = {"users", "task_types", "tasks", "snapshots"}
+_PRE_RESTORE_KEEP_MIN = 5
 
 
-def backup_sqlite_to_path(src_db: Path, dst_db: Path) -> Path:
+def backup_sqlite_to_path(src_db: Path, dst_db: Path, *, scrub_sessions: bool = True) -> Path:
     dst_db.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".backup-", suffix=".db.tmp", dir=str(dst_db.parent))
     os.close(fd)
@@ -59,6 +61,13 @@ def backup_sqlite_to_path(src_db: Path, dst_db: Path) -> Path:
             dst_conn = sqlite3.connect(tmp_name, timeout=30.0)
             try:
                 src_conn.backup(dst_conn)
+                if scrub_sessions:
+                    has_sessions = dst_conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
+                    ).fetchone()
+                    if has_sessions is not None:
+                        dst_conn.execute("DELETE FROM sessions")
+                        dst_conn.commit()
             finally:
                 dst_conn.close()
         finally:
@@ -95,20 +104,39 @@ def prune_rolling_backups(reference_date: date | None = None) -> list[str]:
     retention_days = get_backup_retention_days()
     cutoff = (reference_date or today_in_tz()) - timedelta(days=retention_days)
     pruned: list[str] = []
+    pre_restore_entries: list[tuple[date, str, Path]] = []
     for entry in backups_dir.iterdir():
         if not entry.is_file():
             continue
         m = _ROLLING_DB_RE.match(entry.name) or _ROLLING_HOL_RE.match(entry.name)
-        if not m:
-            continue
-        try:
-            file_date = date.fromisoformat(m.group(1))
-        except ValueError:
-            continue
-        if file_date < cutoff:
+        if m:
             try:
-                entry.unlink()
-                pruned.append(entry.name)
+                file_date = date.fromisoformat(m.group(1))
+            except ValueError:
+                continue
+            if file_date < cutoff:
+                try:
+                    entry.unlink()
+                    pruned.append(entry.name)
+                except OSError:
+                    pass
+            continue
+        mp = _PRE_RESTORE_RE.match(entry.name)
+        if mp:
+            try:
+                p_date = date(int(mp.group(1)), int(mp.group(2)), int(mp.group(3)))
+                pre_restore_entries.append((p_date, entry.name, entry))
+            except ValueError:
+                continue
+
+    # Prune old pre-restore safety backups beyond retention window while keeping the newest N pairs
+    pre_restore_entries.sort(key=lambda item: item[1], reverse=True)
+    keep_files = _PRE_RESTORE_KEEP_MIN * 2
+    for p_date, name, path in pre_restore_entries[keep_files:]:
+        if p_date < cutoff:
+            try:
+                path.unlink()
+                pruned.append(name)
             except OSError:
                 pass
     return pruned
@@ -231,8 +259,9 @@ def create_temp_db_snapshot() -> Path:
 
 def export_full_json() -> dict[str, Any]:
     ensure_db_ready()
-    hol_data = load_holidays_data()
-    with get_connection() as conn:
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN")
+        hol_data = load_holidays_data()
         board_rev = get_board_rev(conn)
         users = [
             {

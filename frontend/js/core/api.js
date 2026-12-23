@@ -86,10 +86,15 @@ async function request(path, options = {}) {
     if (!errorCode && res.status === 403) errorCode = 'FORBIDDEN';
     if (!errorCode && res.status === 404) errorCode = 'NOT_FOUND';
     if (!errorCode && res.status === 405) errorCode = 'METHOD_NOT_ALLOWED';
+    if (!errorCode && res.status === 413) errorCode = 'PAYLOAD_TOO_LARGE';
     if (!errorCode && res.status === 422) errorCode = 'INVALID_INPUT';
+    if (!errorCode && res.status === 429) errorCode = 'RATE_LIMITED';
     if (!errorCode && res.status >= 500) errorCode = 'INTERNAL_ERROR';
-    if (errorCode === 'BOARD_CONFLICT' && Number.isInteger(data?.board_rev)) {
-      currentBoardRev = data.board_rev;
+    // Never advance `currentBoardRev` on BOARD_CONFLICT here: callers must first
+    // reload/close stale UI state and then call setBoardRev(err.data.board_rev),
+    // preventing a second submit from silently overwriting concurrent server edits.
+    if (errorCode === 'BOARD_CONFLICT') {
+      throw new ApiError(res.status, errorCode, detail || res.statusText, data);
     }
     throw new ApiError(res.status, errorCode, detail || res.statusText, data);
   }

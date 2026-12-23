@@ -6,6 +6,7 @@ import {
   STORAGE_KEY,
   hostPattern,
   parseSites,
+  removedPermissions,
   sitePermissions,
 } from './core/config.js';
 
@@ -39,6 +40,7 @@ const TEXT = {
 };
 
 let lang = (navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'ja';
+let currentSavedSites = { ganttBaseUrl: '', jiraBaseUrl: '', confluenceBaseUrl: '' };
 
 const $ = (id) => document.getElementById(id);
 
@@ -97,6 +99,7 @@ async function loadInitial() {
   } catch {
     // ignore corrupt value
   }
+  currentSavedSites = sites;
   $('gantt-url').value = sites.ganttBaseUrl;
   $('jira-url').value = sites.jiraBaseUrl;
   $('confluence-url').value = sites.confluenceBaseUrl;
@@ -127,6 +130,7 @@ $('sites-form').addEventListener('submit', async (e) => {
     return;
   }
 
+  const prevSites = currentSavedSites;
   const origins = sitePermissions(sites);
   let granted = true;
   if (origins.length > 0) {
@@ -137,6 +141,16 @@ $('sites-form').addEventListener('submit', async (e) => {
     }
   }
 
+  const obsolete = removedPermissions(prevSites, sites);
+  if (obsolete.length > 0 && chrome.permissions?.remove) {
+    try {
+      await chrome.permissions.remove({ origins: obsolete });
+    } catch {
+      // Ignore if already revoked
+    }
+  }
+
+  currentSavedSites = sites;
   await chrome.storage.local.set({ [STORAGE_KEY]: sites });
   await chrome.runtime.sendMessage({ type: 'sync_registration' }).catch(() => {});
 
@@ -149,7 +163,17 @@ $('sites-form').addEventListener('submit', async (e) => {
 });
 
 $('btn-clear').addEventListener('click', async () => {
+  const prevSites = currentSavedSites;
   const empty = { ganttBaseUrl: '', jiraBaseUrl: '', confluenceBaseUrl: '' };
+  const obsolete = removedPermissions(prevSites, empty);
+  if (obsolete.length > 0 && chrome.permissions?.remove) {
+    try {
+      await chrome.permissions.remove({ origins: obsolete });
+    } catch {
+      // Ignore
+    }
+  }
+  currentSavedSites = empty;
   await chrome.storage.local.set({ [STORAGE_KEY]: empty });
   await chrome.runtime.sendMessage({ type: 'sync_registration' }).catch(() => {});
   $('gantt-url').value = '';

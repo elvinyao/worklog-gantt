@@ -3,9 +3,11 @@ import test from 'node:test';
 
 import {
   canonicalBase,
+  contentScriptMatches,
   hostPattern,
   matchHost,
   parseSites,
+  removedPermissions,
   sameSites,
   sitePermissions,
 } from '../core/config.js';
@@ -84,4 +86,37 @@ test('matchHost enforces exact origin and context path boundary', () => {
   assert.equal(matchHost('https://corp.example.com/jira/browse/ENG-1', 'https://corp.example.com/jira'), true);
   assert.equal(matchHost('https://corp.example.com/jira2/browse/ENG-1', 'https://corp.example.com/jira'), false);
   assert.equal(matchHost('invalid', 'https://corp.example.com/jira'), false);
+});
+
+test('contentScriptMatches covers both exact subpath and descendants', () => {
+  assert.deepEqual(contentScriptMatches(''), []);
+  assert.deepEqual(contentScriptMatches('https://gantt.example.com'), [
+    'https://gantt.example.com/*',
+  ]);
+  assert.deepEqual(contentScriptMatches('https://corp.example.com/wbs/'), [
+    'https://corp.example.com/wbs',
+    'https://corp.example.com/wbs/*',
+  ]);
+});
+
+test('removedPermissions revokes only origins no longer referenced by any site', () => {
+  const prev = {
+    ganttBaseUrl: 'https://gantt.example.com/wbs',
+    jiraBaseUrl: 'https://jira-old.example.com/jira',
+    confluenceBaseUrl: 'https://wiki.example.com',
+  };
+  const next = {
+    ganttBaseUrl: 'https://gantt.example.com/wbs-v2',
+    jiraBaseUrl: 'https://jira-new.example.com/jira',
+    confluenceBaseUrl: '',
+  };
+  assert.deepEqual(removedPermissions(prev, next).sort(), [
+    'https://jira-old.example.com/*',
+    'https://wiki.example.com/*',
+  ]);
+  assert.deepEqual(removedPermissions(prev, { ganttBaseUrl: '', jiraBaseUrl: '', confluenceBaseUrl: '' }).sort(), [
+    'https://gantt.example.com/*',
+    'https://jira-old.example.com/*',
+    'https://wiki.example.com/*',
+  ]);
 });

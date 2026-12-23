@@ -1081,6 +1081,8 @@ def test_frontend_api_js_and_i18n_error_code_coverage():
         "INVALID_CUSTOM_FIELD",
         "INVALID_NOTIFICATION_CONFIG",
         "NOTIFICATION_SEND_FAILED",
+        "PAYLOAD_TOO_LARGE",
+        "RATE_LIMITED",
         "NETWORK_ERROR",
         "UNKNOWN_ERROR",
     ]

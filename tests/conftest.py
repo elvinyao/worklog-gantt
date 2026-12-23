@@ -36,6 +36,9 @@ def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SEED_DEMO_DATA", "true")
     monkeypatch.setenv("BACKUP_RETENTION_DAYS", "7")
     monkeypatch.setenv("SESSION_TTL_DAYS", "30")
+    monkeypatch.setenv("TRUST_PROXY_HEADERS", "false")
+    monkeypatch.setenv("COOKIE_SECURE", "auto")
+    monkeypatch.setenv("ALLOW_PRIVATE_WEBHOOKS", "false")
     return d
 
 

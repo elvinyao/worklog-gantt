@@ -572,3 +572,66 @@ test('report.js escapes Wiki strikethrough/macros and sanitizes URL brackets whi
   assert.match(wiki, /Fix \\-legacy\\- \\!img\\! AUTH-102/);
   assert.match(wiki, /\[Spec\|https:\/\/wiki\.local\/a%7Cb%5B1%5D\]/);
 });
+
+test('computeNextZoomWidth avoids boundary inversion when dayWidth is below first zoom step', async () => {
+  const { computeNextZoomWidth, MIN_DAY_WIDTH, MAX_DAY_WIDTH } = await import(
+    '../frontend/js/core/gantt_helpers.js'
+  );
+  // Previously at 16px (reached via Ctrl+wheel), zoom(-1) fell back to ZOOM_STEPS[0] (18px) and zoomed IN!
+  assert.equal(computeNextZoomWidth(16, -1), MIN_DAY_WIDTH);
+  assert.equal(computeNextZoomWidth(18, -1), MIN_DAY_WIDTH);
+  assert.equal(computeNextZoomWidth(16, 1), 18);
+  assert.equal(computeNextZoomWidth(18, 1), 22);
+  assert.equal(computeNextZoomWidth(30, -1), 26);
+  assert.equal(computeNextZoomWidth(30, 1), 36);
+  assert.equal(computeNextZoomWidth(MAX_DAY_WIDTH, 1), MAX_DAY_WIDTH);
+});
+
+test('api.js preserves currentBoardRev on 409 BOARD_CONFLICT and maps 413/429 error codes', async () => {
+  const { api, ApiError, getBoardRev, setBoardRev } = await import(
+    '../frontend/js/core/api.js'
+  );
+  const origFetch = globalThis.fetch;
+  try {
+    setBoardRev(5);
+    globalThis.fetch = async () =>
+      new Response(
+        JSON.stringify({
+          error_code: 'BOARD_CONFLICT',
+          detail: 'Board has been modified',
+          board_rev: 9,
+          tasks: [],
+        }),
+        { status: 409, headers: { 'content-type': 'application/json' } }
+      );
+
+    await assert.rejects(
+      () => api.updateTask('t1', { name: 'Stale Edit' }),
+      (err) => {
+        assert.ok(err instanceof ApiError);
+        assert.equal(err.status, 409);
+        assert.equal(err.error_code, 'BOARD_CONFLICT');
+        assert.equal(err.data.board_rev, 9);
+        return true;
+      }
+    );
+    // Must NOT silently advance to rev 9 before the UI reloads fresh board data
+    assert.equal(getBoardRev(), 5);
+
+    // Non-JSON 413 and 429 fallback mapping
+    globalThis.fetch = async () => new Response('Too Large', { status: 413 });
+    await assert.rejects(
+      () => api.getBoard(),
+      (err) => err instanceof ApiError && err.error_code === 'PAYLOAD_TOO_LARGE'
+    );
+
+    globalThis.fetch = async () => new Response('Too Many Requests', { status: 429 });
+    await assert.rejects(
+      () => api.login('admin', 'wrong'),
+      (err) => err instanceof ApiError && err.error_code === 'RATE_LIMITED'
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+    setBoardRev(null);
+  }
+});
