@@ -7,6 +7,7 @@ import {
   addMonthsDay,
   applyDragPreview,
   applyReorderPreview,
+  buildInsertDragPreviewTasks,
   buildVisibleDays,
   cloneTasks,
   endDay,
@@ -31,13 +32,16 @@ import {
   UI_SCALE_METRICS,
   buildGroupProgressBackground,
   buildTaskProgressBackground,
+  computeDayOffsetScrollLeft,
   computeMilestoneGeometry,
   computeUiScaleTransition,
   getTaskBarTextStyle,
   normalizeUiScale,
   resolveChildVerticalDrop,
   resolveTopVerticalDrop,
+  resolveVerticalMoveIntent,
   resolveViewPrefs,
+  shouldActivateLeftReorderDrag,
 } from '../core/gantt_helpers.js';
 import {
   formatDays,
@@ -955,7 +959,19 @@ export class GanttView {
     const dy = e.clientY - drag.startY;
 
     if (!drag.active) {
-      if (Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) return;
+      if (drag.mode === 'reorder') {
+        if (
+          !shouldActivateLeftReorderDrag({
+            dx,
+            dy,
+            splitSingleItem: drag.splitSingleItem,
+          })
+        ) {
+          return;
+        }
+      } else if (Math.hypot(dx, dy) <= DRAG_THRESHOLD_PX) {
+        return;
+      }
       drag.active = true;
       this._clearHover?.();
       document.body.classList.add('is-dragging');
@@ -1118,22 +1134,28 @@ export class GanttView {
         const realRows = drag.baseRowLayouts.filter((r) => !r.isSpareRow);
         const drop = resolveTopVerticalDrop(realRows, relY);
         const ownRow = drag.origTask.row_index;
-        const nearOwnRowEdge =
-          drop.insert &&
-          (drop.insertIndex === ownRow || drop.insertIndex === ownRow + 1) &&
-          Math.abs(dy) < 10;
-        if (drop.insert && !nearOwnRowEdge) {
+        const peerCount = drag.origTasks.filter(
+          (t) => !t.parent_id && t.row_index === ownRow
+        ).length;
+        const intent = resolveVerticalMoveIntent({
+          drop,
+          ownIndex: ownRow,
+          peerCount,
+          dx,
+          dy,
+        });
+        if (intent.insert) {
           wantInsert = true;
-          newRowIndex = drop.insertIndex;
-          insertLineY = drop.lineY;
-        } else if (nearOwnRowEdge) {
-          newRowIndex = ownRow;
+          newRowIndex = intent.targetIndex;
+          insertLineY = intent.lineY;
         } else {
-          newRowIndex = drop.rowIndex;
-          fallbackInsert = {
-            rowIndex: drop.fallbackInsertIndex,
-            lineY: drop.fallbackLineY,
-          };
+          newRowIndex = intent.targetIndex;
+          if (intent.fallback) {
+            fallbackInsert = {
+              rowIndex: intent.fallback.index,
+              lineY: intent.fallback.lineY,
+            };
+          }
         }
         renderDragOpts = { minRowCount: drag.baseTopRowCount };
       } else {
@@ -1149,22 +1171,28 @@ export class GanttView {
             relY,
           });
           const ownLane = drag.origTask.lane_index;
-          const nearOwnLaneEdge =
-            drop.insert &&
-            (drop.insertIndex === ownLane || drop.insertIndex === ownLane + 1) &&
-            Math.abs(dy) < 10;
-          if (drop.insert && !nearOwnLaneEdge) {
+          const peerCount = drag.origTasks.filter(
+            (t) => t.parent_id === drag.origTask.parent_id && t.lane_index === ownLane
+          ).length;
+          const intent = resolveVerticalMoveIntent({
+            drop,
+            ownIndex: ownLane,
+            peerCount,
+            dx,
+            dy,
+          });
+          if (intent.insert) {
             wantInsert = true;
-            newLaneIndex = drop.insertIndex;
-            insertLineY = drop.lineY;
-          } else if (nearOwnLaneEdge) {
-            newLaneIndex = ownLane;
+            newLaneIndex = intent.targetIndex;
+            insertLineY = intent.lineY;
           } else {
-            newLaneIndex = drop.laneIndex;
-            fallbackInsert = {
-              laneIndex: drop.fallbackInsertIndex,
-              lineY: drop.fallbackLineY,
-            };
+            newLaneIndex = intent.targetIndex;
+            if (intent.fallback) {
+              fallbackInsert = {
+                laneIndex: intent.fallback.index,
+                lineY: intent.fallback.lineY,
+              };
+            }
           }
           renderDragOpts = {
             minLanesForGroup: {
@@ -1221,19 +1249,26 @@ export class GanttView {
       targetSpec
     );
 
-    // Smart fallback: when dragging vertically into the middle of another row/lane whose dates
-    // overlap, automatically promote to inserting as its own row/lane above or below!
+    // Smart fallback: when dragging vertically into the middle of another row/lane and merge
+    // could not reach that target row/lane (whether blocked directly by TASK_OVERLAP or by
+    // OUTSIDE_PARENT + overlap on the target lane), automatically promote to inserting!
     if (
       drag.mode === 'move' &&
       !wantInsert &&
       fallbackInsert &&
       solved.blocked &&
-      solved.error_code === 'TASK_OVERLAP'
+      (solved.error_code === 'TASK_OVERLAP' || solved.error_code === 'OUTSIDE_PARENT')
     ) {
       const isDifferentRowOrLane = drag.origTask.parent_id
         ? newLaneIndex !== drag.origTask.lane_index
         : newRowIndex !== drag.origTask.row_index;
-      if (isDifferentRowOrLane) {
+      const reachedRequestedRowOrLane = Boolean(
+        solved.result &&
+          (drag.origTask.parent_id
+            ? solved.result.spec.laneIndex === newLaneIndex
+            : solved.result.spec.rowIndex === newRowIndex)
+      );
+      if (isDifferentRowOrLane && !reachedRequestedRowOrLane) {
         const fbSpec = {
           ...targetSpec,
           rowIndex: drag.origTask.parent_id ? undefined : fallbackInsert.rowIndex,
@@ -1271,19 +1306,16 @@ export class GanttView {
         );
         this.dropTargetBandKey = null;
         this.reorderLineY = orderChanged ? effectiveLineY : null;
-        const horizPreview = applyDragPreview(drag.origTasks, this.holidaySet, {
-          taskId: drag.taskId,
-          mode: 'move',
-          startDay: solved.result.spec.startDay,
-          durationDays: solved.result.spec.durationDays,
-          rowIndex: drag.origTask.parent_id ? undefined : drag.origTask.row_index,
-          laneIndex: drag.origTask.parent_id ? drag.origTask.lane_index : undefined,
-          insert: false,
-        });
-        this._renderBody(
-          horizPreview.ok ? horizPreview.tasks : drag.origTasks,
-          renderDragOpts
+        const previewTasks = buildInsertDragPreviewTasks(
+          drag.origTasks,
+          this.holidaySet,
+          {
+            taskId: drag.taskId,
+            startDay: solved.result.spec.startDay,
+            durationDays: solved.result.spec.durationDays,
+          }
         );
+        this._renderBody(previewTasks, renderDragOpts);
         this._updateReorderDropLineDom();
       } else {
         drag.lastInsertLineY = null;
@@ -1361,6 +1393,8 @@ export class GanttView {
     this._hideDragDatePill();
 
     if (!drag || !drag.active) return;
+
+    this._lastDragEndAt = Date.now();
 
     if (drag.mode === 'reorder') {
       if (!cancelled && drag.splitSingleItem && Number.isInteger(drag.reorderInsertSlot)) {
@@ -1798,10 +1832,15 @@ export class GanttView {
   scrollToDayWithOffset(dayNum, calendarDaysBefore = DEFAULT_PAST_DAYS) {
     if (!this.visibleDays.length) return;
     const anchorDay = dayNum - calendarDaysBefore;
-    const col = findNearestColumnAtOrAfter(anchorDay, this.visibleDays);
+    const anchorCol = findNearestColumnAtOrAfter(anchorDay, this.visibleDays);
+    const todayCol = findNearestColumnAtOrAfter(dayNum, this.visibleDays);
     const vp = this.dom.viewport;
-    const targetX = col * this.dayWidth;
-    vp.scrollLeft = Math.max(0, Math.round(targetX));
+    vp.scrollLeft = computeDayOffsetScrollLeft({
+      todayCol,
+      anchorCol,
+      dayWidth: this.dayWidth,
+      viewportWidth: vp.clientWidth,
+    });
     this.dom.headWrap.scrollLeft = vp.scrollLeft;
   }
 
@@ -2582,11 +2621,11 @@ export class GanttView {
           });
           cTask.appendChild(grip);
 
-          // Allow dragging anywhere on the left-table row (> 4px threshold preserves click/dblclick)
+          // Allow dragging anywhere on the left-table row (vertical-intent threshold preserves clicks)
           tr.addEventListener('pointerdown', (e) => {
             if (e.button !== 0) return;
             if (e.target.closest('button, .lt-drag-grip')) return;
-            const itemEl = e.target.closest('.lt-item');
+            const itemEl = e.target.closest('.lt-item, .lt-row-ms-flag');
             const clickedItem = itemEl
               ? rowItems.find((it) => it.id === itemEl.dataset.taskId)
               : null;
@@ -2594,8 +2633,10 @@ export class GanttView {
               clickedItem ||
               rowItems.find((it) => it.id === this.selectedTaskId) ||
               rowItems[0];
-            // If dragging one specific task from a multi-task merged row, split that task cleanly!
-            const splitSingleItem = Boolean(clickedItem && rowItems.length > 1);
+            // If dragging one specific task name from a multi-task merged row, split that task cleanly!
+            const splitSingleItem = Boolean(
+              e.target.closest('.lt-item') && clickedItem && rowItems.length > 1
+            );
             this._startLeftGripDrag(dragTarget, e, { splitSingleItem });
           });
         }
@@ -2616,10 +2657,13 @@ export class GanttView {
           if (allMsDimmed) flagEl.classList.add('is-dimmed');
           flagEl.addEventListener('click', (e) => {
             e.stopPropagation();
+            if (Date.now() - (this._lastDragEndAt || 0) < 120) return;
             this._blurActiveControl();
-            this.selectedTaskId = primaryMs.id;
-            this.cb.onSelect?.(primaryMs.id);
-            this._updateSelectionClasses();
+            if (this.selectedTaskId !== primaryMs.id) {
+              this.selectedTaskId = primaryMs.id;
+              this.cb.onSelect?.(primaryMs.id);
+              this._updateSelectionClasses();
+            }
             this.ensureTaskVisibleX(primaryMs.id);
           });
           flagEl.addEventListener('dblclick', (e) => {
@@ -2697,6 +2741,7 @@ export class GanttView {
 
             nameBtn.addEventListener('click', (e) => {
               e.stopPropagation();
+              if (Date.now() - (this._lastDragEndAt || 0) < 120) return;
               this._blurActiveControl();
               this.selectedTaskId = item.id;
               this.cb.onSelect?.(item.id);
@@ -3231,6 +3276,7 @@ export class GanttView {
     bar.style.color = textStyle.color;
     if (textStyle.isDarkFill) bar.classList.add('is-dark-fill');
     if (textStyle.isSplitDark) bar.classList.add('is-split-dark');
+    if (textStyle.isSplitLight) bar.classList.add('is-split-light');
     bar.style.borderLeftColor = ownerColor;
     bar.title = this._formatTaskTooltip(task, e, owner, typeObj, `${progress}%`);
 

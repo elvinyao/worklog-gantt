@@ -22,7 +22,19 @@ export function formatShortDate(iso) {
 export function escapeWikiText(text) {
   return String(text || '')
     .replace(/\\/g, '\\\\')
-    .replace(/([[\]{}|*_+~^])/g, '\\$1');
+    .replace(/([[\]{}|*_+~^!])/g, '\\$1')
+    .replace(/--/g, '\\--')
+    .replace(/(^|\s)-([^-\s](?:[^-\n]*[^-\s])?)-(?=\s|$|[.,;:!?])/g, '$1\\-$2\\-');
+}
+
+export function sanitizeWikiUrl(url) {
+  return String(url || '')
+    .trim()
+    .replace(/[\r\n]+/g, '')
+    .replace(/\|/g, '%7C')
+    .replace(/\[/g, '%5B')
+    .replace(/\]/g, '%5D')
+    .replace(/ /g, '%20');
 }
 
 export function buildReportText(
@@ -106,7 +118,7 @@ export function buildReportText(
       if (!val) continue;
       const lbl = (cf.label || cf.type || '').trim();
       if (isWiki && cf.type === 'url' && /^https?:\/\//i.test(val)) {
-        out.push(`${indentText}- [${escapeWikiText(lbl || val)}|${val}]`);
+        out.push(`${indentText}- [${escapeWikiText(lbl || val)}|${sanitizeWikiUrl(val)}]`);
       } else {
         const safeLbl = isWiki ? escapeWikiText(lbl) : lbl;
         const safeVal = isWiki ? escapeWikiText(val) : val;

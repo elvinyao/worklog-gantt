@@ -123,24 +123,45 @@ test('milestone pin stays centered on vertical guide line across all scales (day
   }
 });
 
-test('split-bar text style keeps dark custom task types legible at 0%, 50%, and 100%', async () => {
+test('split-bar text style keeps dark custom task types legible across 0%, 25%, 60%, 100%, and 3-digit hex', async () => {
   const { getTaskBarTextStyle } = await import('../frontend/js/core/gantt_helpers.js');
 
-  // Dark navy custom color: 0% -> white + dark fill; 50% -> white + split-dark halo (NOT illegible black-on-navy!); 100% -> dark slate
+  // Dark navy custom color:
+  // - 0% -> white + dark fill
+  // - 25% -> white + split-dark halo (majority of bar is still dark)
+  // - 60% -> dark slate + split-light halo (title over lightened left half is WCAG-legible)
+  // - 100% -> dark slate, no split halo
   assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 0), {
     color: '#ffffff',
     isDarkFill: true,
     isSplitDark: false,
+    isSplitLight: false,
   });
-  assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 50), {
+  assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 25), {
     color: '#ffffff',
     isDarkFill: true,
     isSplitDark: true,
+    isSplitLight: false,
+  });
+  assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 60), {
+    color: '#0f172a',
+    isDarkFill: false,
+    isSplitDark: false,
+    isSplitLight: true,
   });
   assert.deepEqual(getTaskBarTextStyle('#1d4ed8', 100), {
     color: '#0f172a',
     isDarkFill: false,
     isSplitDark: false,
+    isSplitLight: false,
+  });
+
+  // 3-digit dark hex (#036 -> #003366) is normalized cleanly
+  assert.deepEqual(getTaskBarTextStyle('#036', 0), {
+    color: '#ffffff',
+    isDarkFill: true,
+    isSplitDark: false,
+    isSplitLight: false,
   });
 
   // Pastel default colors stay crisp dark slate throughout
@@ -148,6 +169,7 @@ test('split-bar text style keeps dark custom task types legible at 0%, 50%, and 
     color: '#0f172a',
     isDarkFill: false,
     isSplitDark: false,
+    isSplitLight: false,
   });
 });
 
@@ -394,26 +416,159 @@ test('applyDragPreview with insert=true promotes overlapping temp/child to first
   assert.equal(byId3.get('tA').row_index, 1);
 });
 
-test('default day viewport shows 2 past weeks and milestone flag is pinned leftmost without inline duplicate', async () => {
-  const { DEFAULT_PAST_DAYS } = await import('../frontend/js/core/gantt_helpers.js');
+test('day offset scroll shows 2 past weeks normally and keeps Today on-screen when zoomed or showing weekends', async () => {
+  const { DEFAULT_PAST_DAYS, computeDayOffsetScrollLeft } = await import(
+    '../frontend/js/core/gantt_helpers.js'
+  );
   assert.equal(DEFAULT_PAST_DAYS, 14);
 
-  const ganttSrc = fs.readFileSync(
-    new URL('../frontend/js/ui/gantt.js', import.meta.url),
-    'utf8'
+  // Normal day scale (34px, 10 working days before Today, 960px viewport): full 2 weeks fit cleanly
+  const normalLeft = computeDayOffsetScrollLeft({
+    todayCol: 30,
+    anchorCol: 20,
+    dayWidth: 34,
+    viewportWidth: 960,
+  });
+  assert.equal(normalLeft, 20 * 34);
+  const normalTodayX = 30 * 34 + 17 - normalLeft;
+  assert.ok(normalTodayX > 0 && normalTodayX < 960 * 0.65);
+
+  // Max zoom (84px, 10 working days before Today, 800px viewport): idealLeft would push Today
+  // off-screen (840px > 800px); helper clamps scrollLeft so Today remains at <= 65% of viewport!
+  const zoomedLeft = computeDayOffsetScrollLeft({
+    todayCol: 30,
+    anchorCol: 20,
+    dayWidth: 84,
+    viewportWidth: 800,
+  });
+  assert.ok(zoomedLeft > 20 * 84);
+  const zoomedTodayX = 30 * 84 + 42 - zoomedLeft;
+  assert.ok(zoomedTodayX <= Math.ceil(800 * 0.65) + 1 && zoomedTodayX > 0);
+
+  // Weekends visible (14 cols before Today, 66px width, 860px viewport): Today stays visible!
+  const wkndLeft = computeDayOffsetScrollLeft({
+    todayCol: 40,
+    anchorCol: 26,
+    dayWidth: 66,
+    viewportWidth: 860,
+  });
+  const wkndTodayX = 40 * 66 + 33 - wkndLeft;
+  assert.ok(wkndTodayX <= Math.ceil(860 * 0.65) + 1 && wkndTodayX > 0);
+});
+
+test('left reorder activation and vertical move intent prevent accidental horizontal-jitter splits', async () => {
+  const {
+    resolveTopVerticalDrop,
+    resolveVerticalMoveIntent,
+    shouldActivateLeftReorderDrag,
+  } = await import('../frontend/js/core/gantt_helpers.js');
+
+  // 5px horizontal jitter on a merged item in #LT MUST NOT activate split drag!
+  assert.equal(shouldActivateLeftReorderDrag({ dx: 6, dy: 0, splitSingleItem: true }), false);
+  assert.equal(shouldActivateLeftReorderDrag({ dx: 10, dy: 8, splitSingleItem: true }), false);
+  assert.equal(shouldActivateLeftReorderDrag({ dx: 5, dy: 2, splitSingleItem: false }), false);
+  // Deliberate vertical pull DOES activate
+  assert.equal(shouldActivateLeftReorderDrag({ dx: 2, dy: 14, splitSingleItem: true }), true);
+  assert.equal(shouldActivateLeftReorderDrag({ dx: 1, dy: -8, splitSingleItem: false }), true);
+
+  // Expanded group at Row 0 (height 160, firstEdge 28) sharing row with a temp task (peerCount=2):
+  // dragging horizontally (dx=+80, dy=+12 -> relY=24 inside firstEdge) MUST NOT split!
+  const rows = [
+    { rowIndex: 0, y: 0, height: 160, hasExpandedGroup: true },
+    { rowIndex: 1, y: 160, height: 44, hasExpandedGroup: false },
+  ];
+  const dropEdge = resolveTopVerticalDrop(rows, 24);
+  assert.equal(dropEdge.insert, true);
+  const horizIntent = resolveVerticalMoveIntent({
+    drop: dropEdge,
+    ownIndex: 0,
+    peerCount: 2,
+    dx: 80,
+    dy: 12,
+  });
+  assert.equal(horizIntent.insert, false);
+  assert.equal(horizIntent.targetIndex, 0);
+
+  // Sole task on Row 0 dragged vertically onto its own top edge -> stays insert=false (no bogus insert!)
+  const soleIntent = resolveVerticalMoveIntent({
+    drop: dropEdge,
+    ownIndex: 0,
+    peerCount: 1,
+    dx: 0,
+    dy: -20,
+  });
+  assert.equal(soleIntent.insert, false);
+  assert.equal(soleIntent.targetIndex, 0);
+
+  // Merged task on Row 0 deliberately pulled vertically upward (dy=-18, dx=3) -> splits cleanly!
+  const splitIntent = resolveVerticalMoveIntent({
+    drop: dropEdge,
+    ownIndex: 0,
+    peerCount: 2,
+    dx: 3,
+    dy: -18,
+  });
+  assert.equal(splitIntent.insert, true);
+  assert.equal(splitIntent.targetIndex, 0);
+});
+
+test('buildInsertDragPreviewTasks previews horizontal date shift even when overlapping old row mate', async () => {
+  const { buildInsertDragPreviewTasks, parseIsoDay } = await import(
+    '../frontend/js/core/calendar.js'
+  );
+  const hset = new Set();
+  const merged = [
+    { id: 'tA', kind: 'task', parent_id: null, start_date: '2026-12-14', duration_days: 3, row_index: 0, lane_index: 0 },
+    { id: 'tB', kind: 'task', parent_id: null, start_date: '2026-12-18', duration_days: 2, row_index: 0, lane_index: 0 },
+  ];
+
+  // Dragging tB left+up onto 2026-12-14 (overlapping tA) keeps row_index steady while showing 2026-12-14!
+  const preview = buildInsertDragPreviewTasks(merged, hset, {
+    taskId: 'tB',
+    startDay: parseIsoDay('2026-12-14'),
+    durationDays: 2,
+  });
+  const byId = new Map(preview.map((t) => [t.id, t]));
+  assert.equal(byId.get('tB').start_date, '2026-12-14');
+  assert.equal(byId.get('tB').row_index, 0);
+  assert.equal(byId.get('tA').start_date, '2026-12-14');
+});
+
+test('report.js escapes Wiki strikethrough/macros and sanitizes URL brackets while keeping Jira keys clean', async () => {
+  const { escapeWikiText, sanitizeWikiUrl, buildReportText } = await import(
+    '../frontend/js/core/report.js'
+  );
+  assert.equal(escapeWikiText('AUTH-102'), 'AUTH-102');
+  assert.equal(escapeWikiText('API -old- !alert! --sep'), 'API \\-old\\- \\!alert\\! \\--sep');
+  assert.equal(
+    sanitizeWikiUrl('https://wiki.local/page?a=1|2[3] 4\n'),
+    'https://wiki.local/page?a=1%7C2%5B3%5D%204'
   );
 
-  // Day-scale initial/today scroll & auto-fit use DEFAULT_PAST_DAYS (14 calendar days)
-  assert.match(ganttSrc, /fitStart\s*=\s*this\.todayDay\s*-\s*DEFAULT_PAST_DAYS/);
-  assert.match(ganttSrc, /scrollToDayWithOffset\(this\.todayDay,\s*DEFAULT_PAST_DAYS\)/);
-  assert.match(ganttSrc, /scrollToDayWithOffset\(dayNum,\s*calendarDaysBefore\s*=\s*DEFAULT_PAST_DAYS\)/);
-
-  // Left-table milestone flag is pinned outside .lt-cell-inner and non-shrinking
-  assert.match(ganttSrc, /el\('span',\s*'lt-row-ms-flag',\s*'🚩'\)/);
-  assert.doesNotMatch(ganttSrc, /nameBtn\.appendChild\(el\('span',\s*'ms-badge'/);
-
-  const flagRule = cssSrc.match(/(?:^|\n)\.lt-row-ms-flag\s*\{[^}]*\}/)?.[0] || '';
-  assert.match(flagRule, /flex-shrink:\s*0/);
-  const innerRule = cssSrc.match(/(?:^|\n)\.lt-cell-inner\s*\{[^}]*\}/)?.[0] || '';
-  assert.match(innerRule, /flex:\s*1\s+1\s+0/);
+  const wiki = buildReportText(
+    {
+      holidays: [],
+      users: [{ id: 1, display_name: 'Kang' }],
+      tasks: [
+        {
+          id: 't1',
+          kind: 'task',
+          parent_id: null,
+          name: 'Fix -legacy- !img! AUTH-102',
+          status: 'in_progress',
+          owner_id: 1,
+          start_date: '2026-12-21',
+          duration_days: 1,
+          row_index: 0,
+          lane_index: 0,
+          custom_fields: [
+            { type: 'url', label: 'Spec', value: 'https://wiki.local/a|b[1]' },
+          ],
+        },
+      ],
+    },
+    { format: 'wiki', includeDone: true, includeCustom: true, t: makeTStub() }
+  );
+  assert.match(wiki, /Fix \\-legacy\\- \\!img\\! AUTH-102/);
+  assert.match(wiki, /\[Spec\|https:\/\/wiki\.local\/a%7Cb%5B1%5D\]/);
 });

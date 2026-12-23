@@ -4,7 +4,7 @@ import copy
 import re
 from collections.abc import Iterable
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, Literal
 
 from backend.core.errors import AppError
 
@@ -312,17 +312,56 @@ def _fits_in_bucket(
     return all(not ranges_overlap(cand_start, cand_end, s, e) for s, e in bucket)
 
 
-def shift_top_rows_down(tasks: list[dict[str, Any]], *, from_row: int = 0) -> None:
+def _validate_non_negative_index(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise AppError(400, "INVALID_INPUT", f"Invalid {field_name}: {value!r}")
+    return value
+
+
+def _resolve_placement_mode(
+    placement: Literal["pack", "top", "bottom"] | None,
+    prefer_top: bool,
+    prefer_bottom: bool,
+) -> Literal["pack", "top", "bottom"]:
+    if placement is not None:
+        if placement not in ("pack", "top", "bottom"):
+            raise AppError(400, "INVALID_INPUT", f"Invalid placement mode: {placement!r}")
+        return placement
+    if prefer_top and prefer_bottom:
+        raise AppError(400, "INVALID_INPUT", "prefer_top and prefer_bottom cannot both be True")
+    if prefer_top:
+        return "top"
+    if prefer_bottom:
+        return "bottom"
+    return "pack"
+
+
+def shift_top_rows_down(
+    tasks: list[dict[str, Any]],
+    *,
+    from_row: int = 0,
+    exclude_id: str | None = None,
+) -> None:
     """Shift existing top-level tasks at or below `from_row` down by 1 row."""
     for t in tasks:
-        if t.get("parent_id") is None and int(t["row_index"]) >= from_row:
+        if t.get("parent_id") is None and t.get("id") != exclude_id and int(t["row_index"]) >= from_row:
             t["row_index"] = int(t["row_index"]) + 1
 
 
-def shift_child_lanes_down(tasks: list[dict[str, Any]], parent_id: str, *, from_lane: int = 0) -> None:
+def shift_child_lanes_down(
+    tasks: list[dict[str, Any]],
+    parent_id: str,
+    *,
+    from_lane: int = 0,
+    exclude_id: str | None = None,
+) -> None:
     """Shift existing children of `parent_id` at or below `from_lane` down by 1 lane."""
     for t in tasks:
-        if t.get("parent_id") == parent_id and int(t["lane_index"]) >= from_lane:
+        if (
+            t.get("parent_id") == parent_id
+            and t.get("id") != exclude_id
+            and int(t["lane_index"]) >= from_lane
+        ):
             t["lane_index"] = int(t["lane_index"]) + 1
 
 
@@ -334,11 +373,14 @@ def place_top(
     start_date: date | str | None = None,
     row_index: int | None = None,
     anchor_date: date | None = None,
+    placement: Literal["pack", "top", "bottom"] | None = None,
     prefer_bottom: bool = False,
     prefer_top: bool = False,
 ) -> tuple[int, date]:
     """Find a valid (row_index, start_date) for a new top-level item."""
     validate_duration(duration_days)
+    mode = _resolve_placement_mode(placement, prefer_top, prefer_bottom)
+    req_row = _validate_non_negative_index(row_index, "row_index") if row_index is not None else None
     hset = _holiday_set(holidays)
 
     top_by_row: dict[int, list[tuple[date, date]]] = {}
@@ -353,13 +395,13 @@ def place_top(
         s = parse_date(start_date) if isinstance(start_date, str) else start_date
         require_working_day(s, hset)
         e = end_date(s, duration_days, hset)
-        if row_index is not None:
-            if not _fits_in_bucket(s, e, top_by_row.get(row_index, [])):
+        if req_row is not None:
+            if not _fits_in_bucket(s, e, top_by_row.get(req_row, [])):
                 raise AppError(409, "TASK_OVERLAP", "Task overlaps an existing task on that row")
-            return row_index, s
-        if prefer_top:
+            return req_row, s
+        if mode == "top":
             return 0, s
-        if prefer_bottom:
+        if mode == "bottom":
             return max_row + 1, s
         for r in range(0, max_row + 2):
             if _fits_in_bucket(s, e, top_by_row.get(r, [])):
@@ -367,19 +409,19 @@ def place_top(
         return max_row + 1, s
 
     base = next_working_day(anchor_date or date.today(), hset)
-    if row_index is not None:
+    if req_row is not None:
         cur = base
-        bucket = top_by_row.get(row_index, [])
+        bucket = top_by_row.get(req_row, [])
         for _ in range(366):
             e = end_date(cur, duration_days, hset)
             if _fits_in_bucket(cur, e, bucket):
-                return row_index, cur
+                return req_row, cur
             cur = shift_working_days(cur, 1, hset)
         raise AppError(409, "TASK_OVERLAP", "No free slot available on that row within 365 working days")
 
-    if prefer_top:
+    if mode == "top":
         return 0, base
-    if prefer_bottom:
+    if mode == "bottom":
         return max_row + 1, base
 
     cur = base
@@ -392,6 +434,31 @@ def place_top(
     return max_row + 1, base
 
 
+def allocate_top_slot(
+    tasks: list[dict[str, Any]],
+    duration_days: int,
+    holidays: Iterable[str],
+    *,
+    start_date: date | str | None = None,
+    row_index: int | None = None,
+    anchor_date: date | None = None,
+    placement: Literal["pack", "top", "bottom"] = "top",
+) -> tuple[int, date]:
+    """Compute `(row_index, start_date)` and atomically shift existing top rows when inserting at top."""
+    row_idx, start_d = place_top(
+        tasks,
+        duration_days,
+        holidays,
+        start_date=start_date,
+        row_index=row_index,
+        anchor_date=anchor_date,
+        placement=placement,
+    )
+    if row_index is None and placement == "top":
+        shift_top_rows_down(tasks, from_row=row_idx)
+    return row_idx, start_d
+
+
 def place_child(
     tasks: list[dict[str, Any]],
     parent_id: str,
@@ -401,11 +468,14 @@ def place_child(
     start_date: date | str | None = None,
     lane_index: int | None = None,
     anchor_date: date | None = None,
+    placement: Literal["pack", "top", "bottom"] | None = None,
     prefer_bottom: bool = False,
     prefer_top: bool = False,
 ) -> tuple[int, date]:
     """Find a valid (lane_index, start_date) for a new child task inside `parent_id`."""
     validate_duration(duration_days)
+    mode = _resolve_placement_mode(placement, prefer_top, prefer_bottom)
+    req_lane = _validate_non_negative_index(lane_index, "lane_index") if lane_index is not None else None
     hset = _holiday_set(holidays)
 
     parent = next((t for t in tasks if t["id"] == parent_id), None)
@@ -430,13 +500,13 @@ def place_child(
         e = end_date(s, duration_days, hset)
         if s < p_start or e > p_end:
             raise AppError(409, "OUTSIDE_PARENT", "Child task must stay within its parent group's date range")
-        if lane_index is not None:
-            if not _fits_in_bucket(s, e, kids_by_lane.get(lane_index, [])):
+        if req_lane is not None:
+            if not _fits_in_bucket(s, e, kids_by_lane.get(req_lane, [])):
                 raise AppError(409, "TASK_OVERLAP", "Child task overlaps an existing task on that lane")
-            return lane_index, s
-        if prefer_top:
+            return req_lane, s
+        if mode == "top":
             return 0, s
-        if prefer_bottom:
+        if mode == "bottom":
             return max_lane + 1, s
         for ln in range(0, num_lanes + 1):
             if _fits_in_bucket(s, e, kids_by_lane.get(ln, [])):
@@ -472,16 +542,16 @@ def place_child(
             )
             ordered_candidates = candidates[split_idx:] + list(reversed(candidates[:split_idx]))
 
-    if lane_index is not None:
-        bucket = kids_by_lane.get(lane_index, [])
+    if req_lane is not None:
+        bucket = kids_by_lane.get(req_lane, [])
         for s, e in ordered_candidates:
             if _fits_in_bucket(s, e, bucket):
-                return lane_index, s
+                return req_lane, s
         raise AppError(409, "OUTSIDE_PARENT", "No free space on that lane inside parent group")
 
-    if prefer_top:
+    if mode == "top":
         return 0, ordered_candidates[0][0]
-    if prefer_bottom:
+    if mode == "bottom":
         return max_lane + 1, ordered_candidates[0][0]
 
     for ln in range(0, num_lanes + 1):
@@ -493,14 +563,40 @@ def place_child(
     raise AppError(409, "OUTSIDE_PARENT", "No space inside parent group")
 
 
+def allocate_child_slot(
+    tasks: list[dict[str, Any]],
+    parent_id: str,
+    duration_days: int,
+    holidays: Iterable[str],
+    *,
+    start_date: date | str | None = None,
+    lane_index: int | None = None,
+    anchor_date: date | None = None,
+    placement: Literal["pack", "top", "bottom"] = "top",
+) -> tuple[int, date]:
+    """Compute `(lane_index, start_date)` and atomically shift existing child lanes when inserting at top."""
+    lane_idx, start_d = place_child(
+        tasks,
+        parent_id,
+        duration_days,
+        holidays,
+        start_date=start_date,
+        lane_index=lane_index,
+        anchor_date=anchor_date,
+        placement=placement,
+    )
+    if lane_index is None and placement == "top":
+        shift_child_lanes_down(tasks, parent_id, from_lane=lane_idx)
+    return lane_idx, start_d
+
+
 def apply_reorder(
     tasks: list[dict[str, Any]],
     task_id: str,
     target_index: Any,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Reorder an entire top-level row or child lane to `target_index` without date-overlap conflicts."""
-    if isinstance(target_index, bool) or not isinstance(target_index, int) or target_index < 0:
-        raise AppError(400, "INVALID_INPUT", f"Invalid target_index: {target_index!r}")
+    target_idx = _validate_non_negative_index(target_index, "target_index")
 
     updated = copy.deepcopy(tasks)
     target = next((t for t in updated if t["id"] == task_id), None)
@@ -511,7 +607,7 @@ def apply_reorder(
         top_rows = sorted({int(t["row_index"]) for t in updated if t.get("parent_id") is None})
         old_row = int(target["row_index"])
         old_pos = top_rows.index(old_row)
-        clamped = max(0, min(len(top_rows) - 1, target_index))
+        clamped = max(0, min(len(top_rows) - 1, target_idx))
         top_rows.pop(old_pos)
         top_rows.insert(clamped, old_row)
         row_map = {orig_r: new_r for new_r, orig_r in enumerate(top_rows)}
@@ -524,7 +620,7 @@ def apply_reorder(
     lanes = sorted({int(t["lane_index"]) for t in updated if t.get("parent_id") == pid})
     old_lane = int(target["lane_index"])
     old_pos = lanes.index(old_lane)
-    clamped = max(0, min(len(lanes) - 1, target_index))
+    clamped = max(0, min(len(lanes) - 1, target_idx))
     lanes.pop(old_pos)
     lanes.insert(clamped, old_lane)
     lane_map = {orig_l: new_l for new_l, orig_l in enumerate(lanes)}
@@ -550,6 +646,9 @@ def apply_move(
     if mode not in ("move", "resize_left", "resize_right"):
         raise AppError(400, "INVALID_INPUT", f"Invalid move mode: {mode!r}")
 
+    req_row = _validate_non_negative_index(row_index, "row_index") if row_index is not None else None
+    req_lane = _validate_non_negative_index(lane_index, "lane_index") if lane_index is not None else None
+
     hset = _holiday_set(holidays)
     new_start = require_working_day(parse_date(start_date_str), hset)
     validate_duration(duration_days)
@@ -564,19 +663,12 @@ def apply_move(
     target["duration_days"] = duration_days
 
     affected_ids = {task_id}
-    if target["kind"] == "group":
-        if row_index is not None:
-            ins_row = max(0, int(row_index))
+    if target.get("parent_id") is None:
+        if req_row is not None:
             if insert and mode == "move":
-                for other in updated:
-                    if (
-                        other["id"] != task_id
-                        and other.get("parent_id") is None
-                        and int(other["row_index"]) >= ins_row
-                    ):
-                        other["row_index"] = int(other["row_index"]) + 1
-            target["row_index"] = ins_row
-        if mode == "move":
+                shift_top_rows_down(updated, from_row=req_row, exclude_id=task_id)
+            target["row_index"] = req_row
+        if target["kind"] == "group" and mode == "move":
             delta = working_day_diff(old_start, new_start, hset)
             if delta != 0:
                 for t in updated:
@@ -584,31 +676,11 @@ def apply_move(
                         c_start = parse_date(t["start_date"])
                         t["start_date"] = shift_working_days(c_start, delta, hset).isoformat()
                         affected_ids.add(t["id"])
-    elif target.get("parent_id") is None:
-        if row_index is not None:
-            ins_row = max(0, int(row_index))
-            if insert and mode == "move":
-                for other in updated:
-                    if (
-                        other["id"] != task_id
-                        and other.get("parent_id") is None
-                        and int(other["row_index"]) >= ins_row
-                    ):
-                        other["row_index"] = int(other["row_index"]) + 1
-            target["row_index"] = ins_row
     else:
-        if lane_index is not None:
-            ins_lane = max(0, int(lane_index))
+        if req_lane is not None:
             if insert and mode == "move":
-                pid = target["parent_id"]
-                for other in updated:
-                    if (
-                        other["id"] != task_id
-                        and other.get("parent_id") == pid
-                        and int(other["lane_index"]) >= ins_lane
-                    ):
-                        other["lane_index"] = int(other["lane_index"]) + 1
-            target["lane_index"] = ins_lane
+                shift_child_lanes_down(updated, target["parent_id"], from_lane=req_lane, exclude_id=task_id)
+            target["lane_index"] = req_lane
 
     validate_tasks_scoped(updated, hset, affected_ids)
     return compact_board(updated)

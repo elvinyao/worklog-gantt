@@ -2050,6 +2050,9 @@ body.is-col-resizing {
 .g-bar.is-split-dark .g-bar-content {
   text-shadow: 0 1px 2px rgba(15, 23, 42, 0.88), 0 0 4px rgba(15, 23, 42, 0.62);
 }
+.g-bar.is-split-light .g-bar-content {
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.92), 0 0 4px rgba(255, 255, 255, 0.72);
+}
 
 /* Milestone (Release / RLS Day) visual markers */
 .qa-milestone-wrap {

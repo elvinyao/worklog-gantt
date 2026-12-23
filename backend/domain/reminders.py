@@ -60,6 +60,55 @@ def _escape_md_link_text(text: str) -> str:
     return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
 
 
+def _encode_md_link_url(url: str) -> str:
+    """Percent-encode characters that break Markdown `[label](url)` link destinations."""
+    return (
+        url.strip()
+        .replace(" ", "%20")
+        .replace("\t", "%09")
+        .replace("\r", "")
+        .replace("\n", "")
+        .replace("(", "%28")
+        .replace(")", "%29")
+        .replace("<", "%3C")
+        .replace(">", "%3E")
+    )
+
+
+def _seal_daily_digest(
+    channel_id: str,
+    today_iso: str,
+    reason: str,
+    sent_keys: set[tuple[str, str, str]],
+) -> None:
+    """Record a daily digest sentinel so scheduled checks fire at most once per day per channel."""
+    digest_key = (channel_id, DAILY_DIGEST_TASK_ID, DAILY_DIGEST_EVENT)
+    if digest_key in sent_keys:
+        return
+    with DB_LOCK, get_connection() as conn:
+        try:
+            conn.execute(
+                """
+                INSERT INTO notification_logs (
+                    channel_id, task_id, event_type, fire_date, status,
+                    message_preview, error_detail, sent_at
+                ) VALUES (?, ?, ?, ?, 'sent', ?, '', ?)
+                """,
+                (
+                    channel_id,
+                    DAILY_DIGEST_TASK_ID,
+                    DAILY_DIGEST_EVENT,
+                    today_iso,
+                    reason,
+                    now_iso_in_tz(),
+                ),
+            )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            pass
+        sent_keys.add(digest_key)
+
+
 def _build_task_board_url(board_url: str, task_id: str) -> str:
     clean = str(board_url or "").strip()
     if not clean:
@@ -169,7 +218,7 @@ def render_reminder_message(
     clean_board_url = str(board_url or "").strip()
     raw_task_id = str(task.get("id") or "")
     task_url = (
-        _build_task_board_url(clean_board_url, raw_task_id)
+        _encode_md_link_url(_build_task_board_url(clean_board_url, raw_task_id))
         if clean_board_url and raw_task_id and raw_task_id != "sample_task"
         else ""
     )
@@ -184,7 +233,7 @@ def render_reminder_message(
             val = str(cf.get("value") or "").strip()
             if val:
                 label = _escape_md_link_text(str(cf.get("label") or "").strip() or val)
-                url_links.append(f"[{label}]({val})")
+                url_links.append(f"[{label}]({_encode_md_link_url(val)})")
     links = ", ".join(url_links)
     links_line = f"\nリンク: {links}" if links else ""
 
@@ -233,7 +282,7 @@ def render_daily_digest(
     header = f"### 📅 WBS リマインド ({today_iso} · {len(due_items)}件)"
     clean_board_url = str(board_url or "").strip()
     if clean_board_url:
-        header += f"  [ボードを開く]({clean_board_url})"
+        header += f"  [ボードを開く]({_encode_md_link_url(clean_board_url)})"
     lines: list[str] = [header]
 
     raw_tpl = (template_text or "").strip()
@@ -254,7 +303,11 @@ def render_daily_digest(
             owner = users_by_id.get(task["owner_id"])
             owner_mention = _format_owner_mention(owner)
             display_name = _format_task_display_name(task)
-            task_url = _build_task_board_url(clean_board_url, str(task["id"])) if clean_board_url else ""
+            task_url = (
+                _encode_md_link_url(_build_task_board_url(clean_board_url, str(task["id"])))
+                if clean_board_url
+                else ""
+            )
             task_link_name = (
                 f"[{_escape_md_link_text(display_name)}]({task_url})" if task_url else f"**{display_name}**"
             )
@@ -305,7 +358,7 @@ def render_daily_digest(
                     val = str(cf.get("value") or "").strip()
                     if val:
                         lbl = _escape_md_link_text(str(cf.get("label") or "").strip() or val)
-                        url_links.append(f"[{lbl}]({val})")
+                        url_links.append(f"[{lbl}]({_encode_md_link_url(val)})")
             if url_links:
                 lines.append(f"  - リンク: {', '.join(url_links)}")
 
@@ -373,13 +426,22 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
             ch["events"],
             int(ch["days_before_end"]),
         )
-        if not due_items:
-            continue
-
         # Scheduled runs fire at most once per day per channel (prevents fragmented follow-ups)
         digest_key = (ch["id"], DAILY_DIGEST_TASK_ID, DAILY_DIGEST_EVENT)
         if not force and digest_key in sent_keys:
             skipped += len(due_items)
+            continue
+
+        if not due_items:
+            # Seal the scheduled window even when 0 tasks are due at schedule_time so tasks added
+            # later in the day never trigger an unexpected mid-afternoon digest.
+            if not force:
+                _seal_daily_digest(
+                    ch["id"],
+                    today_iso,
+                    f"Scheduled check sealed — no due tasks ({today_iso})",
+                    sent_keys,
+                )
             continue
 
         # Throttle/cap scheduled retries during webhook outages to avoid log spam
@@ -407,29 +469,13 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
 
         if not pending_items:
             # Schedule window passed and all due tasks were already sent earlier today -> seal the day
-            if not force and digest_key not in sent_keys:
-                with DB_LOCK, get_connection() as conn:
-                    try:
-                        conn.execute(
-                            """
-                            INSERT INTO notification_logs (
-                                channel_id, task_id, event_type, fire_date, status,
-                                message_preview, error_detail, sent_at
-                            ) VALUES (?, ?, ?, ?, 'sent', ?, '', ?)
-                            """,
-                            (
-                                ch["id"],
-                                DAILY_DIGEST_TASK_ID,
-                                DAILY_DIGEST_EVENT,
-                                today_iso,
-                                f"Scheduled check sealed ({today_iso})",
-                                now_iso_in_tz(),
-                            ),
-                        )
-                        conn.commit()
-                    except sqlite3.IntegrityError:
-                        pass
-                    sent_keys.add(digest_key)
+            if not force:
+                _seal_daily_digest(
+                    ch["id"],
+                    today_iso,
+                    f"Scheduled check sealed ({today_iso})",
+                    sent_keys,
+                )
             continue
 
         board_url = str((ch["config"] or {}).get("board_url") or "")

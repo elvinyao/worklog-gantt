@@ -288,6 +288,39 @@ export function cloneTasks(tasks) {
   return tasks.map((t) => ({ ...t }));
 }
 
+// Build a non-jumping visual preview task list during `insert: true` vertical drags:
+// keeps all row/lane assignments steady at base positions while moving ONLY the dragged
+// task (and its children if it is a group) horizontally to the already-validated target dates.
+export function buildInsertDragPreviewTasks(
+  origTasks,
+  holidaySet,
+  { taskId, startDay, durationDays }
+) {
+  const tasks = cloneTasks(origTasks);
+  const target = tasks.find((t) => t.id === taskId);
+  if (!target || !Number.isFinite(startDay)) return tasks;
+
+  const oldStart = parseIsoDay(target.start_date);
+  target.start_date = formatIsoDay(startDay);
+  if (Number.isInteger(durationDays) && durationDays >= 1) {
+    target.duration_days = durationDays;
+  }
+
+  if (target.kind === 'group' && oldStart !== null) {
+    const wDelta = workingDaysDelta(oldStart, startDay, holidaySet);
+    if (wDelta !== 0) {
+      for (const c of tasks) {
+        if (c.parent_id !== target.id) continue;
+        const cStart = parseIsoDay(c.start_date);
+        if (cStart !== null) {
+          c.start_date = formatIsoDay(shiftWorkingDays(cStart, wDelta, holidaySet));
+        }
+      }
+    }
+  }
+  return tasks;
+}
+
 // Client-side drag/resize validation & preview matching backend/scheduler.py
 // Returns blockingIds on constraint violation for silent amber container flash.
 export function applyDragPreview(origTasks, holidaySet, moveSpec) {

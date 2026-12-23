@@ -30,6 +30,8 @@ from backend.core.db import (
 from backend.core.errors import AppError
 from backend.domain.holidays import load_holidays, load_holidays_data
 from backend.domain.scheduler import (
+    allocate_child_slot,
+    allocate_top_slot,
     apply_move,
     apply_patch_schedule,
     apply_reorder,
@@ -37,11 +39,8 @@ from backend.domain.scheduler import (
     detect_board_conflicts,
     parse_date,
     place_child,
-    place_top,
     ranges_overlap,
     repair_board_conflicts,
-    shift_child_lanes_down,
-    shift_top_rows_down,
     task_span,
     validate_duration,
     validate_tasks_scoped,
@@ -249,20 +248,18 @@ def create_task(
 
         tasks = fetch_all_tasks(conn)
         if body.parent_id is None:
-            row_idx, start_d = place_top(
+            row_idx, start_d = allocate_top_slot(
                 tasks,
                 duration_days,
                 holidays,
                 start_date=body.start_date,
                 row_index=body.row_index,
                 anchor_date=today_in_tz(),
-                prefer_top=True,
+                placement="top",
             )
-            if body.row_index is None:
-                shift_top_rows_down(tasks, from_row=row_idx)
             lane_idx = 0
         else:
-            lane_idx, start_d = place_child(
+            lane_idx, start_d = allocate_child_slot(
                 tasks,
                 body.parent_id,
                 duration_days,
@@ -270,10 +267,8 @@ def create_task(
                 start_date=body.start_date,
                 lane_index=body.lane_index,
                 anchor_date=today_in_tz(),
-                prefer_top=True,
+                placement="top",
             )
-            if body.lane_index is None:
-                shift_child_lanes_down(tasks, body.parent_id, from_lane=lane_idx)
             row_idx = 0
 
         task_id = str(uuid.uuid4())

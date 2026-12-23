@@ -611,3 +611,88 @@ def test_legacy_default_reminder_template_migrated_while_custom_preserved(tmp_pa
         assert row2 is not None and row2[0] == "MY CUSTOM"
     finally:
         conn.close()
+
+
+def test_scheduled_zero_due_items_seals_day_and_encodes_paren_urls(admin_client: TestClient, monkeypatch):
+    from backend.domain.reminders import render_daily_digest, render_reminder_message
+    from backend.services.notifiers import mattermost as mm_mod
+
+    _clear_board(admin_client)
+    users, type_ids = _ids(admin_client)
+    assert (
+        admin_client.put(
+            "/api/notifications/channels/default_mattermost",
+            json={
+                "enabled": True,
+                "config": {"webhook_url": "https://mm.example.com/hooks/zero-seal"},
+                "schedule_time": "00:00",
+                "events": ["overdue", "end_today"],
+            },
+        ).status_code
+        == 200
+    )
+
+    sent_texts: list[str] = []
+
+    def _capture(req, timeout=10):
+        sent_texts.append(json.loads(req.data.decode("utf-8"))["text"])
+        return _OkHttpResp()
+
+    monkeypatch.setattr(mm_mod.urllib.request, "urlopen", _capture)
+
+    # 1) Scheduled tick passes with 0 due tasks -> seals the day without posting
+    res_empty = run_reminder_check(force=False, today_override="2026-12-29")
+    assert res_empty["sent"] == 0
+    assert len(sent_texts) == 0
+
+    # 2) Task added later that afternoon -> scheduled poll MUST stay silent (day sealed)
+    admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Late Afternoon Overdue",
+            "type_id": type_ids[0],
+            "owner_id": users["admin"],
+            "start_date": "2025-01-06",
+            "duration_days": 1,
+            "status": "todo",
+        },
+    )
+    res_late = run_reminder_check(force=False, today_override="2026-12-29")
+    assert res_late["sent"] == 0
+    assert len(sent_texts) == 0
+
+    # 3) Parentheses and spaces in custom URLs are percent-encoded so Markdown links stay intact
+    task = {
+        "id": "t-paren",
+        "name": "Spec Review",
+        "start_date": "2026-12-29",
+        "duration_days": 1,
+        "owner_id": 1,
+        "progress": 10,
+        "custom_fields": [
+            {"type": "url", "label": "Wiki", "value": "https://wiki.internal/display/TEAM/Spec (v2)"},
+        ],
+    }
+    digest = render_daily_digest(
+        [{"task": task, "event_type": "end_today", "end_date": "2026-12-29"}],
+        {"t-paren": task},
+        {1: {"id": 1, "display_name": "Kang", "chat_handle": ""}},
+        set(),
+        "2026-12-29",
+        board_url="https://board.internal/wbs (prod)",
+    )
+    assert "[Wiki](https://wiki.internal/display/TEAM/Spec%20%28v2%29)" in digest
+    assert "[ボードを開く](https://board.internal/wbs%20%28prod%29)" in digest
+
+    msg = render_reminder_message(
+        "{task_link}{links_line}",
+        task,
+        None,
+        {"id": 1, "display_name": "Kang", "chat_handle": ""},
+        "end_today",
+        "2026-12-29",
+        board_url="https://board.internal/wbs (prod)",
+    )
+    assert "[Wiki](https://wiki.internal/display/TEAM/Spec%20%28v2%29)" in msg
+    assert "Spec%20%28v2%29" in msg

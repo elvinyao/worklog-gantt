@@ -5,9 +5,15 @@ import sqlite3
 import uuid
 from pathlib import Path
 
+import pytest
+from backend.core.config import today_in_tz
 from backend.core.db import get_db_path
+from backend.core.errors import AppError
 from backend.domain.scheduler import (
+    allocate_child_slot,
+    allocate_top_slot,
     apply_reorder,
+    next_working_day,
     place_child,
     place_top,
     shift_child_lanes_down,
@@ -501,6 +507,129 @@ def test_place_top_and_place_child_prefer_top_bottom_vs_recurring_pack(admin_cli
     occ_rows = {t["row_index"] for t in created_occ}
     # Packing reuses non-overlapping slots instead of creating one new bottom row per occurrence
     assert len(occ_rows) < len(created_occ)
+
+    # Atomic allocate_top_slot / allocate_child_slot shift peers automatically & reject contradictory flags
+    alloc_top = [dict(t) for t in top_tasks]
+    r_alloc, _ = allocate_top_slot(alloc_top, 2, [], start_date="2026-12-21", placement="top")
+    assert r_alloc == 0
+    assert [t["row_index"] for t in alloc_top] == [1, 3]
+
+    alloc_kids = [dict(group), dict(kid)]
+    l_alloc, _ = allocate_child_slot(alloc_kids, "g1", 2, [], placement="top")
+    assert l_alloc == 0
+    assert alloc_kids[1]["lane_index"] == 1
+
+    with pytest.raises(AppError) as bad_flags:
+        place_top(top_tasks, 2, [], prefer_top=True, prefer_bottom=True)
+    assert bad_flags.value.error_code == "INVALID_INPUT"
+
+
+def test_negative_row_and_lane_indices_rejected_and_default_top_starts_today(admin_client):
+    board = admin_client.get("/api/board").json()
+    for t in [x for x in board["tasks"] if x["parent_id"] is None]:
+        assert admin_client.delete(f"/api/tasks/{t['id']}").status_code == 200
+    assert admin_client.put("/api/holidays", json={"holidays": []}).status_code == 200
+
+    users = {u["username"]: u["id"] for u in admin_client.get("/api/users").json()["users"]}
+    type_id = admin_client.get("/api/task-types").json()["task_types"][0]["id"]
+    admin_id = users["admin"]
+
+    # Create base group at row 0
+    g0 = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "group",
+            "name": "Base Group",
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 8,
+        },
+    ).json()["task"]
+    assert g0["row_index"] == 0
+
+    # Negative row_index / lane_index MUST be rejected with 400 INVALID_INPUT (not bypass overlap!)
+    bad_create_row = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Neg Row",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 2,
+            "row_index": -1,
+        },
+    )
+    assert bad_create_row.status_code == 400
+    assert bad_create_row.json()["error_code"] == "INVALID_INPUT"
+
+    bad_create_lane = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": g0["id"],
+            "name": "Neg Lane",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2026-12-14",
+            "duration_days": 2,
+            "lane_index": -2,
+        },
+    )
+    assert bad_create_lane.status_code == 400
+    assert bad_create_lane.json()["error_code"] == "INVALID_INPUT"
+
+    bad_move = admin_client.put(
+        "/api/board/tasks/move",
+        json={
+            "task_id": g0["id"],
+            "mode": "move",
+            "start_date": g0["start_date"],
+            "duration_days": g0["duration_days"],
+            "row_index": -3,
+            "insert": True,
+        },
+    )
+    assert bad_move.status_code == 400
+    assert bad_move.json()["error_code"] == "INVALID_INPUT"
+
+    # Explicit non-overlapping row_index=0 merges onto row 0 WITHOUT shifting g0 down
+    merged = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Explicit Row 0 Merge",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "start_date": "2027-01-05",
+            "duration_days": 2,
+            "row_index": 0,
+        },
+    )
+    assert merged.status_code == 200
+    by_id = {t["id"]: t for t in merged.json()["tasks"]}
+    assert by_id[g0["id"]]["row_index"] == 0
+    assert by_id[merged.json()["task"]["id"]]["row_index"] == 0
+
+    # Omitting start_date & row_index places the new temp task at Row 0 on today
+    # (next working day) and shifts the previous Row 0 down to Row 1
+    expected_today = next_working_day(today_in_tz(), set()).isoformat()
+    created_top = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Default Top Today",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "duration_days": 2,
+        },
+    )
+    assert created_top.status_code == 200
+    top_task = created_top.json()["task"]
+    assert top_task["row_index"] == 0
+    assert top_task["start_date"] == expected_today
+    after_top = {t["id"]: t for t in created_top.json()["tasks"]}
+    assert after_top[g0["id"]]["row_index"] == 1
 
 
 def test_legacy_db_and_json_backup_compat_and_snapshot_backfill(admin_client, tmp_path: Path):

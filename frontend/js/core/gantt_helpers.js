@@ -84,32 +84,45 @@ export function buildTaskProgressBackground(baseColor, progress) {
 // Determine legible text style across 0% (pure base), 1-94% (split mask/base), and 95-100% (faded).
 export function getTaskBarTextStyle(hex, progress = 0) {
   if (!hex || typeof hex !== 'string') {
-    return { color: '#0f172a', isDarkFill: false, isSplitDark: false };
+    return { color: '#0f172a', isDarkFill: false, isSplitDark: false, isSplitLight: false };
   }
-  const clean = hex.replace('#', '').trim();
+  let clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    clean = clean
+      .split('')
+      .map((ch) => ch + ch)
+      .join('');
+  }
   if (clean.length !== 6) {
-    return { color: '#0f172a', isDarkFill: false, isSplitDark: false };
+    return { color: '#0f172a', isDarkFill: false, isSplitDark: false, isSplitLight: false };
   }
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) {
-    return { color: '#0f172a', isDarkFill: false, isSplitDark: false };
+    return { color: '#0f172a', isDarkFill: false, isSplitDark: false, isSplitLight: false };
   }
 
   const baseYiq = (r * 299 + g * 587 + b * 114) / 1000;
   if (baseYiq >= 125) {
-    return { color: '#0f172a', isDarkFill: false, isSplitDark: false };
+    return { color: '#0f172a', isDarkFill: false, isSplitDark: false, isSplitLight: false };
   }
 
   const pct = Math.max(0, Math.min(100, Math.round(Number(progress) || 0)));
-  if (pct >= 95) {
+  if (pct >= 50) {
+    // Task title sits across the left half; once >= 50% is lightened by the 50% white overlay,
+    // check blended luminance so dark text stays WCAG-legible over the faded left side.
     const br = Math.round((r + 255) / 2);
     const bg = Math.round((g + 255) / 2);
     const bb = Math.round((b + 255) / 2);
     const blendedYiq = (br * 299 + bg * 587 + bb * 114) / 1000;
-    if (blendedYiq >= 125) {
-      return { color: '#0f172a', isDarkFill: false, isSplitDark: false };
+    if (blendedYiq >= 135) {
+      return {
+        color: '#0f172a',
+        isDarkFill: false,
+        isSplitDark: false,
+        isSplitLight: pct < 95,
+      };
     }
   }
 
@@ -117,6 +130,7 @@ export function getTaskBarTextStyle(hex, progress = 0) {
     color: '#ffffff',
     isDarkFill: true,
     isSplitDark: pct > 0 && pct < 95,
+    isSplitLight: false,
   };
 }
 
@@ -338,5 +352,84 @@ export function resolveChildVerticalDrop({ lanesTopY, laneH, lanesCount, relY })
     fallbackLineY: upperHalf
       ? Math.max(2, Math.round(laneTop - 1))
       : Math.max(2, Math.round(laneTop + laneH - 1)),
+  };
+}
+
+// Compute day-scale scrollLeft showing `anchorCol` on the left while guaranteeing
+// Today (`todayCol`) never gets pushed past `maxTodayFraction` of the viewport
+// (prevents Today from scrolling off-screen when zoomed in or showing weekends).
+export function computeDayOffsetScrollLeft({
+  todayCol,
+  anchorCol,
+  dayWidth,
+  viewportWidth,
+  maxTodayFraction = 0.65,
+}) {
+  const idealLeft = anchorCol * dayWidth;
+  if (!Number.isFinite(viewportWidth) || viewportWidth <= 0) {
+    return Math.max(0, Math.round(idealLeft));
+  }
+  const todayCenterX = todayCol * dayWidth + dayWidth / 2;
+  const minLeftToKeepTodayVisible = todayCenterX - viewportWidth * maxTodayFraction;
+  return Math.max(0, Math.round(Math.max(idealLeft, minLeftToKeepTodayVisible)));
+}
+
+// Require clear vertical drag intent before activating #LT row/item reorder,
+// preventing 5px horizontal mouse jitter on clicks from accidentally splitting merged rows.
+export function shouldActivateLeftReorderDrag({ dx, dy, splitSingleItem = false }) {
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (splitSingleItem) {
+    return absY >= 12 && absY > absX;
+  }
+  return absY >= 6 && absY >= absX * 0.75;
+}
+
+// Reconcile a Gantt bar vertical drop zone with drag direction & own-row occupancy:
+// - Suppresses accidental self-row edge inserts during predominantly horizontal date drags
+//   (critical for expanded group headers and merged rows).
+// - Normalizes sole-item self-row edge drops to `insert: false` so horizontal moves don't emit
+//   spurious `insert: true` payloads.
+export function resolveVerticalMoveIntent({
+  drop,
+  ownIndex,
+  peerCount = 1,
+  dx = 0,
+  dy = 0,
+}) {
+  if (!drop) {
+    return { insert: false, targetIndex: ownIndex, lineY: null, fallback: null };
+  }
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+
+  if (drop.insert) {
+    const isOwnBoundary = drop.insertIndex === ownIndex || drop.insertIndex === ownIndex + 1;
+    if (isOwnBoundary) {
+      // Sole task on its row/lane inserting right above/below itself is a no-op -> keep merge mode
+      if (peerCount <= 1) {
+        return { insert: false, targetIndex: ownIndex, lineY: null, fallback: null };
+      }
+      // On a merged row/lane, require deliberate vertical pull rather than horizontal drift
+      if (absY < 14 || absX >= absY) {
+        return { insert: false, targetIndex: ownIndex, lineY: null, fallback: null };
+      }
+    }
+    return {
+      insert: true,
+      targetIndex: drop.insertIndex,
+      lineY: drop.lineY,
+      fallback: null,
+    };
+  }
+
+  return {
+    insert: false,
+    targetIndex: drop.rowIndex ?? drop.laneIndex ?? ownIndex,
+    lineY: null,
+    fallback: {
+      index: drop.fallbackInsertIndex,
+      lineY: drop.fallbackLineY,
+    },
   };
 }
