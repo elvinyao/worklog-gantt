@@ -22,7 +22,7 @@ from backend.core.db import (
     sync_parent_progress,
 )
 from backend.core.errors import AppError
-from backend.domain.holidays import load_holidays
+from backend.domain.holidays import load_working_calendar
 from backend.domain.scheduler import (
     MAX_DURATION_DAYS,
     allocate_top_slot,
@@ -248,7 +248,7 @@ def create_template_from_group(
     body: TemplateFromGroupRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
@@ -473,7 +473,7 @@ def apply_template(
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:

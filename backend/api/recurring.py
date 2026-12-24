@@ -18,14 +18,14 @@ from backend.core.db import (
     row_to_recurring_rule,
 )
 from backend.core.errors import AppError
-from backend.domain.holidays import load_holidays
+from backend.domain.holidays import load_working_calendar
 from backend.domain.recurring import (
     materialize_recurring_rules,
     parse_cron,
     preview_occurrences,
     validate_horizon_days,
 )
-from backend.domain.scheduler import compact_board, validate_duration
+from backend.domain.scheduler import HolidaySpec, compact_board, validate_duration
 from backend.domain.schemas import (
     RecurringCreateRequest,
     RecurringPatchRequest,
@@ -35,7 +35,7 @@ from backend.domain.schemas import (
 router = APIRouter(prefix="/api/recurring", tags=["recurring"])
 
 
-def _rule_with_preview(rule: dict[str, Any], holidays: set[str]) -> dict[str, Any]:
+def _rule_with_preview(rule: dict[str, Any], holidays: HolidaySpec) -> dict[str, Any]:
     item = dict(rule)
     try:
         item["next_runs"] = preview_occurrences(
@@ -53,7 +53,7 @@ def _rule_with_preview(rule: dict[str, Any], holidays: set[str]) -> dict[str, An
 
 @router.get("")
 def list_recurring_rules(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     with get_connection() as conn:
         rows = conn.execute("SELECT * FROM recurring_rules ORDER BY created_at DESC, id DESC").fetchall()
         rules = [_rule_with_preview(row_to_recurring_rule(r), holidays) for r in rows]
@@ -67,7 +67,7 @@ def preview_recurring(
 ) -> dict[str, Any]:
     duration_days = validate_duration(body.duration_days)
     horizon_days = validate_horizon_days(body.horizon_days)
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     occurrences = preview_occurrences(
         body.cron_expr,
         today_in_tz(),
@@ -116,7 +116,7 @@ def create_recurring_rule(
     duration_days = validate_duration(body.duration_days)
     horizon_days = validate_horizon_days(body.horizon_days)
     now_iso = now_iso_in_tz()
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -189,7 +189,7 @@ def patch_recurring_rule(
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     now_iso = now_iso_in_tz()
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")

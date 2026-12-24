@@ -316,6 +316,11 @@ class HolidaysUpdateRequest(BaseModel):
     holidays: Any = None
     statutory: Any = None
     company: Any = None
+    sync_config: Any = None
+
+
+class GoogleHolidaysSyncRequest(BaseModel):
+    extra_observances: Any = None
 
 
 class RecurringPreviewRequest(BaseModel):

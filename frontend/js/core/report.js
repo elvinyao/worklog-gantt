@@ -1,6 +1,6 @@
 // Pure Confluence / Plain-text report builder (zero DOM dependencies for direct unit testing)
 
-import { endIso } from './calendar.js';
+import { endIso, makeCalendarSet } from './calendar.js';
 
 const GAP = '\u3000'; // Full-width ideographic space: never collapsed by Confluence HTML/Wiki editors
 
@@ -41,7 +41,7 @@ export function buildReportText(
   board,
   { format = 'text', includeDone = true, includeCustom = true, filteredOnly = false, filter = null, t }
 ) {
-  const holidaySet = new Set(board.holidays || []);
+  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays);
   const userMap = new Map((board.users || []).map((u) => [u.id, u]));
   const tasks = board.tasks || [];
   const isWiki = format === 'wiki';

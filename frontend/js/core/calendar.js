@@ -75,17 +75,31 @@ export function addMonthsDay(dayNum, deltaMonths) {
   return Math.floor(Date.UTC(newY, newM, clampedD) / MS_PER_DAY);
 }
 
+export function makeCalendarSet(holidays = [], specialWorkdays = []) {
+  const s = new Set(holidays || []);
+  s.workdays = new Set(specialWorkdays || []);
+  return s;
+}
+
 export function isWeekend(dayNum) {
   const wd = new Date(dayNum * MS_PER_DAY).getUTCDay();
   return wd === 0 || wd === 6;
 }
 
+export function isSpecialWorkday(dayNum, holidaySet) {
+  const w = holidaySet?.workdays;
+  if (!w || w.size === 0) return false;
+  return w.has(formatIsoDay(dayNum));
+}
+
 export function isHoliday(dayNum, holidaySet) {
   if (!holidaySet || holidaySet.size === 0) return false;
+  if (isSpecialWorkday(dayNum, holidaySet)) return false;
   return holidaySet.has(formatIsoDay(dayNum));
 }
 
 export function isWorkingDay(dayNum, holidaySet) {
+  if (isSpecialWorkday(dayNum, holidaySet)) return true;
   return !isWeekend(dayNum) && !isHoliday(dayNum, holidaySet);
 }
 
@@ -170,9 +184,10 @@ export function buildVisibleDays(rangeStart, rangeEnd, { hideWeekends, hideHolid
   const days = [];
   for (let d = rangeStart; d <= rangeEnd; d++) {
     const wknd = isWeekend(d);
-    const hol = isHoliday(d, holidaySet);
-    if (hideWeekends && wknd) continue;
-    if (hideHolidays && hol) continue;
+    const specWork = isSpecialWorkday(d, holidaySet);
+    const hol = !specWork && isHoliday(d, holidaySet);
+    if (!specWork && hideWeekends && wknd) continue;
+    if (!specWork && hideHolidays && hol) continue;
     const parts = getDayParts(d);
     days.push({
       dayNum: d,
@@ -183,7 +198,8 @@ export function buildVisibleDays(rangeStart, rangeEnd, { hideWeekends, hideHolid
       weekday: parts.weekday,
       isWeekend: wknd,
       isHoliday: hol,
-      isOff: wknd || hol,
+      isSpecialWorkday: specWork,
+      isOff: !specWork && (wknd || hol),
     });
   }
   return days;

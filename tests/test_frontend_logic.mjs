@@ -635,3 +635,70 @@ test('api.js preserves currentBoardRev on 409 BOARD_CONFLICT and maps 413/429 er
     setBoardRev(null);
   }
 });
+
+test('makeCalendarSet supports special workdays overriding weekends and holidays in scheduling, visibility, and reports', async () => {
+  const {
+    buildVisibleDays,
+    endIso,
+    isHoliday,
+    isSpecialWorkday,
+    isWorkingDay,
+    makeCalendarSet,
+    parseIsoDay,
+  } = await import('../frontend/js/core/calendar.js');
+  const { buildReportText } = await import('../frontend/js/core/report.js');
+
+  // 2026-12-26 = Saturday (special workday), 2026-12-27 = Sunday (weekend),
+  // 2026-12-29 = Company holiday, 2027-01-01 = Statutory holiday overridden as special workday
+  const cal = makeCalendarSet(['2026-12-29', '2027-01-01'], ['2026-12-26', '2027-01-01']);
+
+  assert.equal(isSpecialWorkday(parseIsoDay('2026-12-26'), cal), true);
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-26'), cal), true);
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-27'), cal), false);
+  assert.equal(isHoliday(parseIsoDay('2026-12-29'), cal), true);
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-29'), cal), false);
+  assert.equal(isHoliday(parseIsoDay('2027-01-01'), cal), false);
+  assert.equal(isWorkingDay(parseIsoDay('2027-01-01'), cal), true);
+
+  // 3 working days starting Thu 2026-12-24 -> Thu 24, Fri 25, Sat 26 (special workday!)
+  assert.equal(endIso('2026-12-24', 3, cal), '2026-12-26');
+
+  // Even when BOTH hideWeekends and hideHolidays are true, special workdays remain visible!
+  const vis = buildVisibleDays(parseIsoDay('2026-12-24'), parseIsoDay('2027-01-02'), {
+    hideWeekends: true,
+    hideHolidays: true,
+    holidaySet: cal,
+  });
+  const visIsos = vis.map((d) => d.iso);
+  assert.ok(visIsos.includes('2026-12-26'), 'Special workday Saturday must stay visible');
+  assert.ok(!visIsos.includes('2026-12-27'), 'Regular Sunday must be hidden');
+  assert.ok(!visIsos.includes('2026-12-29'), 'Company holiday must be hidden');
+  assert.ok(visIsos.includes('2027-01-01'), 'Special workday overriding holiday must stay visible');
+  assert.equal(vis.find((d) => d.iso === '2026-12-26').isSpecialWorkday, true);
+  assert.equal(vis.find((d) => d.iso === '2026-12-26').isOff, false);
+
+  // Report builder uses special_workdays for end date calculation
+  const report = buildReportText(
+    {
+      holidays: ['2026-12-29'],
+      special_workdays: ['2026-12-26'],
+      users: [{ id: 1, display_name: 'Kang' }],
+      tasks: [
+        {
+          id: 't1',
+          kind: 'task',
+          parent_id: null,
+          name: '年末リリース',
+          status: 'in_progress',
+          owner_id: 1,
+          start_date: '2026-12-24',
+          duration_days: 3,
+          row_index: 0,
+          lane_index: 0,
+        },
+      ],
+    },
+    { format: 'text', includeDone: true, includeCustom: false, t: makeTStub() }
+  );
+  assert.match(report, /\[12\/24 - 12\/26\]/);
+});

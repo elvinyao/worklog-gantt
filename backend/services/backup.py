@@ -413,7 +413,9 @@ def export_full_json() -> dict[str, Any]:
         "notification_channels": notification_channels,
         "audit_logs": audit_logs,
         "holidays": hol_data["holidays"],
+        "special_workdays": hol_data["special_workdays"],
         "holidays_structured": {
+            "sync_config": hol_data["sync_config"],
             "statutory": hol_data["statutory"],
             "company": hol_data["company"],
         },
@@ -968,10 +970,17 @@ def restore_json_payload(
                 conn.execute("PRAGMA foreign_keys = ON")
 
         # Preserve flat list format on disk when backup only contains unnamed legacy holidays
-        has_structured_meta = bool(hol_parsed["statutory"]) or any(
-            bool(c.get("name")) for c in hol_parsed["company"]
+        has_structured_meta = (
+            bool(hol_parsed["statutory"])
+            or any(bool(c.get("name")) or c.get("type") == "workday" for c in hol_parsed["company"])
+            or bool(hol_parsed["sync_config"].get("google_extra_observances"))
+            or bool(hol_parsed["sync_config"].get("last_synced_at"))
         )
         if has_structured_meta:
-            save_holidays_structured(hol_parsed["statutory"], hol_parsed["company"])
+            save_holidays_structured(
+                hol_parsed["statutory"],
+                hol_parsed["company"],
+                sync_config=hol_parsed["sync_config"],
+            )
         else:
             save_holidays(hol_parsed["holidays"])

@@ -85,8 +85,8 @@ def test_default_structured_jp_holidays_and_legacy_file_compat(admin_client: Tes
     assert after_legacy["holidays"] == ["2028-08-14", "2028-08-15"]
     assert after_legacy["statutory"] == []
     assert after_legacy["company"] == [
-        {"date": "2028-08-14", "name": ""},
-        {"date": "2028-08-15", "name": ""},
+        {"date": "2028-08-14", "name": "", "type": "holiday"},
+        {"date": "2028-08-15", "name": "", "type": "holiday"},
     ]
 
 
@@ -125,8 +125,8 @@ def test_holidays_csv_import_utf8_and_shift_jis(admin_client: TestClient):
     assert d2["imported_count"] == 2
     assert len(d2["statutory"]) == 2
     assert d2["company"] == [
-        {"date": "2028-08-14", "name": "夏季休暇"},
-        {"date": "2028-12-29", "name": "年末休暇"},
+        {"date": "2028-08-14", "name": "夏季休暇", "type": "holiday"},
+        {"date": "2028-12-29", "name": "年末休暇", "type": "holiday"},
     ]
     assert d2["holiday_names"]["2028-08-14"] == "夏季休暇"
 
@@ -177,7 +177,7 @@ def test_holidays_google_sync_success_and_502_preserves_existing(admin_client: T
         {"date": "2027-01-11", "name": "成人の日"},
         {"date": "2027-05-03", "name": "憲法記念日, テスト"},
     ]
-    assert synced["company"] == [{"date": "2027-12-29", "name": "Company Break"}]
+    assert synced["company"] == [{"date": "2027-12-29", "name": "Company Break", "type": "holiday"}]
 
     # Simulate network failure -> 502 HOLIDAY_SYNC_FAILED and previous data remains intact
     def _fail_urlopen(req, timeout=15):
@@ -190,3 +190,220 @@ def test_holidays_google_sync_success_and_502_preserves_existing(admin_client: T
     after_fail = admin_client.get("/api/holidays").json()
     assert after_fail["statutory"] == synced["statutory"]
     assert after_fail["company"] == synced["company"]
+
+
+def test_statutory_csv_full_replaces_and_updates_sync_config(admin_client: TestClient):
+    # Seed prior statutory + company data
+    assert (
+        admin_client.put(
+            "/api/holidays",
+            json={
+                "statutory": [
+                    {"date": "2026-01-01", "name": "Old Stale A"},
+                    {"date": "2026-02-11", "name": "Old Stale B"},
+                ],
+                "company": [{"date": "2026-12-29", "name": "年末休暇", "type": "holiday"}],
+            },
+        ).status_code
+        == 200
+    )
+
+    # Import new statutory CSV -> MUST full-replace statutory (no stale 2026 entries!) while keeping company
+    csv_bytes = "日付,名称\n2029/1/1,元日\n2029/1/8,成人の日\n".encode()
+    r = admin_client.post(
+        "/api/holidays/import-csv",
+        files={"file": ("syukujitsu.csv", csv_bytes, "text/csv")},
+        data={"target": "statutory"},
+    )
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["target"] == "statutory"
+    assert d["statutory"] == [
+        {"date": "2029-01-01", "name": "元日"},
+        {"date": "2029-01-08", "name": "成人の日"},
+    ]
+    assert d["sync_config"]["statutory_source"] == "csv"
+    assert d["sync_config"]["last_synced_at"] != ""
+    assert d["company"] == [{"date": "2026-12-29", "name": "年末休暇", "type": "holiday"}]
+
+
+def test_google_sync_only_public_by_default_and_extra_observances_from_config(
+    admin_client: TestClient, monkeypatch, data_dir: Path
+):
+    import backend.domain.holidays as hol_mod
+
+    ics_with_observances = """BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20261231
+SUMMARY:大晦日
+DESCRIPTION:祝日ではありません
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20270101
+SUMMARY:元日
+DESCRIPTION:祝日
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20270102
+SUMMARY:銀行休業日
+DESCRIPTION:銀行休業日
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:20270203
+SUMMARY:節分
+DESCRIPTION:行事
+END:VEVENT
+END:VCALENDAR
+"""
+    monkeypatch.setattr(
+        hol_mod.urllib.request,
+        "urlopen",
+        lambda req, timeout=15: _FakeUrlopenResp(ics_with_observances.encode("utf-8")),
+    )
+
+    # 1. Default sync (no extra observances configured): ONLY genuine statutory holiday (元日)
+    r1 = admin_client.post("/api/holidays/sync-google")
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["statutory"] == [{"date": "2027-01-01", "name": "元日"}]
+    assert d1["sync_config"]["statutory_source"] == "google"
+    assert d1["sync_config"]["google_extra_observances"] == []
+
+    # 2. Configure extra observances in holidays.json via PUT /api/holidays (no env var needed)
+    r_cfg = admin_client.put(
+        "/api/holidays",
+        json={"sync_config": {"google_extra_observances": ["銀行休業日", "大晦日"]}},
+    )
+    assert r_cfg.status_code == 200, r_cfg.text
+    assert r_cfg.json()["sync_config"]["google_extra_observances"] == ["銀行休業日", "大晦日"]
+    disk_obj = json.loads((data_dir / "holidays.json").read_text(encoding="utf-8"))
+    assert disk_obj["sync_config"]["google_extra_observances"] == ["銀行休業日", "大晦日"]
+
+    # 3. Re-sync Google -> now includes 大晦日 & 銀行休業日 (tagged extra=True), still excludes 節分
+    r2 = admin_client.post("/api/holidays/sync-google")
+    assert r2.status_code == 200, r2.text
+    d2 = r2.json()
+    assert d2["statutory"] == [
+        {"date": "2026-12-31", "name": "大晦日", "extra": True},
+        {"date": "2027-01-01", "name": "元日"},
+        {"date": "2027-01-02", "name": "銀行休業日", "extra": True},
+    ]
+
+    # 4. Direct override via POST /api/holidays/sync-google body updates persisted config too
+    r3 = admin_client.post("/api/holidays/sync-google", json={"extra_observances": ["大晦日"]})
+    assert r3.status_code == 200, r3.text
+    d3 = r3.json()
+    assert d3["statutory"] == [
+        {"date": "2026-12-31", "name": "大晦日", "extra": True},
+        {"date": "2027-01-01", "name": "元日"},
+    ]
+    assert d3["sync_config"]["google_extra_observances"] == ["大晦日"]
+
+
+def test_company_special_workday_overrides_weekend_and_statutory_and_roundtrips_backup(
+    admin_client: TestClient,
+):
+    from backend.domain.holidays import load_working_calendar
+    from backend.domain.scheduler import end_date
+
+    # Invalid company type rejected with 400 INVALID_HOLIDAYS
+    bad = admin_client.put(
+        "/api/holidays",
+        json={"company": [{"date": "2026-12-26", "name": "Bad", "type": "bogus"}]},
+    )
+    assert_error_code(bad, "INVALID_HOLIDAYS", 400)
+
+    # Configure statutory 2027-01-01 (Fri), company holiday 2026-12-29 (Tue),
+    # and special workdays on Saturday 2026-12-26 AND statutory 2027-01-01!
+    put_r = admin_client.put(
+        "/api/holidays",
+        json={
+            "statutory": [{"date": "2027-01-01", "name": "元日"}],
+            "company": [
+                {"date": "2026-12-26", "name": "リリース特別出勤", "type": "workday"},
+                {"date": "2026-12-29", "name": "年末休暇", "type": "holiday"},
+                {"date": "2027-01-01", "name": "元日特別出勤", "type": "workday"},
+            ],
+            "sync_config": {
+                "statutory_source": "google",
+                "google_extra_observances": ["銀行休業日"],
+            },
+        },
+    )
+    assert put_r.status_code == 200, put_r.text
+    hd = put_r.json()
+    # Special workday overrides statutory 2027-01-01 out of effective holidays
+    assert hd["holidays"] == ["2026-12-29"]
+    assert hd["special_workdays"] == ["2026-12-26", "2027-01-01"]
+    assert hd["special_workday_names"] == {
+        "2026-12-26": "リリース特別出勤",
+        "2027-01-01": "元日特別出勤",
+    }
+
+    # Board exposes special_workdays and special_workday_names
+    board = admin_client.get("/api/board").json()
+    assert board["special_workdays"] == ["2026-12-26", "2027-01-01"]
+    assert board["special_workday_names"]["2026-12-26"] == "リリース特別出勤"
+    users = {u["username"]: u["id"] for u in board["users"]}
+    type_id = board["task_types"][0]["id"]
+
+    # Task starting on Saturday 2026-12-26 (special workday) is ALLOWED!
+    r_sat = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Saturday Release",
+            "type_id": type_id,
+            "owner_id": users["admin"],
+            "start_date": "2026-12-26",
+            "duration_days": 1,
+        },
+    )
+    assert r_sat.status_code == 200, r_sat.text
+
+    # Task starting on overridden statutory 2027-01-01 is ALLOWED!
+    r_ny = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "New Year Duty",
+            "type_id": type_id,
+            "owner_id": users["admin"],
+            "start_date": "2027-01-01",
+            "duration_days": 1,
+        },
+    )
+    assert r_ny.status_code == 200, r_ny.text
+
+    # Task starting on company holiday 2026-12-29 is REJECTED with NON_WORKING_DAY!
+    r_off = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Holiday Block",
+            "type_id": type_id,
+            "owner_id": users["admin"],
+            "start_date": "2026-12-29",
+            "duration_days": 1,
+        },
+    )
+    assert_error_code(r_off, "NON_WORKING_DAY", 400)
+
+    # Working-day duration calculation counts Saturday 2026-12-26 as a working day:
+    # Thu 12-24 (1) -> Fri 12-25 (2) -> Sat 12-26 (3)!
+    cal = load_working_calendar()
+    assert end_date("2026-12-24", 3, cal).isoformat() == "2026-12-26"
+
+    # JSON v2 backup & restore round-trips special_workdays, company types, and sync_config
+    exported = admin_client.get("/api/backup/json").json()
+    assert exported["special_workdays"] == ["2026-12-26", "2027-01-01"]
+    assert exported["holidays_structured"]["sync_config"]["google_extra_observances"] == ["銀行休業日"]
+
+    # Wipe holidays then restore from exported JSON
+    assert admin_client.put("/api/holidays", json={"statutory": [], "company": []}).status_code == 200
+    r_restore = admin_client.post("/api/backup/restore/json", json=exported)
+    assert r_restore.status_code == 200, r_restore.text
+    after = admin_client.get("/api/holidays").json()
+    assert after["special_workdays"] == ["2026-12-26", "2027-01-01"]
+    assert after["sync_config"]["google_extra_observances"] == ["銀行休業日"]

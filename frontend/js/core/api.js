@@ -204,18 +204,26 @@ export const api = {
 
   // Holidays (Structured + CSV + Google Sync)
   getHolidays: () => request('/api/holidays'),
-  saveHolidaysStructured: (statutory, company) =>
-    request('/api/holidays', { method: 'PUT', body: { statutory, company } }),
+  saveHolidaysStructured: (statutory, company, syncConfig) => {
+    const body = { statutory, company };
+    if (syncConfig !== undefined) body.sync_config = syncConfig;
+    return request('/api/holidays', { method: 'PUT', body });
+  },
   saveHolidays: (holidays) =>
     request('/api/holidays', { method: 'PUT', body: { holidays } }),
-  importHolidaysCsv: (file, target = 'auto') => {
+  importHolidaysCsv: (file, target = 'statutory') => {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('target', target);
     return request('/api/holidays/import-csv', { method: 'POST', body: fd });
   },
-  syncGoogleHolidays: () =>
-    request('/api/holidays/sync-google', { method: 'POST' }),
+  syncGoogleHolidays: (extraObservances) =>
+    request('/api/holidays/sync-google', {
+      method: 'POST',
+      ...(extraObservances !== undefined
+        ? { body: { extra_observances: extraObservances } }
+        : {}),
+    }),
 
   // Recurring Cron Rules
   listRecurring: () => request('/api/recurring'),

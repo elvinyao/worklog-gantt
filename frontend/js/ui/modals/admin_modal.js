@@ -830,7 +830,7 @@ export function openAdminModal({
     tabContent.appendChild(wrap);
   }
 
-  // --- Tab 3: Structured Holidays (Statutory / Company + CSV + Google Sync) ---
+  // --- Tab 3: Structured Holidays (Statutory 2-way Sync + Company Holiday / Special Workday) ---
   async function renderHolidaysTab() {
     let data = null;
     try {
@@ -840,70 +840,77 @@ export function openAdminModal({
       return;
     }
 
+    const QUICK_OBSERVANCES = ['銀行休業日', '大晦日'];
     let statutory = (data.statutory || []).map((x) => ({ ...x }));
-    let company = (data.company || []).map((x) => ({ ...x }));
+    let company = (data.company || []).map((x) => ({
+      date: x.date,
+      name: x.name || '',
+      type: x.type === 'workday' ? 'workday' : 'holiday',
+    }));
+    let syncConfig = {
+      statutory_source:
+        data.sync_config?.statutory_source === 'csv' ? 'csv' : 'google',
+      google_extra_observances: [
+        ...(data.sync_config?.google_extra_observances || []),
+      ],
+      last_synced_at: data.sync_config?.last_synced_at || '',
+    };
     let activeListKind = 'statutory';
     let rawJsonMode = false;
 
+    const applyHolidayResponse = (res) => {
+      statutory = (res.statutory || []).map((x) => ({ ...x }));
+      company = (res.company || []).map((x) => ({
+        date: x.date,
+        name: x.name || '',
+        type: x.type === 'workday' ? 'workday' : 'holiday',
+      }));
+      if (res.sync_config) {
+        syncConfig = {
+          statutory_source:
+            res.sync_config.statutory_source === 'csv' ? 'csv' : 'google',
+          google_extra_observances: [
+            ...(res.sync_config.google_extra_observances || []),
+          ],
+          last_synced_at: res.sync_config.last_synced_at || '',
+        };
+      }
+    };
+
+    const formatSyncMeta = () => {
+      if (!syncConfig.last_synced_at) return '';
+      const src = syncConfig.statutory_source === 'csv' ? 'CSV' : 'Google';
+      const ts = String(syncConfig.last_synced_at).replace('T', ' ').slice(0, 16);
+      return `${src} · ${ts}`;
+    };
+
+    const persistHolidays = async ({ silentToast = false } = {}) => {
+      setErr(null);
+      try {
+        const res = await api.saveHolidaysStructured(statutory, company, syncConfig);
+        applyHolidayResponse(res);
+        if (!silentToast) onToast?.(t('holidaysSaved'), 'success');
+        await onBoardChanged?.();
+        renderList();
+      } catch (err) {
+        setErr(err);
+      }
+    };
+
     const wrap = el('div', 'admin-section');
 
-    // Top bar: Statutory/Company segmented toggle + CSV upload + Google Sync + JSON toggle
+    // Top bar: Statutory / Company-Workday toggle + Sync badge + JSON toggle
     const topBar = el('div', 'holidays-top-bar');
     const subSwitch = el('div', 'scale-switch');
-    const btnStat = el('button', 'scale-btn is-active', `${t('holidaysStatutory')} (${statutory.length})`);
+    const btnStat = el('button', 'scale-btn is-active', '');
     btnStat.type = 'button';
-    const btnComp = el('button', 'scale-btn', `${t('holidaysCompany')} (${company.length})`);
+    const btnComp = el('button', 'scale-btn', '');
     btnComp.type = 'button';
     subSwitch.append(btnStat, btnComp);
 
     const actions = el('div', 'holidays-top-actions');
-    const csvInput = el('input');
-    csvInput.type = 'file';
-    csvInput.accept = '.csv,text/csv';
-    csvInput.hidden = true;
-    const csvBtn = el('button', 'btn btn-sm btn-secondary', t('importCsvBtn'));
-    csvBtn.type = 'button';
-    csvBtn.addEventListener('click', () => csvInput.click());
-
-    csvInput.addEventListener('change', async () => {
-      const file = csvInput.files?.[0];
-      csvInput.value = '';
-      if (!file) return;
-      setErr(null);
-      csvBtn.disabled = true;
-      try {
-        const res = await api.importHolidaysCsv(file, 'auto');
-        statutory = (res.statutory || []).map((x) => ({ ...x }));
-        company = (res.company || []).map((x) => ({ ...x }));
-        onToast?.(t('csvImported', { count: res.imported_count ?? 0 }), 'success');
-        await onBoardChanged?.();
-        renderList();
-      } catch (err) {
-        setErr(err);
-      } finally {
-        csvBtn.disabled = false;
-      }
-    });
-
-    const syncBtn = el('button', 'btn btn-sm btn-secondary', t('syncGoogleBtn'));
-    syncBtn.type = 'button';
-    syncBtn.addEventListener('click', async () => {
-      setErr(null);
-      syncBtn.disabled = true;
-      try {
-        const res = await api.syncGoogleHolidays();
-        statutory = (res.statutory || []).map((x) => ({ ...x }));
-        company = (res.company || []).map((x) => ({ ...x }));
-        onToast?.(t('googleSynced', { count: res.synced_count ?? statutory.length }), 'success');
-        await onBoardChanged?.();
-        renderList();
-      } catch (err) {
-        setErr(err);
-      } finally {
-        syncBtn.disabled = false;
-      }
-    });
-
+    const syncMetaPill = el('span', 'holiday-source-pill mono', '');
+    syncMetaPill.hidden = true;
     const rawToggleBtn = el('button', 'btn btn-sm btn-secondary', t('rawJsonBtn'));
     rawToggleBtn.type = 'button';
     rawToggleBtn.addEventListener('click', () => {
@@ -912,72 +919,29 @@ export function openAdminModal({
       rawToggleBtn.classList.toggle('btn-secondary', !rawJsonMode);
       renderList();
     });
-
-    actions.append(csvInput, csvBtn, syncBtn, rawToggleBtn);
+    actions.append(syncMetaPill, rawToggleBtn);
     topBar.append(subSwitch, actions);
     wrap.appendChild(topBar);
 
     const listHost = el('div', 'holidays-list-host');
     wrap.appendChild(listHost);
 
-    // Inline add row (shown in structured mode)
-    const addForm = el('form', 'admin-add-card');
-    const addGrid = el('div', 'holiday-add-grid');
-    const dateIn = el('input', 'form-input form-input-sm mono');
-    dateIn.type = 'date';
-    dateIn.required = true;
-    const nameIn = el('input', 'form-input form-input-sm');
-    nameIn.placeholder = t('holidayNamePlaceholder');
-    const addBtn = el('button', 'btn btn-sm btn-primary', t('addBtn'));
-    addBtn.type = 'submit';
-    addGrid.append(dateIn, nameIn, addBtn);
-    addForm.appendChild(addGrid);
-    wrap.appendChild(addForm);
-
-    const persistHolidays = async () => {
-      setErr(null);
-      try {
-        const res = await api.saveHolidaysStructured(statutory, company);
-        statutory = (res.statutory || []).map((x) => ({ ...x }));
-        company = (res.company || []).map((x) => ({ ...x }));
-        onToast?.(t('holidaysSaved'), 'success');
-        await onBoardChanged?.();
-        renderList();
-      } catch (err) {
-        setErr(err);
-      }
-    };
-
-    addForm.addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const d = dateIn.value;
-      if (!d || parseIsoDay(d) === null) return;
-      const nm = nameIn.value.trim();
-      const list = activeListKind === 'statutory' ? statutory : company;
-      const existing = list.find((item) => item.date === d);
-      if (existing) existing.name = nm;
-      else list.push({ date: d, name: nm });
-      list.sort((a, b) => a.date.localeCompare(b.date));
-      dateIn.value = '';
-      nameIn.value = '';
-      await persistHolidays();
-    });
-
     const renderList = () => {
       btnStat.textContent = `${t('holidaysStatutory')} (${statutory.length})`;
       btnComp.textContent = `${t('holidaysCompany')} (${company.length})`;
-      btnStat.classList.toggle('is-active', activeListKind === 'statutory');
-      btnComp.classList.toggle('is-active', activeListKind === 'company');
-      subSwitch.hidden = rawJsonMode;
-      addForm.hidden = rawJsonMode;
+      btnStat.classList.toggle('is-active', !rawJsonMode && activeListKind === 'statutory');
+      btnComp.classList.toggle('is-active', !rawJsonMode && activeListKind === 'company');
+      const metaText = formatSyncMeta();
+      syncMetaPill.textContent = metaText;
+      syncMetaPill.hidden = !metaText;
 
       listHost.innerHTML = '';
 
       if (rawJsonMode) {
         const ta = el('textarea', 'form-textarea mono holidays-editor');
-        ta.rows = 12;
+        ta.rows = 13;
         ta.spellcheck = false;
-        ta.value = JSON.stringify({ statutory, company }, null, 2);
+        ta.value = JSON.stringify({ sync_config: syncConfig, statutory, company }, null, 2);
         const bar = el('div', 'holidays-actions');
         const saveRawBtn = el('button', 'btn btn-sm btn-primary', t('saveBtn'));
         saveRawBtn.type = 'button';
@@ -987,15 +951,14 @@ export function openAdminModal({
             const parsed = JSON.parse(ta.value);
             if (Array.isArray(parsed)) {
               const res = await api.saveHolidays(parsed);
-              statutory = (res.statutory || []).map((x) => ({ ...x }));
-              company = (res.company || []).map((x) => ({ ...x }));
+              applyHolidayResponse(res);
             } else if (parsed && typeof parsed === 'object') {
               const res = await api.saveHolidaysStructured(
                 parsed.statutory || [],
-                parsed.company || []
+                parsed.company || [],
+                parsed.sync_config
               );
-              statutory = (res.statutory || []).map((x) => ({ ...x }));
-              company = (res.company || []).map((x) => ({ ...x }));
+              applyHolidayResponse(res);
             } else {
               throw { error_code: 'INVALID_HOLIDAYS' };
             }
@@ -1011,45 +974,289 @@ export function openAdminModal({
         return;
       }
 
-      const list = activeListKind === 'statutory' ? statutory : company;
-      if (list.length === 0) {
-        listHost.appendChild(el('p', 'admin-help', t('noBackups')));
+      if (activeListKind === 'statutory') {
+        const isGoogle = syncConfig.statutory_source !== 'csv';
+
+        // 2-way Statutory Source Switcher (Google Sync vs CSV Full Replace)
+        const srcGrid = el('div', 'holiday-source-grid');
+
+        const makeSourceCard = (key, icon, label, active) => {
+          const card = el('button', `holiday-source-card${active ? ' is-active' : ''}`);
+          card.type = 'button';
+          card.dataset.source = key;
+          const titleSpan = el('span', 'holiday-source-label', `${icon} ${label}`);
+          const radioDot = el('span', `holiday-source-radio${active ? ' is-active' : ''}`);
+          card.append(titleSpan, radioDot);
+          card.addEventListener('click', async () => {
+            if (syncConfig.statutory_source === key) return;
+            syncConfig.statutory_source = key;
+            renderList();
+            await persistHolidays({ silentToast: true });
+          });
+          return card;
+        };
+
+        srcGrid.append(
+          makeSourceCard('google', '🌐', t('syncGoogleBtn'), isGoogle),
+          makeSourceCard('csv', '📄', t('importCsvBtn'), !isGoogle)
+        );
+        listHost.appendChild(srcGrid);
+
+        // Active Source Panel
+        if (isGoogle) {
+          const panel = el('div', 'holiday-sync-panel');
+          const panelHead = el('div', 'holiday-sync-head');
+          panelHead.appendChild(el('span', 'holiday-sync-title', t('holidayExtraLabel')));
+          const syncBtn = el('button', 'btn btn-sm btn-primary', `↻ ${t('holidaySyncNowBtn')}`);
+          syncBtn.type = 'button';
+          syncBtn.addEventListener('click', async () => {
+            setErr(null);
+            syncBtn.disabled = true;
+            try {
+              const res = await api.syncGoogleHolidays(syncConfig.google_extra_observances);
+              applyHolidayResponse(res);
+              onToast?.(t('googleSynced', { count: res.synced_count ?? statutory.length }), 'success');
+              await onBoardChanged?.();
+              renderList();
+            } catch (err) {
+              setErr(err);
+            } finally {
+              syncBtn.disabled = false;
+            }
+          });
+          panelHead.appendChild(syncBtn);
+
+          const chipsWrap = el('div', 'holiday-extra-row');
+          for (const kw of syncConfig.google_extra_observances) {
+            const chip = el('span', 'holiday-extra-chip');
+            chip.appendChild(el('span', '', kw));
+            const rm = el('button', 'holiday-extra-rm', '×');
+            rm.type = 'button';
+            rm.setAttribute('aria-label', `${t('deleteBtn')} ${kw}`);
+            rm.addEventListener('click', async () => {
+              syncConfig.google_extra_observances =
+                syncConfig.google_extra_observances.filter((x) => x !== kw);
+              await persistHolidays({ silentToast: true });
+            });
+            chip.appendChild(rm);
+            chipsWrap.appendChild(chip);
+          }
+
+          const extraIn = el('input', 'form-input form-input-sm holiday-extra-input');
+          extraIn.type = 'text';
+          extraIn.placeholder = t('holidayExtraPlaceholder');
+          const commitExtraInput = async () => {
+            const parts = extraIn.value
+              .split(/[,、\n]+/)
+              .map((s) => s.trim())
+              .filter(Boolean);
+            if (!parts.length) return;
+            let added = false;
+            for (const p of parts) {
+              if (!syncConfig.google_extra_observances.includes(p)) {
+                syncConfig.google_extra_observances.push(p);
+                added = true;
+              }
+            }
+            extraIn.value = '';
+            if (added) {
+              await persistHolidays({ silentToast: true });
+            }
+          };
+          extraIn.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitExtraInput();
+            }
+          });
+          chipsWrap.appendChild(extraIn);
+          panel.append(panelHead, chipsWrap);
+
+          const remainingSuggest = QUICK_OBSERVANCES.filter(
+            (s) => !syncConfig.google_extra_observances.includes(s)
+          );
+          if (remainingSuggest.length > 0) {
+            const sugRow = el('div', 'holiday-extra-suggests');
+            for (const s of remainingSuggest) {
+              const sBtn = el('button', 'holiday-suggest-btn', `+ ${s}`);
+              sBtn.type = 'button';
+              sBtn.addEventListener('click', async () => {
+                if (!syncConfig.google_extra_observances.includes(s)) {
+                  syncConfig.google_extra_observances.push(s);
+                  await persistHolidays({ silentToast: true });
+                }
+              });
+              sugRow.appendChild(sBtn);
+            }
+            panel.appendChild(sugRow);
+          }
+
+          listHost.appendChild(panel);
+        } else {
+          const csvPanel = el('div', 'holiday-csv-panel');
+          csvPanel.appendChild(el('span', 'mono holiday-csv-hint', 'syukujitsu.csv (UTF-8 / Shift_JIS)'));
+          const csvInput = el('input');
+          csvInput.type = 'file';
+          csvInput.accept = '.csv,text/csv';
+          csvInput.hidden = true;
+          const csvBtn = el('button', 'btn btn-sm btn-primary', `⬆ ${t('holidayCsvReplaceBtn')}`);
+          csvBtn.type = 'button';
+          csvBtn.addEventListener('click', () => csvInput.click());
+          csvInput.addEventListener('change', async () => {
+            const file = csvInput.files?.[0];
+            csvInput.value = '';
+            if (!file) return;
+            setErr(null);
+            csvBtn.disabled = true;
+            try {
+              const res = await api.importHolidaysCsv(file, 'statutory');
+              applyHolidayResponse(res);
+              onToast?.(t('csvImported', { count: res.imported_count ?? 0 }), 'success');
+              await onBoardChanged?.();
+              renderList();
+            } catch (err) {
+              setErr(err);
+            } finally {
+              csvBtn.disabled = false;
+            }
+          });
+          csvPanel.append(csvInput, csvBtn);
+          listHost.appendChild(csvPanel);
+        }
+
+        // Read-only Statutory Table (maintained exclusively by Google Sync or CSV Full Replace)
+        if (statutory.length === 0) {
+          listHost.appendChild(el('p', 'admin-help', t('holidayEmpty')));
+          return;
+        }
+        const tableWrap = el('div', 'admin-table-wrap holiday-table-scroll');
+        const table = el('table', 'admin-table');
+        const thead = el('thead');
+        const hr = el('tr');
+        hr.append(
+          el('th', 'holiday-date-col', t('holidayColDate')),
+          el('th', '', t('holidayColName'))
+        );
+        thead.appendChild(hr);
+        const tbody = el('tbody');
+        for (const item of statutory) {
+          const tr = el('tr');
+          tr.appendChild(el('td', 'mono holiday-date-col', item.date));
+          const tdName = el('td');
+          const nameWrap = el('div', 'holiday-name-wrap');
+          nameWrap.appendChild(el('span', '', item.name || '—'));
+          if (item.extra) {
+            nameWrap.appendChild(el('span', 'holiday-extra-badge', t('holidayExtraBadge')));
+          }
+          tdName.appendChild(nameWrap);
+          tr.appendChild(tdName);
+          tbody.appendChild(tr);
+        }
+        table.append(thead, tbody);
+        tableWrap.appendChild(table);
+        listHost.appendChild(tableWrap);
+        return;
+      }
+
+      // Company Holidays & Special Workdays (manual add/delete concentrated here)
+      const addForm = el('form', 'admin-add-card');
+      const addGrid = el('div', 'holiday-company-add-grid');
+      const dateIn = el('input', 'form-input form-input-sm mono');
+      dateIn.type = 'date';
+      dateIn.required = true;
+      const typeSel = el('select', 'form-select form-select-sm');
+      const optHol = el('option', '', t('holidayTypeHoliday'));
+      optHol.value = 'holiday';
+      const optWork = el('option', '', t('holidayTypeWorkday'));
+      optWork.value = 'workday';
+      typeSel.append(optHol, optWork);
+      const nameIn = el('input', 'form-input form-input-sm');
+      nameIn.placeholder = t('holidayNamePlaceholder');
+      const addBtn = el('button', 'btn btn-sm btn-primary', t('addBtn'));
+      addBtn.type = 'submit';
+      addGrid.append(dateIn, typeSel, nameIn, addBtn);
+      addForm.appendChild(addGrid);
+
+      addForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const d = dateIn.value;
+        if (!d || parseIsoDay(d) === null) return;
+        const entryType = typeSel.value === 'workday' ? 'workday' : 'holiday';
+        const nm = nameIn.value.trim();
+        const existing = company.find((item) => item.date === d);
+        if (existing) {
+          existing.type = entryType;
+          existing.name = nm;
+        } else {
+          company.push({ date: d, name: nm, type: entryType });
+        }
+        company.sort((a, b) => a.date.localeCompare(b.date));
+        dateIn.value = '';
+        nameIn.value = '';
+        await persistHolidays();
+      });
+      listHost.appendChild(addForm);
+
+      if (company.length === 0) {
+        listHost.appendChild(el('p', 'admin-help', t('holidayEmpty')));
         return;
       }
 
       const tableWrap = el('div', 'admin-table-wrap holiday-table-scroll');
       const table = el('table', 'admin-table');
+      const thead = el('thead');
+      const hr = el('tr');
+      hr.append(
+        el('th', 'holiday-date-col', t('holidayColDate')),
+        el('th', 'holiday-type-col', t('holidayColType')),
+        el('th', '', t('holidayColName')),
+        el('th', 'holiday-act-col', '')
+      );
+      thead.appendChild(hr);
       const tbody = el('tbody');
-      for (const item of list) {
+      for (const item of company) {
         const tr = el('tr');
-        tr.append(el('td', 'mono holiday-date-col', item.date), el('td', '', item.name || '—'));
+        tr.appendChild(el('td', 'mono holiday-date-col', item.date));
+        const tdType = el('td', 'holiday-type-col');
+        const isWork = item.type === 'workday';
+        tdType.appendChild(
+          el(
+            'span',
+            `holiday-kind-badge ${isWork ? 'is-workday' : 'is-holiday'}`,
+            isWork ? t('holidayTypeWorkday') : t('holidayTypeHoliday')
+          )
+        );
+        tr.appendChild(tdType);
+        tr.appendChild(el('td', '', item.name || '—'));
         const tdAct = el('td', 'actions-cell holiday-act-col');
         const rmBtn = el('button', 'icon-btn icon-btn-sm', '×');
         rmBtn.type = 'button';
         rmBtn.title = t('deleteBtn');
         rmBtn.setAttribute('aria-label', t('deleteBtn'));
         rmBtn.addEventListener('click', async () => {
-          if (activeListKind === 'statutory') {
-            statutory = statutory.filter((x) => x.date !== item.date);
-          } else {
-            company = company.filter((x) => x.date !== item.date);
-          }
+          company = company.filter((x) => x.date !== item.date);
           await persistHolidays();
         });
         tdAct.appendChild(rmBtn);
         tr.appendChild(tdAct);
         tbody.appendChild(tr);
       }
-      table.appendChild(tbody);
+      table.append(thead, tbody);
       tableWrap.appendChild(table);
       listHost.appendChild(tableWrap);
     };
 
     btnStat.addEventListener('click', () => {
+      rawJsonMode = false;
+      rawToggleBtn.classList.remove('btn-primary-soft');
+      rawToggleBtn.classList.add('btn-secondary');
       activeListKind = 'statutory';
       renderList();
     });
     btnComp.addEventListener('click', () => {
+      rawJsonMode = false;
+      rawToggleBtn.classList.remove('btn-primary-soft');
+      rawToggleBtn.classList.add('btn-secondary');
       activeListKind = 'company';
       renderList();
     });

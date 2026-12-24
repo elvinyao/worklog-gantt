@@ -28,8 +28,10 @@ from backend.core.db import (
     sync_parent_progress,
 )
 from backend.core.errors import AppError
-from backend.domain.holidays import load_holidays, load_holidays_data
+from backend.domain.holidays import load_holidays_data, load_working_calendar
 from backend.domain.scheduler import (
+    HolidaySpec,
+    WorkingCalendar,
     allocate_child_slot,
     allocate_top_slot,
     apply_move,
@@ -80,7 +82,7 @@ def _pick_non_overlapping_row(
     start_date_str: str,
     duration_days: int,
     preferred_row: int,
-    holidays: set[str],
+    holidays: HolidaySpec,
 ) -> int:
     cand_s, cand_e = task_span({"start_date": start_date_str, "duration_days": duration_days}, holidays)
     by_row: dict[int, list[tuple[Any, Any]]] = {}
@@ -108,7 +110,7 @@ def _pick_non_overlapping_lane(
     start_date_str: str,
     duration_days: int,
     preferred_lane: int,
-    holidays: set[str],
+    holidays: HolidaySpec,
 ) -> int:
     cand_s, cand_e = task_span({"start_date": start_date_str, "duration_days": duration_days}, holidays)
     by_lane: dict[int, list[tuple[Any, Any]]] = {}
@@ -145,15 +147,22 @@ def get_board(
         board_rev = get_board_rev(conn)
         archived_count = count_archived_tasks(conn)
         archived_tasks = fetch_archived_tasks(conn) if include_archived else None
-    conflicts = detect_board_conflicts(tasks, hol_data["holidays"])
+    cal = WorkingCalendar(
+        holidays=frozenset(hol_data["holidays"]),
+        workdays=frozenset(hol_data["special_workdays"]),
+    )
+    conflicts = detect_board_conflicts(tasks, cal)
     resp: dict[str, Any] = {
         "tasks": tasks,
         "users": users,
         "task_types": task_types,
         "holidays": hol_data["holidays"],
         "holiday_names": hol_data["holiday_names"],
+        "special_workdays": hol_data["special_workdays"],
+        "special_workday_names": hol_data["special_workday_names"],
         "statutory": hol_data["statutory"],
         "company": hol_data["company"],
+        "sync_config": hol_data["sync_config"],
         "timezone": get_tz_name(),
         "board_rev": board_rev,
         "conflicts": conflicts,
@@ -171,7 +180,7 @@ def repair_board(
     _admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
-    holidays = load_holidays()
+    holidays = load_working_calendar()
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
@@ -234,7 +243,7 @@ def create_task(
     expected_rev = _resolve_expected_rev(request, body.expected_rev)
     type_id = None if body.kind == "group" else body.type_id
     now_iso = now_iso_in_tz()
-    holidays = load_holidays()
+    holidays = load_working_calendar()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -362,7 +371,7 @@ def patch_task(
     fields = body.model_fields_set
     expected_rev = _resolve_expected_rev(request, body.expected_rev)
     now_iso = now_iso_in_tz()
-    holidays = load_holidays()
+    holidays = load_working_calendar()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -509,7 +518,7 @@ def move_task(
 ) -> dict[str, Any]:
     duration_days = validate_duration(body.duration_days)
     expected_rev = _resolve_expected_rev(request, body.expected_rev)
-    holidays = load_holidays()
+    holidays = load_working_calendar()
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
@@ -659,7 +668,7 @@ def unarchive_task(
     _admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
@@ -898,7 +907,7 @@ def create_snapshot(
     body: SnapshotCreateRequest,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    holidays = load_holidays()
+    hol_data = load_holidays_data()
     now_iso = now_iso_in_tz()
     snap_date = today_in_tz().isoformat()
 
@@ -907,7 +916,10 @@ def create_snapshot(
             "tasks": fetch_all_tasks(conn),
             "users": fetch_all_users(conn),
             "task_types": fetch_all_task_types(conn),
-            "holidays": holidays,
+            "holidays": hol_data["holidays"],
+            "holiday_names": hol_data["holiday_names"],
+            "special_workdays": hol_data["special_workdays"],
+            "special_workday_names": hol_data["special_workday_names"],
         }
         cur = conn.execute(
             """
@@ -1054,7 +1066,7 @@ def restore_snapshot(
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
-    holidays = load_holidays()
+    hol_data = load_holidays_data()
     now_iso = now_iso_in_tz()
     snap_date = today_in_tz().isoformat()
 
@@ -1078,7 +1090,10 @@ def restore_snapshot(
             "tasks": current_active,
             "users": fetch_all_users(conn),
             "task_types": fetch_all_task_types(conn),
-            "holidays": holidays,
+            "holidays": hol_data["holidays"],
+            "holiday_names": hol_data["holiday_names"],
+            "special_workdays": hol_data["special_workdays"],
+            "special_workday_names": hol_data["special_workday_names"],
         }
         pre_cur = conn.execute(
             """
@@ -1212,7 +1227,7 @@ def restore_single_task_from_snapshot(
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:

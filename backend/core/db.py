@@ -23,7 +23,7 @@ from backend.core.config import (
     today_in_tz,
 )
 from backend.core.errors import AppError
-from backend.domain.holidays import ensure_holidays_file, load_holidays
+from backend.domain.holidays import ensure_holidays_file, load_holidays_data, load_working_calendar
 from backend.domain.scheduler import compact_board, prev_working_day, shift_working_days, validate_board
 
 DB_LOCK = threading.RLock()
@@ -741,11 +741,15 @@ def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
         except (ValueError, TypeError):
             pass
 
+    hol_data = load_holidays_data()
     payload = {
         "tasks": active_tasks,
         "users": fetch_all_users(conn),
         "task_types": fetch_all_task_types(conn),
-        "holidays": load_holidays(),
+        "holidays": hol_data["holidays"],
+        "holiday_names": hol_data["holiday_names"],
+        "special_workdays": hol_data["special_workdays"],
+        "special_workday_names": hol_data["special_workday_names"],
     }
     cur = conn.execute(
         """
@@ -853,7 +857,7 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
         type_ids.append(int(c.lastrowid))
 
     t_inv, t_prep, t_code, t_test = type_ids
-    holidays = load_holidays()
+    holidays = load_working_calendar()
     today = today_in_tz()
     base = prev_working_day(today, holidays)
 
@@ -1126,11 +1130,15 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
         st["progress"] = 50 if st["id"] == t_auth_1_id else 0
     compute_group_progress(snap_tasks)
 
+    hol_data = load_holidays_data()
     snap_payload = {
         "tasks": snap_tasks,
         "users": fetch_all_users(conn),
         "task_types": fetch_all_task_types(conn),
-        "holidays": holidays,
+        "holidays": hol_data["holidays"],
+        "holiday_names": hol_data["holiday_names"],
+        "special_workdays": hol_data["special_workdays"],
+        "special_workday_names": hol_data["special_workday_names"],
     }
     conn.execute(
         """

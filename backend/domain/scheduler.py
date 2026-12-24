@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Literal
 
@@ -13,8 +14,39 @@ MAX_DURATION_DAYS = 5000
 _MAX_STEP_SEARCH = 20000
 
 
-def _holiday_set(holidays: Iterable[str]) -> set[str]:
-    return holidays if isinstance(holidays, set) else set(holidays)
+@dataclass(frozen=True)
+class WorkingCalendar:
+    """Immutable working-day calendar combining effective non-working holidays and special workdays."""
+
+    holidays: frozenset[str] = frozenset()
+    workdays: frozenset[str] = frozenset()
+
+
+HolidaySpec = Iterable[str] | WorkingCalendar
+
+
+def _to_calendar(
+    holidays: HolidaySpec,
+    workdays: Iterable[str] | None = None,
+) -> WorkingCalendar:
+    if isinstance(holidays, WorkingCalendar):
+        if workdays is None:
+            return holidays
+        return WorkingCalendar(
+            holidays=holidays.holidays,
+            workdays=holidays.workdays | frozenset(workdays),
+        )
+    return WorkingCalendar(
+        holidays=frozenset(holidays),
+        workdays=frozenset(workdays) if workdays else frozenset(),
+    )
+
+
+def _is_working(d: date, cal: WorkingCalendar) -> bool:
+    iso = d.isoformat()
+    if cal.workdays and iso in cal.workdays:
+        return True
+    return d.weekday() < 5 and iso not in cal.holidays
 
 
 def parse_date(value: str) -> date:
@@ -34,41 +66,66 @@ def validate_duration(duration_days: Any) -> int:
     return duration_days
 
 
-def is_working_day(d: date, holidays: Iterable[str]) -> bool:
-    hset = _holiday_set(holidays)
-    return d.weekday() < 5 and d.isoformat() not in hset
+def is_working_day(
+    d: date,
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> bool:
+    return _is_working(d, _to_calendar(holidays, workdays))
 
 
-def require_working_day(d: date, holidays: Iterable[str]) -> date:
-    if not is_working_day(d, holidays):
+def require_working_day(
+    d: date,
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> date:
+    if not is_working_day(d, holidays, workdays=workdays):
         raise AppError(400, "NON_WORKING_DAY", f"{d.isoformat()} is not a working day")
     return d
 
 
-def next_working_day(d: date, holidays: Iterable[str]) -> date:
-    hset = _holiday_set(holidays)
+def next_working_day(
+    d: date,
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> date:
+    cal = _to_calendar(holidays, workdays)
     cur = d
     for _ in range(_MAX_STEP_SEARCH):
-        if cur.weekday() < 5 and cur.isoformat() not in hset:
+        if _is_working(cur, cal):
             return cur
         cur += timedelta(days=1)
     raise AppError(400, "NON_WORKING_DAY", "No working day found")
 
 
-def prev_working_day(d: date, holidays: Iterable[str]) -> date:
-    hset = _holiday_set(holidays)
+def prev_working_day(
+    d: date,
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> date:
+    cal = _to_calendar(holidays, workdays)
     cur = d
     for _ in range(_MAX_STEP_SEARCH):
-        if cur.weekday() < 5 and cur.isoformat() not in hset:
+        if _is_working(cur, cal):
             return cur
         cur -= timedelta(days=1)
     raise AppError(400, "NON_WORKING_DAY", "No working day found")
 
 
-def shift_working_days(d: date, delta: int, holidays: Iterable[str]) -> date:
+def shift_working_days(
+    d: date,
+    delta: int,
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> date:
     """Shift date by `delta` working days. Non-working inputs normalize to next_working_day first."""
-    hset = _holiday_set(holidays)
-    cur = d if is_working_day(d, hset) else next_working_day(d, hset)
+    cal = _to_calendar(holidays, workdays)
+    cur = d if _is_working(d, cal) else next_working_day(d, cal)
     if delta == 0:
         return cur
     step = timedelta(days=1 if delta > 0 else -1)
@@ -79,16 +136,22 @@ def shift_working_days(d: date, delta: int, holidays: Iterable[str]) -> date:
         steps += 1
         if steps > _MAX_STEP_SEARCH * 10:
             raise AppError(400, "INVALID_DATE", "Working day calculation exceeded bounds")
-        if cur.weekday() < 5 and cur.isoformat() not in hset:
+        if _is_working(cur, cal):
             remaining -= 1
     return cur
 
 
-def working_day_diff(start: date, target: date, holidays: Iterable[str]) -> int:
+def working_day_diff(
+    start: date,
+    target: date,
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> int:
     """Exact working-day delta from start to target (inverse of shift_working_days)."""
-    hset = _holiday_set(holidays)
-    a = start if is_working_day(start, hset) else next_working_day(start, hset)
-    b = target if is_working_day(target, hset) else next_working_day(target, hset)
+    cal = _to_calendar(holidays, workdays)
+    a = start if _is_working(start, cal) else next_working_day(start, cal)
+    b = target if _is_working(target, cal) else next_working_day(target, cal)
     if a == b:
         return 0
     sign = 1 if b > a else -1
@@ -96,26 +159,37 @@ def working_day_diff(start: date, target: date, holidays: Iterable[str]) -> int:
     count = 0
     cur = lo + timedelta(days=1)
     while cur <= hi:
-        if cur.weekday() < 5 and cur.isoformat() not in hset:
+        if _is_working(cur, cal):
             count += 1
         cur += timedelta(days=1)
     return sign * count
 
 
-def end_date(start: date | str, duration_days: int, holidays: Iterable[str]) -> date:
+def end_date(
+    start: date | str,
+    duration_days: int,
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> date:
     """End date of a task starting on `start` lasting `duration_days` working days (inclusive)."""
     validate_duration(duration_days)
     d = parse_date(start) if isinstance(start, str) else start
-    return shift_working_days(d, duration_days - 1, holidays)
+    return shift_working_days(d, duration_days - 1, _to_calendar(holidays, workdays))
 
 
 def ranges_overlap(a_start: date, a_end: date, b_start: date, b_end: date) -> bool:
     return a_start <= b_end and b_start <= a_end
 
 
-def task_span(task: dict[str, Any], holidays: set[str]) -> tuple[date, date]:
+def task_span(
+    task: dict[str, Any],
+    holidays: HolidaySpec,
+    *,
+    workdays: Iterable[str] | None = None,
+) -> tuple[date, date]:
     s = parse_date(task["start_date"])
-    e = end_date(s, int(task["duration_days"]), holidays)
+    e = end_date(s, int(task["duration_days"]), _to_calendar(holidays, workdays))
     return s, e
 
 
@@ -157,9 +231,9 @@ def compact_board(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 norm = compact_board
 
 
-def validate_board(tasks: list[dict[str, Any]], holidays: Iterable[str]) -> None:
+def validate_board(tasks: list[dict[str, Any]], holidays: HolidaySpec) -> None:
     """Validate all scheduling constraints across the board, raising AppError on any violation."""
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
     by_id = {t["id"]: t for t in tasks}
     spans: dict[str, tuple[date, date]] = {}
 
@@ -221,7 +295,7 @@ def validate_board(tasks: list[dict[str, Any]], holidays: Iterable[str]) -> None
 
 def validate_tasks_scoped(
     tasks: list[dict[str, Any]],
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     affected_ids: Iterable[str],
 ) -> None:
     """Validate constraints strictly for `affected_ids` (and children of affected groups),
@@ -229,7 +303,7 @@ def validate_tasks_scoped(
     affected = set(affected_ids)
     if not affected:
         return
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
     by_id = {t["id"]: t for t in tasks}
     spans: dict[str, tuple[date, date]] = {}
 
@@ -368,7 +442,7 @@ def shift_child_lanes_down(
 def place_top(
     tasks: list[dict[str, Any]],
     duration_days: int,
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     *,
     start_date: date | str | None = None,
     row_index: int | None = None,
@@ -381,7 +455,7 @@ def place_top(
     validate_duration(duration_days)
     mode = _resolve_placement_mode(placement, prefer_top, prefer_bottom)
     req_row = _validate_non_negative_index(row_index, "row_index") if row_index is not None else None
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
 
     top_by_row: dict[int, list[tuple[date, date]]] = {}
     max_row = -1
@@ -437,7 +511,7 @@ def place_top(
 def allocate_top_slot(
     tasks: list[dict[str, Any]],
     duration_days: int,
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     *,
     start_date: date | str | None = None,
     row_index: int | None = None,
@@ -463,7 +537,7 @@ def place_child(
     tasks: list[dict[str, Any]],
     parent_id: str,
     duration_days: int,
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     *,
     start_date: date | str | None = None,
     lane_index: int | None = None,
@@ -476,7 +550,7 @@ def place_child(
     validate_duration(duration_days)
     mode = _resolve_placement_mode(placement, prefer_top, prefer_bottom)
     req_lane = _validate_non_negative_index(lane_index, "lane_index") if lane_index is not None else None
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
 
     parent = next((t for t in tasks if t["id"] == parent_id), None)
     if parent is None:
@@ -567,7 +641,7 @@ def allocate_child_slot(
     tasks: list[dict[str, Any]],
     parent_id: str,
     duration_days: int,
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     *,
     start_date: date | str | None = None,
     lane_index: int | None = None,
@@ -636,7 +710,7 @@ def apply_move(
     mode: str,
     start_date_str: str,
     duration_days: int,
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     *,
     row_index: int | None = None,
     lane_index: int | None = None,
@@ -649,7 +723,7 @@ def apply_move(
     req_row = _validate_non_negative_index(row_index, "row_index") if row_index is not None else None
     req_lane = _validate_non_negative_index(lane_index, "lane_index") if lane_index is not None else None
 
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
     new_start = require_working_day(parse_date(start_date_str), hset)
     validate_duration(duration_days)
 
@@ -689,14 +763,14 @@ def apply_move(
 def apply_patch_schedule(
     tasks: list[dict[str, Any]],
     task_id: str,
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     *,
     start_date_str: str | None = None,
     duration_days: int | None = None,
     shift_children: bool = False,
 ) -> list[dict[str, Any]]:
     """Apply schedule edits from PATCH to a copy of `tasks`, validate, and compact."""
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
     updated = copy.deepcopy(tasks)
     target = next((t for t in updated if t["id"] == task_id), None)
     if target is None:
@@ -726,10 +800,10 @@ def apply_patch_schedule(
 
 def detect_board_conflicts(
     tasks: list[dict[str, Any]],
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
 ) -> dict[str, list[str]]:
     """Detect out-of-bounds child tasks, overflowing groups, and same-row/lane overlaps."""
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
     by_id = {t["id"]: t for t in tasks}
     spans = {t["id"]: task_span(t, hset) for t in tasks}
 
@@ -794,10 +868,10 @@ def detect_board_conflicts(
 
 def repair_board_conflicts(
     tasks: list[dict[str, Any]],
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
 ) -> tuple[list[dict[str, Any]], int]:
     """Pull out-of-bounds children inside their parents, separate overlapping rows/lanes, and compact."""
-    hset = _holiday_set(holidays)
+    hset = _to_calendar(holidays)
     repaired = copy.deepcopy(tasks)
     by_id = {t["id"]: t for t in repaired}
     fixed_ids: set[str] = set()

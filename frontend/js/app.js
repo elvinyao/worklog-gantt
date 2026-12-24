@@ -3,7 +3,11 @@
 // arrow-key scheduling, and Gantt coordination.
 
 import { api, setBoardRev } from './core/api.js';
-import { applyReorderPreview, computeKeyboardMove } from './core/calendar.js';
+import {
+  applyReorderPreview,
+  computeKeyboardMove,
+  makeCalendarSet,
+} from './core/calendar.js';
 import { GanttView } from './ui/gantt.js';
 import {
   getLang,
@@ -59,6 +63,8 @@ const state = {
     task_types: [],
     holidays: [],
     holiday_names: {},
+    special_workdays: [],
+    special_workday_names: {},
     conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
     board_rev: null,
     timezone: 'Asia/Tokyo',
@@ -125,6 +131,9 @@ function getEffectiveBoard() {
       task_types: state.activeSnapshot.payload.task_types || [],
       holidays: state.activeSnapshot.payload.holidays || [],
       holiday_names: state.activeSnapshot.payload.holiday_names || {},
+      special_workdays: state.activeSnapshot.payload.special_workdays || [],
+      special_workday_names:
+        state.activeSnapshot.payload.special_workday_names || {},
       conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
       timezone: state.board.timezone || 'Asia/Tokyo',
     };
@@ -587,6 +596,8 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
       task_types: boardRes.task_types || [],
       holidays: boardRes.holidays || [],
       holiday_names: boardRes.holiday_names || {},
+      special_workdays: boardRes.special_workdays || [],
+      special_workday_names: boardRes.special_workday_names || {},
       conflicts: boardRes.conflicts || {
         out_of_bounds: [],
         overflowing_groups: [],
@@ -1412,7 +1423,10 @@ async function handleKeyboardSchedule(action) {
   if (!canEditBoard() || !state.selectedTaskId || keyboardMovePending) return;
   const taskId = state.selectedTaskId;
   const origTasks = state.board.tasks;
-  const holidaySet = new Set(state.board.holidays || []);
+  const holidaySet = makeCalendarSet(
+    state.board.holidays,
+    state.board.special_workdays
+  );
 
   let res = computeKeyboardMove(origTasks, holidaySet, taskId, action);
   let isReorder = false;

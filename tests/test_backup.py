@@ -334,7 +334,9 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
     assert any(tp["id"] == tpl["id"] for tp in v2_payload["task_templates"])
     assert any(t["id"] == temp_task["id"] and t["archived_at"] for t in v2_payload["tasks"])
     assert v2_payload["holidays_structured"]["statutory"] == [{"date": "2028-01-01", "name": "元日"}]
-    assert v2_payload["holidays_structured"]["company"] == [{"date": "2028-12-29", "name": "年末休暇"}]
+    assert v2_payload["holidays_structured"]["company"] == [
+        {"date": "2028-12-29", "name": "年末休暇", "type": "holiday"}
+    ]
 
     # Wipe recurring rule, template, and structured holidays
     assert admin_client.delete(f"/api/recurring/{rec['id']}?archive_future=true").status_code == 200

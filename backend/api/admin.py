@@ -5,7 +5,7 @@ import json
 import sqlite3
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Body, Depends, Query, Request
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from backend.core.auth import SESSION_COOKIE_NAME, get_current_user, hash_password, require_admin
@@ -29,6 +29,7 @@ from backend.domain.holidays import (
     sync_google_holidays,
 )
 from backend.domain.schemas import (
+    GoogleHolidaysSyncRequest,
     HolidaysUpdateRequest,
     TaskTypeCreateRequest,
     TaskTypePatchRequest,
@@ -368,16 +369,21 @@ def update_holidays(
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
-    if "statutory" in fields or "company" in fields:
+    if "statutory" in fields or "company" in fields or "sync_config" in fields:
         current = load_holidays_data()
         statutory = body.statutory if "statutory" in fields else current["statutory"]
         company = body.company if "company" in fields else current["company"]
-        result = save_holidays_structured(statutory, company)
+        sync_config = body.sync_config if "sync_config" in fields else current["sync_config"]
+        result = save_holidays_structured(statutory, company, sync_config=sync_config)
     elif "holidays" in fields:
         save_holidays(body.holidays)
         result = load_holidays_data()
     else:
-        raise AppError(400, "INVALID_HOLIDAYS", "Provide either 'holidays' or 'statutory'/'company'")
+        raise AppError(
+            400,
+            "INVALID_HOLIDAYS",
+            "Provide 'holidays' or one of 'statutory'/'company'/'sync_config'",
+        )
     with DB_LOCK, get_connection() as conn:
         record_audit_log(
             conn,
@@ -473,9 +479,15 @@ async def import_holidays_from_csv(
 @router.post("/holidays/sync-google")
 def sync_holidays_google(
     request: Request,
+    body: GoogleHolidaysSyncRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    result = sync_google_holidays()
+    extras = (
+        body.extra_observances
+        if (body is not None and "extra_observances" in body.model_fields_set)
+        else None
+    )
+    result = sync_google_holidays(extra_observances=extras)
     with DB_LOCK, get_connection() as conn:
         record_audit_log(
             conn,

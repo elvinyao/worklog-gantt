@@ -19,6 +19,7 @@ import {
   getTodayInTz,
   isHoliday,
   isWorkingDay,
+  makeCalendarSet,
   mapSpanToColumns,
   nextWorkingDay,
   parseIsoDay,
@@ -1585,6 +1586,8 @@ export class GanttView {
       task_types: board.task_types || [],
       holidays: board.holidays || [],
       holiday_names: board.holiday_names || {},
+      special_workdays: board.special_workdays || [],
+      special_workday_names: board.special_workday_names || {},
       conflicts: board.conflicts || {
         out_of_bounds: [],
         overflowing_groups: [],
@@ -1592,8 +1595,12 @@ export class GanttView {
       },
       timezone: board.timezone || this.board.timezone || 'Asia/Tokyo',
     };
-    this.holidaySet = new Set(this.board.holidays);
+    this.holidaySet = makeCalendarSet(
+      this.board.holidays,
+      this.board.special_workdays
+    );
     this.holidayNames = this.board.holiday_names || {};
+    this.specialWorkdayNames = this.board.special_workday_names || {};
     this.conflictOutOfBounds = new Set(this.board.conflicts.out_of_bounds || []);
     this.conflictOverflowGroups = new Set(
       this.board.conflicts.overflowing_groups || []
@@ -2045,19 +2052,33 @@ export class GanttView {
         const d = this.visibleDays[idx];
         const gap = this.gapInfo[idx];
         const cls = ['g-day-cell'];
-        if (d.isWeekend) cls.push('is-weekend');
-        if (d.isHoliday) cls.push('is-holiday');
+        if (d.isSpecialWorkday) {
+          cls.push('is-special-workday');
+        } else {
+          if (d.isWeekend) cls.push('is-weekend');
+          if (d.isHoliday) cls.push('is-holiday');
+        }
         if (d.dayNum === this.todayDay) cls.push('is-today');
         if (gap?.isGap) cls.push('is-gap-before');
         if (gap?.isHolidayGap) cls.push('is-gap-holiday');
 
         const cell = el('div', cls.join(' '));
         cell.style.width = `${this.dayWidth}px`;
-        const hName = this.holidayNames[d.iso];
-        cell.title = hName ? `${d.iso} (${hName})` : d.iso;
+        if (d.isSpecialWorkday) {
+          const wName = this.specialWorkdayNames?.[d.iso] || t('holidayTypeWorkday');
+          cell.title = `${d.iso} (${wName})`;
+        } else {
+          const hName = this.holidayNames[d.iso];
+          cell.title = hName ? `${d.iso} (${hName})` : d.iso;
+        }
 
         const numEl = el('span', 'g-day-num', String(d.day));
-        const wdEl = el('span', 'g-day-wd', showWeekday ? weekdays[d.weekday] : '');
+        const wdLabel = showWeekday
+          ? d.isSpecialWorkday
+            ? `${weekdays[d.weekday]}·${t('specialWorkdayMark')}`
+            : weekdays[d.weekday]
+          : '';
+        const wdEl = el('span', 'g-day-wd', wdLabel);
         cell.append(numEl, wdEl);
         bottomRow.appendChild(cell);
       }
@@ -2798,8 +2819,12 @@ export class GanttView {
         const d = this.visibleDays[colIdx];
         const gap = this.gapInfo[colIdx];
         const cls = ['g-col'];
-        if (d.isWeekend) cls.push('is-weekend');
-        if (d.isHoliday) cls.push('is-holiday');
+        if (d.isSpecialWorkday) {
+          cls.push('is-special-workday');
+        } else {
+          if (d.isWeekend) cls.push('is-weekend');
+          if (d.isHoliday) cls.push('is-holiday');
+        }
         if (d.day === 1) cls.push('is-month-start');
         if (gap?.isGap) cls.push('is-gap-before');
         if (gap?.isHolidayGap) cls.push('is-gap-holiday');

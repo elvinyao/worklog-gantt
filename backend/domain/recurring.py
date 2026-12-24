@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -16,8 +15,10 @@ from backend.core.db import (
     sync_parent_progress,
 )
 from backend.core.errors import AppError
-from backend.domain.holidays import load_holidays
+from backend.domain.holidays import load_working_calendar
 from backend.domain.scheduler import (
+    HolidaySpec,
+    WorkingCalendar,
     compact_board,
     end_date,
     is_working_day,
@@ -155,7 +156,7 @@ def preview_occurrences(
     cron_expr: str,
     start_date: date,
     horizon_days: int,
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     *,
     duration_days: int = 1,
     max_count: int | None = 20,
@@ -163,7 +164,7 @@ def preview_occurrences(
     parsed = parse_cron(cron_expr)
     validate_duration(duration_days)
     validate_horizon_days(horizon_days)
-    hset = holidays if isinstance(holidays, set) else set(holidays)
+    hset: HolidaySpec = holidays if isinstance(holidays, WorkingCalendar) else set(holidays)
 
     results: list[dict[str, str]] = []
     cur = start_date
@@ -205,7 +206,7 @@ def materialize_recurring_rules(
         return []
 
     rules = [row_to_recurring_rule(r) for r in rows]
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     today = today_in_tz()
     now_iso = now_iso_in_tz()
 

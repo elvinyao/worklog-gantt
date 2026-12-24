@@ -1,6 +1,6 @@
 // Task Detail / Edit Modal (Focalboard-style custom fields & per-task reminders)
 import { api } from '../../core/api.js';
-import { endIso, parseIsoDay } from '../../core/calendar.js';
+import { endIso, makeCalendarSet, parseIsoDay } from '../../core/calendar.js';
 import {
   getKindLabel,
   getStatusInfo,
@@ -36,7 +36,7 @@ export function openTaskModal({
   onTemplateSaved,
   onToast,
 }) {
-  const holidaySet = new Set(board.holidays || []);
+  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays);
   const isGroup = task.kind === 'group';
   const allPool = isArchived
     ? [...(board.tasks || []), ...(board.archived_tasks || [])]

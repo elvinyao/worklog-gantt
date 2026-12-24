@@ -17,8 +17,15 @@ from backend.core.db import (
     get_connection,
     row_to_notification_channel,
 )
-from backend.domain.holidays import load_holidays
-from backend.domain.scheduler import is_working_day, parse_date, shift_working_days, task_span
+from backend.domain.holidays import load_working_calendar
+from backend.domain.scheduler import (
+    HolidaySpec,
+    WorkingCalendar,
+    is_working_day,
+    parse_date,
+    shift_working_days,
+    task_span,
+)
 from backend.services.notifiers import get_notifier
 
 VALID_REMINDER_EVENTS = ("end_today", "before_end", "overdue", "start_today")
@@ -138,14 +145,14 @@ def _build_task_board_url(board_url: str, task_id: str) -> str:
 
 def evaluate_due_reminders(
     tasks: list[dict[str, Any]],
-    holidays: Iterable[str],
+    holidays: HolidaySpec,
     today_iso: str,
     events: Iterable[str],
     days_before_end: int = 1,
 ) -> list[dict[str, Any]]:
     """Return due reminder dicts `{task, event_type, end_date}` for active reminder-enabled tasks."""
     today = parse_date(today_iso)
-    hset = holidays if isinstance(holidays, set) else set(holidays)
+    hset: HolidaySpec = holidays if isinstance(holidays, WorkingCalendar) else set(holidays)
     event_set = set(events)
 
     target_before_end_iso: str | None = None
@@ -196,7 +203,7 @@ def _format_task_display_name(task: dict[str, Any]) -> str:
 def _format_parent_info(
     parent_task: dict[str, Any] | None,
     users_by_id: dict[int, dict[str, Any]] | None,
-    holidays: set[str] | None,
+    holidays: HolidaySpec | None,
 ) -> str:
     if not parent_task:
         return "-"
@@ -224,7 +231,7 @@ def render_reminder_message(
     board_url: str = "",
     *,
     users_by_id: dict[int, dict[str, Any]] | None = None,
-    holidays: set[str] | None = None,
+    holidays: HolidaySpec | None = None,
 ) -> str:
     end_str = end_date_val.isoformat() if isinstance(end_date_val, date) else str(end_date_val)
     owner_name = owner["display_name"] if owner else ""
@@ -285,7 +292,7 @@ def render_daily_digest(
     due_items: list[dict[str, Any]],
     tasks_by_id: dict[str, dict[str, Any]],
     users_by_id: dict[int, dict[str, Any]],
-    holidays: set[str],
+    holidays: HolidaySpec,
     today_iso: str,
     *,
     board_url: str = "",
@@ -445,7 +452,7 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
     now_dt = datetime.now(get_tz())
     today_iso = today_override or now_dt.date().isoformat()
     now_hhmm = now_dt.strftime("%H:%M")
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
 
     with get_connection() as conn:
         channel_rows = conn.execute(

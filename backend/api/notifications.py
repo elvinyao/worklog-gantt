@@ -18,14 +18,14 @@ from backend.core.db import (
     row_to_notification_log,
 )
 from backend.core.errors import AppError
-from backend.domain.holidays import load_holidays
+from backend.domain.holidays import load_working_calendar
 from backend.domain.reminders import (
     VALID_REMINDER_EVENTS_SET,
     render_daily_digest,
     render_reminder_message,
     run_reminder_check,
 )
-from backend.domain.scheduler import end_date, next_working_day, parse_date
+from backend.domain.scheduler import HolidaySpec, end_date, next_working_day, parse_date
 from backend.domain.schemas import (
     NotificationChannelUpdateRequest,
     NotificationPreviewRequest,
@@ -41,7 +41,7 @@ _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 def _select_sample_task(
     tasks: list[dict[str, Any]],
     users_by_id: dict[int, dict[str, Any]],
-    holidays: set[str],
+    holidays: HolidaySpec,
     task_id: str | None,
     admin: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, str]:
@@ -214,7 +214,7 @@ def preview_channel_message(
     body: NotificationPreviewRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, str]:
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     with get_connection() as conn:
         row = conn.execute(
             "SELECT * FROM notification_channels WHERE id = ?",
@@ -259,7 +259,7 @@ def test_channel(
     body: NotificationTestRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    holidays = set(load_holidays())
+    holidays = load_working_calendar()
     with get_connection() as conn:
         row = conn.execute(
             "SELECT * FROM notification_channels WHERE id = ?",
