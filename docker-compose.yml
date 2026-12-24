@@ -1,7 +1,10 @@
 services:
   wbs-gantt:
     image: ${IMAGE_NAME:-worklog-gantt}:${IMAGE_TAG:-latest}
-    build: .
+    build:
+      context: .
+      args:
+        APP_BUILD_TIME: "${APP_BUILD_TIME:-}"
     ports:
       # Override BIND_HOST=0.0.0.0 when intentionally exposing to a trusted LAN
       - "${BIND_HOST:-127.0.0.1}:${PORT:-8000}:8000"

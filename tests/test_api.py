@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from tests.conftest import assert_error_code
 
@@ -65,6 +67,29 @@ def test_health_and_static_assets(client: TestClient):
         r = client.get(asset)
         assert r.status_code == 200, f"Static asset {asset} failed: {r.status_code}"
         assert len(r.text.strip()) > 0, f"Static asset {asset} is empty"
+
+
+def test_app_version_endpoint_and_precedence(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    import backend.core.config as cfg
+
+    # 1. Default format: vYYYY-MM-DD HH:MM with Cache-Control: no-cache
+    resp = client.get("/api/version")
+    assert resp.status_code == 200
+    assert "no-cache" in resp.headers.get("cache-control", "").lower()
+    ver = resp.json()["version"]
+    assert re.match(r"^v\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", ver), f"Unexpected version format: {ver!r}"
+
+    # 2. `.build_version` file takes precedence over runtime fallback
+    fake_ver_file = tmp_path / ".build_version"
+    fake_ver_file.write_text("v2026-12-24 10:15\n", encoding="utf-8")
+    monkeypatch.setattr(cfg, "_BUILD_VERSION_FILE", fake_ver_file)
+    assert client.get("/api/version").json()["version"] == "v2026-12-24 10:15"
+
+    # 3. `APP_VERSION` env var overrides `.build_version`
+    monkeypatch.setenv("APP_VERSION", "v2026-12-24 10:30")
+    assert client.get("/api/version").json()["version"] == "v2026-12-24 10:30"
 
 
 # ---------------------------------------------------------------------------

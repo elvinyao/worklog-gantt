@@ -22,7 +22,7 @@ from backend.api.board import router as board_router
 from backend.api.notifications import router as notifications_router
 from backend.api.recurring import router as recurring_router
 from backend.api.templates import router as templates_router
-from backend.core.config import get_backups_dir, today_in_tz
+from backend.core.config import get_app_version, get_backups_dir, today_in_tz
 from backend.core.db import DB_LOCK, ensure_daily_snapshot, get_connection, init_db
 from backend.core.errors import AppError
 from backend.domain.recurring import materialize_recurring_rules
@@ -179,6 +179,14 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/version")
+def app_version() -> JSONResponse:
+    return JSONResponse(
+        content={"version": get_app_version()},
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 app.include_router(auth_router)

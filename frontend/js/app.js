@@ -1939,6 +1939,23 @@ function bindEvents() {
   });
 }
 
+async function loadAppVersion() {
+  try {
+    const res = await api.getVersion();
+    const ver = (res?.version || '').trim();
+    if (!ver) return;
+    for (const id of ['app-version', 'login-version']) {
+      const el = $(id);
+      if (el) {
+        el.textContent = ver;
+        el.hidden = false;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Bootstrap
 // ---------------------------------------------------------------------------
@@ -1946,6 +1963,7 @@ async function bootstrap() {
   initTheme();
   initUiScale();
   applyI18nToStaticDom();
+  loadAppVersion();
 
   gantt = new GanttView(
     {

@@ -26,6 +26,7 @@ NODE_RUN := $(NODE)
 endif
 
 COMPOSE_ENV = IMAGE_NAME=$(IMAGE_NAME) IMAGE_TAG=$(IMAGE_TAG) PORT=$(PORT)
+COMPOSE_BUILD_ENV = $(COMPOSE_ENV) APP_BUILD_TIME="v$$(TZ=$${TZ:-Asia/Tokyo} date '+%Y-%m-%d %H:%M')"
 
 .PHONY: help sync lint fmt fmt-check ty test test-js test-ext check dev \
 	pull build build-nocache run up stop restart logs ps status \
@@ -78,10 +79,10 @@ pull: ## Fast-forward pull latest changes from git
 	git pull --ff-only $(GIT_REMOTE) $(GIT_BRANCH)
 
 build: ## Build Docker image from local source
-	$(COMPOSE_ENV) $(COMPOSE) build
+	$(COMPOSE_BUILD_ENV) $(COMPOSE) build
 
 build-nocache: ## Rebuild Docker image from scratch without cache
-	$(COMPOSE_ENV) $(COMPOSE) build --no-cache
+	$(COMPOSE_BUILD_ENV) $(COMPOSE) build --no-cache
 
 run: ## Start service container in background
 	$(COMPOSE_ENV) $(COMPOSE) up -d
@@ -103,10 +104,10 @@ ps: ## Show container status
 status: ps ## Alias for ps
 
 deploy: pull ## Git pull, rebuild image from source, and start/recreate container
-	$(COMPOSE_ENV) $(COMPOSE) up -d --build --remove-orphans
+	$(COMPOSE_BUILD_ENV) $(COMPOSE) up -d --build --remove-orphans
 
 redeploy: ## Rebuild image from local source and force-recreate container
-	$(COMPOSE_ENV) $(COMPOSE) up -d --build --force-recreate --remove-orphans
+	$(COMPOSE_BUILD_ENV) $(COMPOSE) up -d --build --force-recreate --remove-orphans
 
 pull-redeploy: pull build-nocache ## Git pull, no-cache rebuild, and force-recreate container
 	$(COMPOSE_ENV) $(COMPOSE) up -d --force-recreate --remove-orphans

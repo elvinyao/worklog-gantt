@@ -7,6 +7,7 @@ __pycache__/
 
 # Local agent runner
 .agent/
+.build_version
 
 # Runtime data & SQLite artifacts
 data/

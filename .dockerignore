@@ -4,6 +4,7 @@
 .venv/
 .cache/
 .agent/
+.build_version
 data/
 __pycache__/
 *.py[cod]

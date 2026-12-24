@@ -664,6 +664,29 @@ select.form-select-xs {
   white-space: nowrap;
 }
 
+.app-version {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: var(--fs-3xs);
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.login-version {
+  margin-top: 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--fs-3xs);
+  font-variant-numeric: tabular-nums;
+}
+
 .header-right {
   display: flex;
   align-items: center;

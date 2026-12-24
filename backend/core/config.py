@@ -98,6 +98,25 @@ def get_allow_private_webhooks() -> bool:
     return os.environ.get("ALLOW_PRIVATE_WEBHOOKS", "false").strip().lower() in ("1", "true", "yes", "on")
 
 
+_BUILD_VERSION_FILE = Path(__file__).resolve().parent.parent.parent / ".build_version"
+_PROCESS_START_VERSION = f"v{datetime.now(get_tz()).strftime('%Y-%m-%d %H:%M')}"
+
+
+def get_app_version() -> str:
+    """Return build version (`vYYYY-MM-DD HH:MM`) from env, image `.build_version`, or startup fallback."""
+    env_ver = os.environ.get("APP_VERSION", "").strip()
+    if env_ver:
+        return env_ver
+    try:
+        if _BUILD_VERSION_FILE.is_file():
+            file_ver = _BUILD_VERSION_FILE.read_text(encoding="utf-8").strip()
+            if file_ver:
+                return file_ver
+    except OSError:
+        pass
+    return _PROCESS_START_VERSION
+
+
 MAX_DB_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB
 MAX_JSON_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB
 MAX_CSV_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MiB

@@ -107,6 +107,9 @@ async function request(path, options = {}) {
 }
 
 export const api = {
+  // System
+  getVersion: () => request('/api/version'),
+
   // Auth
   login: (username, password) =>
     request('/api/auth/login', { method: 'POST', body: { username, password } }),
