@@ -7,7 +7,7 @@ from datetime import date
 
 from backend.core.config import today_in_tz
 from backend.domain.reminders import run_reminder_check
-from backend.domain.scheduler import end_date, next_working_day, parse_date, place_child, shift_working_days
+from backend.domain.scheduler import next_working_day, place_child, shift_working_days
 from fastapi.testclient import TestClient
 
 
@@ -236,7 +236,6 @@ def test_mattermost_daily_digest_single_post_parent_info_milestone_and_once_per_
             "duration_days": 5,
         },
     ).json()["task"]
-    parent_end = end_date(parse_date(parent["start_date"]), parent["duration_days"], set()).isoformat()
 
     # Overdue child milestone + overdue regular child under the same parent
     admin_client.post(
@@ -301,14 +300,18 @@ def test_mattermost_daily_digest_single_post_parent_info_milestone_and_once_per_
     assert len(sent_texts) == 1
 
     msg = sent_texts[0]
-    assert "WBS リマインド (2026-12-21 · 3件)" in msg
-    assert "🚨 期限超過" in msg
+    assert "### 📅 WBS リマインド (2026-12-21)  [ボード](https://wbs.example.com)" in msg
+    assert "| 区分 | 親タスク | タスク |" in msg
+    assert "🚨 超過" in msg
     assert "🚩 RLS当日" in msg
     assert "@alice_rls" in msg
     assert "開発 (HTTPClient)" in msg
-    # Child tasks carry rich parent task info (name, dates, progress, owner)
-    assert f"親タスク: 指摘一括登録メッセージ改善（2025-01-06〜{parent_end}" in msg
-    assert "進捗 40%" in msg
+    # Child tasks show concise parent name; parent task itself (no parent) uses fullwidth －
+    assert "| 🚨 超過 | 指摘一括登録メッセージ改善 | [🚩 RLS当日]" in msg
+    assert "| 🚨 超過 | － | [指摘一括登録メッセージ改善]" in msg
+    # No verbose secondary labels (dates, progress, 親タスク:, 担当:)
+    assert "進捗" not in msg
+    assert "親タスク:" not in msg
     assert "18:00までにリリース確認" in msg
 
     # Adding another overdue task later the SAME day MUST NOT trigger a 2nd scheduled message!
@@ -662,10 +665,11 @@ def test_scheduled_zero_due_items_seals_day_and_encodes_paren_urls(admin_client:
     assert res_late["sent"] == 0
     assert len(sent_texts) == 0
 
-    # 3) Parentheses and spaces in custom URLs are percent-encoded so Markdown links stay intact
+    # 3) Parentheses, spaces, and pipes in URLs / titles are escaped safely for Markdown tables & links
     task = {
         "id": "t-paren",
-        "name": "Spec Review",
+        "name": "Spec | Review",
+        "parent_id": None,
         "start_date": "2026-12-29",
         "duration_days": 1,
         "owner_id": 1,
@@ -682,8 +686,10 @@ def test_scheduled_zero_due_items_seals_day_and_encodes_paren_urls(admin_client:
         "2026-12-29",
         board_url="https://board.internal/wbs (prod)",
     )
-    assert "[Wiki](https://wiki.internal/display/TEAM/Spec%20%28v2%29)" in digest
-    assert "[ボードを開く](https://board.internal/wbs%20%28prod%29)" in digest
+    assert "[ボード](https://board.internal/wbs%20%28prod%29)" in digest
+    assert (
+        r"| 📌 当日 | － | [Spec \| Review](https://board.internal/wbs%20%28prod%29?task=t-paren) |" in digest
+    )
 
     msg = render_reminder_message(
         "{task_link}{links_line}",
@@ -696,3 +702,68 @@ def test_scheduled_zero_due_items_seals_day_and_encodes_paren_urls(admin_client:
     )
     assert "[Wiki](https://wiki.internal/display/TEAM/Spec%20%28v2%29)" in msg
     assert "Spec%20%28v2%29" in msg
+
+
+def test_daily_digest_a2_per_owner_tables_grouped_by_parent_then_event():
+    from backend.domain.reminders import render_daily_digest
+
+    p1 = {"id": "p1", "kind": "group", "parent_id": None, "name": "勤怠 Kaneo 環境構築", "row_index": 0}
+    p2 = {
+        "id": "p2",
+        "kind": "group",
+        "parent_id": None,
+        "name": "指摘一括登録メッセージ改善",
+        "row_index": 1,
+    }
+    tasks = {
+        "p1": p1,
+        "p2": p2,
+        "t1": {"id": "t1", "parent_id": "p1", "name": "OKE TEST", "owner_id": 1, "lane_index": 0},
+        "t2": {"id": "t2", "parent_id": "p2", "name": "開発 (HTTP)", "owner_id": 1, "lane_index": 0},
+        "t3": {"id": "t3", "parent_id": "p1", "name": "OCI-D TEST", "owner_id": 1, "lane_index": 1},
+        "t4": {"id": "t4", "parent_id": None, "name": "障害調査対応", "owner_id": 1, "row_index": 2},
+        "t5": {"id": "t5", "parent_id": None, "name": "定例準備", "owner_id": 1, "row_index": 3},
+        "t6": {"id": "t6", "parent_id": "p2", "name": "結合テスト", "owner_id": 2, "lane_index": 1},
+    }
+    users = {
+        1: {"id": 1, "display_name": "姚", "chat_handle": "yao"},
+        2: {"id": 2, "display_name": "康", "chat_handle": "kang"},
+    }
+    # Deliberately feed items out of order (mixed owners, mixed parents, mixed events)
+    due = [
+        {"task": tasks["t6"], "event_type": "before_end", "end_date": "2026-12-28"},
+        {"task": tasks["t5"], "event_type": "before_end", "end_date": "2026-12-28"},
+        {"task": tasks["t1"], "event_type": "before_end", "end_date": "2026-12-28"},
+        {"task": tasks["t2"], "event_type": "overdue", "end_date": "2026-12-23"},
+        {"task": tasks["t4"], "event_type": "overdue", "end_date": "2026-12-22"},
+        {"task": tasks["t3"], "event_type": "overdue", "end_date": "2026-12-23"},
+    ]
+
+    digest = render_daily_digest(due, tasks, users, set(), "2026-12-24", board_url="https://wbs.local")
+    lines = digest.splitlines()
+
+    # Exact owner section ordering: @yao table first, @kang table second
+    yao_idx = lines.index("@yao")
+    kang_idx = lines.index("@kang")
+    assert yao_idx < kang_idx
+
+    # Within @yao's table: group first by parent (p1 -> p2 -> －), then by urgency (超過 -> 間近)
+    yao_rows = [
+        ln
+        for ln in lines[yao_idx:kang_idx]
+        if ln.startswith("| ") and not ln.startswith("| 区分") and not ln.startswith("| :---")
+    ]
+    assert len(yao_rows) == 5
+    assert yao_rows[0].startswith("| 🚨 超過 | 勤怠 Kaneo 環境構築 | [OCI-D TEST]")
+    assert yao_rows[1].startswith("| ⏳ 間近 | 勤怠 Kaneo 環境構築 | [OKE TEST]")
+    assert yao_rows[2].startswith("| 🚨 超過 | 指摘一括登録メッセージ改善 | [開発 (HTTP)]")
+    assert yao_rows[3].startswith("| 🚨 超過 | － | [障害調査対応]")
+    assert yao_rows[4].startswith("| ⏳ 間近 | － | [定例準備]")
+
+    kang_rows = [
+        ln
+        for ln in lines[kang_idx:]
+        if ln.startswith("| ") and not ln.startswith("| 区分") and not ln.startswith("| :---")
+    ]
+    assert len(kang_rows) == 1
+    assert kang_rows[0].startswith("| ⏳ 間近 | 指摘一括登録メッセージ改善 | [結合テスト]")

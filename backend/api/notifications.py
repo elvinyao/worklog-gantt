@@ -21,6 +21,7 @@ from backend.core.errors import AppError
 from backend.domain.holidays import load_holidays
 from backend.domain.reminders import (
     VALID_REMINDER_EVENTS_SET,
+    render_daily_digest,
     render_reminder_message,
     run_reminder_check,
 )
@@ -278,16 +279,18 @@ def test_channel(
     )
     event_type = (body.event_type if body and body.event_type else None) or "test"
     board_url = str(validated_config.get("board_url") or "")
-    rendered = render_reminder_message(
-        ch["template_text"],
-        task,
-        parent,
-        owner,
-        event_type,
-        e_iso,
+    tasks_by_id = {t["id"]: t for t in tasks}
+    if parent is not None:
+        tasks_by_id.setdefault(parent["id"], parent)
+    tasks_by_id.setdefault(task["id"], task)
+    rendered = render_daily_digest(
+        [{"task": task, "event_type": event_type, "end_date": e_iso}],
+        tasks_by_id,
+        users_by_id,
+        holidays,
+        today_in_tz().isoformat(),
         board_url=board_url,
-        users_by_id=users_by_id,
-        holidays=holidays,
+        template_text=ch["template_text"],
     )
 
     try:

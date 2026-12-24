@@ -32,13 +32,24 @@ EVENT_LABELS: dict[str, str] = {
     "test": "テスト通知",
 }
 
+EVENT_SHORT_LABELS: dict[str, str] = {
+    "overdue": "超過",
+    "end_today": "当日",
+    "before_end": "間近",
+    "start_today": "開始",
+    "test": "テスト",
+}
+
 EVENT_ORDER = ("overdue", "end_today", "before_end", "start_today")
+_EVENT_RANK: dict[str, int] = {ev: idx for idx, ev in enumerate(EVENT_ORDER)}
+FULLWIDTH_DASH = "－"
 
 EVENT_ICONS: dict[str, str] = {
     "overdue": "🚨",
     "end_today": "📌",
     "before_end": "⏳",
     "start_today": "🚀",
+    "test": "🧪",
 }
 
 DAILY_DIGEST_TASK_ID = "__daily_digest__"
@@ -60,8 +71,13 @@ def _escape_md_link_text(text: str) -> str:
     return text.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
 
 
+def _escape_md_table_cell(text: str) -> str:
+    cleaned = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
+    return cleaned.replace("|", "\\|")
+
+
 def _encode_md_link_url(url: str) -> str:
-    """Percent-encode characters that break Markdown `[label](url)` link destinations."""
+    """Percent-encode characters that break Markdown `[label](url)` link destinations or tables."""
     return (
         url.strip()
         .replace(" ", "%20")
@@ -72,6 +88,7 @@ def _encode_md_link_url(url: str) -> str:
         .replace(")", "%29")
         .replace("<", "%3C")
         .replace(">", "%3E")
+        .replace("|", "%7C")
     )
 
 
@@ -274,45 +291,44 @@ def render_daily_digest(
     board_url: str = "",
     template_text: str | None = None,
 ) -> str:
-    """Render all due reminders for the day as a single grouped Mattermost digest post."""
-    grouped: dict[str, list[dict[str, Any]]] = {}
-    for item in due_items:
-        grouped.setdefault(item["event_type"], []).append(item)
+    """Render all due reminders for the day as a single Mattermost digest post.
 
-    header = f"### 📅 WBS リマインド ({today_iso} · {len(due_items)}件)"
+    Default layout (A2): per-owner sections with a compact 3-column Markdown table
+    (`区分 | 親タスク | タスク`), grouped first by parent task (`－` when none) and
+    then ordered by urgency (`overdue` -> `end_today` -> `before_end` -> `start_today`).
+    """
     clean_board_url = str(board_url or "").strip()
-    if clean_board_url:
-        header += f"  [ボードを開く]({_encode_md_link_url(clean_board_url)})"
-    lines: list[str] = [header]
-
     raw_tpl = (template_text or "").strip()
     use_custom_template = bool(raw_tpl) and raw_tpl != DEFAULT_REMINDER_TEMPLATE.strip()
 
-    ordered_events = [ev for ev in EVENT_ORDER if ev in grouped] + [
-        ev for ev in grouped if ev not in EVENT_ORDER
-    ]
-    for ev in ordered_events:
-        ev_items = grouped[ev]
-        icon = EVENT_ICONS.get(ev, "•")
-        label = EVENT_LABELS.get(ev, ev)
-        lines.append("")
-        lines.append(f"#### {icon} {label} ({len(ev_items)}件)")
-        for item in ev_items:
-            task = item["task"]
-            parent_task = tasks_by_id.get(task["parent_id"]) if task.get("parent_id") else None
-            owner = users_by_id.get(task["owner_id"])
-            owner_mention = _format_owner_mention(owner)
-            display_name = _format_task_display_name(task)
-            task_url = (
-                _encode_md_link_url(_build_task_board_url(clean_board_url, str(task["id"])))
-                if clean_board_url
-                else ""
-            )
-            task_link_name = (
-                f"[{_escape_md_link_text(display_name)}]({task_url})" if task_url else f"**{display_name}**"
-            )
+    if use_custom_template:
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for item in due_items:
+            grouped.setdefault(item["event_type"], []).append(item)
 
-            if use_custom_template:
+        header = f"### 📅 WBS リマインド ({today_iso})"
+        if clean_board_url:
+            header += f"  [ボード]({_encode_md_link_url(clean_board_url)})"
+        lines: list[str] = [header]
+
+        ordered_events = [ev for ev in EVENT_ORDER if ev in grouped] + [
+            ev for ev in grouped if ev not in EVENT_ORDER
+        ]
+        for ev in ordered_events:
+            ev_items = grouped[ev]
+            icon = EVENT_ICONS.get(ev, "•")
+            label = EVENT_LABELS.get(ev, ev)
+            lines.append("")
+            lines.append(f"#### {icon} {label}")
+            for item in ev_items:
+                task = item["task"]
+                parent_task = tasks_by_id.get(task["parent_id"]) if task.get("parent_id") else None
+                owner = users_by_id.get(task["owner_id"])
+                task_url = (
+                    _encode_md_link_url(_build_task_board_url(clean_board_url, str(task["id"])))
+                    if clean_board_url
+                    else ""
+                )
                 rendered_item = render_reminder_message(
                     template_text or DEFAULT_REMINDER_TEMPLATE,
                     task,
@@ -332,35 +348,89 @@ def render_daily_digest(
                     lines.append(f"- {first_ln}")
                     for extra_ln in item_lines[1:]:
                         lines.append(f"  - {extra_ln}")
-                continue
+        return "\n".join(lines)
 
-            s_str = str(task.get("start_date") or "")
-            e_str = str(item["end_date"])
-            span = s_str if s_str == e_str else f"{s_str} 〜 {e_str}"
-            prog = int(task.get("progress", 0))
+    # Default A2 layout: per-owner 3-column Markdown tables grouped by parent task then event urgency
+    header = f"### 📅 WBS リマインド ({today_iso})"
+    if clean_board_url:
+        header += f"  [ボード]({_encode_md_link_url(clean_board_url)})"
+    lines = [header]
 
-            head_parts = [f"{task_link_name}（{span} · 進捗 {prog}%）"]
-            if owner_mention:
-                head_parts.append(f"担当: {owner_mention}")
-            lines.append(f"- {' / '.join(head_parts)}")
+    by_owner: dict[Any, list[dict[str, Any]]] = {}
+    for item in due_items:
+        owner_id = item["task"].get("owner_id")
+        by_owner.setdefault(owner_id, []).append(item)
 
-            if parent_task is not None:
-                parent_info = _format_parent_info(parent_task, users_by_id, holidays)
-                lines.append(f"  - 親タスク: {parent_info}")
+    def _owner_sort_key(oid: Any) -> tuple[int, int, str]:
+        owner = users_by_id.get(oid) if isinstance(oid, int) else None
+        return (0 if owner is not None else 1, oid if isinstance(oid, int) else 10**9, str(oid or ""))
 
-            rem_note = (task.get("reminder_note") or "").strip()
+    def _item_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
+        task = item["task"]
+        pid = task.get("parent_id")
+        parent_task = tasks_by_id.get(pid) if pid else None
+        ev = str(item.get("event_type") or "")
+        ev_rank = _EVENT_RANK.get(ev, len(EVENT_ORDER))
+        if parent_task is not None:
+            parent_group_key: tuple[int, int, str, str] = (
+                0,
+                int(parent_task.get("row_index", 0)),
+                str(parent_task.get("name") or ""),
+                str(pid),
+            )
+        else:
+            parent_group_key = (1, 10**9, "", "")
+        return (
+            parent_group_key,
+            ev_rank,
+            str(item.get("end_date") or ""),
+            int(task.get("lane_index", 0)),
+            int(task.get("row_index", 0)),
+            str(task.get("name") or ""),
+            str(task.get("id") or ""),
+        )
+
+    for oid in sorted(by_owner.keys(), key=_owner_sort_key):
+        owner = users_by_id.get(oid) if isinstance(oid, int) else None
+        owner_heading = _format_owner_mention(owner) or FULLWIDTH_DASH
+        owner_items = sorted(by_owner[oid], key=_item_sort_key)
+
+        lines.append("")
+        lines.append(owner_heading)
+        lines.append("")
+        lines.append("| 区分 | 親タスク | タスク |")
+        lines.append("| :--- | :--- | :--- |")
+
+        for item in owner_items:
+            task = item["task"]
+            ev = str(item.get("event_type") or "")
+            icon = EVENT_ICONS.get(ev, "•")
+            short_label = EVENT_SHORT_LABELS.get(ev, EVENT_LABELS.get(ev, ev))
+            ev_cell = f"{icon} {short_label}"
+
+            pid = task.get("parent_id")
+            parent_task = tasks_by_id.get(pid) if pid else None
+            parent_name = _escape_md_table_cell(str(parent_task.get("name") or "")) if parent_task else ""
+            parent_cell = parent_name or FULLWIDTH_DASH
+
+            display_name = _format_task_display_name(task)
+            raw_task_id = str(task.get("id") or "")
+            task_url = (
+                _encode_md_link_url(_build_task_board_url(clean_board_url, raw_task_id))
+                if clean_board_url and raw_task_id and raw_task_id != "sample_task"
+                else ""
+            )
+            if task_url:
+                safe_label = _escape_md_table_cell(_escape_md_link_text(display_name))
+                task_cell = f"[{safe_label}]({task_url})"
+            else:
+                task_cell = _escape_md_table_cell(display_name)
+
+            rem_note = _escape_md_table_cell(str(task.get("reminder_note") or ""))
             if rem_note:
-                lines.append(f"  - メモ: {rem_note}")
+                task_cell = f"{task_cell}（{rem_note}）"
 
-            url_links: list[str] = []
-            for cf in task.get("custom_fields") or []:
-                if isinstance(cf, dict) and cf.get("type") == "url":
-                    val = str(cf.get("value") or "").strip()
-                    if val:
-                        lbl = _escape_md_link_text(str(cf.get("label") or "").strip() or val)
-                        url_links.append(f"[{lbl}]({_encode_md_link_url(val)})")
-            if url_links:
-                lines.append(f"  - リンク: {', '.join(url_links)}")
+            lines.append(f"| {ev_cell} | {parent_cell} | {task_cell} |")
 
     return "\n".join(lines)
 
