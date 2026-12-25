@@ -529,10 +529,21 @@ def import_holidays_csv(
     return updated
 
 
-def _unescape_ical_text(value: str) -> str:
+_PUBLIC_HOLIDAY_DESCRIPTIONS: frozenset[str] = frozenset(
+    {
+        "祝日",
+        "国民の祝日",
+        "public holiday",
+        "national holiday",
+    }
+)
+
+
+def _unescape_ical_text(value: str, *, keep_newlines: bool = False) -> str:
+    nl = "\n" if keep_newlines else " "
     return (
-        value.replace("\\n", " ")
-        .replace("\\N", " ")
+        value.replace("\\n", nl)
+        .replace("\\N", nl)
         .replace("\\,", ",")
         .replace("\\;", ";")
         .replace("\\\\", "\\")
@@ -540,35 +551,27 @@ def _unescape_ical_text(value: str) -> str:
     )
 
 
+def _description_category(description: str | None) -> str:
+    """Return the first line of an iCal DESCRIPTION (Google Calendar's category line)."""
+    if not description:
+        return ""
+    for line in description.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
 def _is_google_public_holiday(description: str | None) -> bool:
-    if description is None or description == "":
-        return True
-    desc = description.strip()
-    first_line = desc.splitlines()[0].strip() if desc else ""
-    first_low = first_line.lower()
-    desc_low = desc.lower()
-    # Google Calendar observances include "[日本の祝日]" / "Holidays in Japan" in their footer text,
-    # so explicitly reject 祭日 / Observance descriptions before checking for 祝日 / holiday.
-    if (
-        first_line.startswith(("祭日", "行事", "銀行休業日"))
-        or first_low.startswith("observance")
-        or "祭日を非表示" in desc
-        or "祝日ではありません" in desc
-        or "not a public holiday" in desc_low
-        or "銀行休業日" in desc
-        or "行事" in desc
-        or "observance" in desc_low
-    ):
-        return False
-    return first_line == "祝日" or "祝日" in first_line or "holiday" in first_low
+    category = _description_category(description)
+    return not category or category.lower() in _PUBLIC_HOLIDAY_DESCRIPTIONS
 
 
 def _matches_extra_observance(summary: str, description: str | None, extra_keywords: list[str]) -> bool:
     if not extra_keywords:
         return False
-    sum_low = summary.lower()
-    desc_low = (description or "").lower()
-    return any(kw in sum_low or kw in desc_low for kw in extra_keywords)
+    targets = (summary.lower(), _description_category(description).lower())
+    return any(kw in target for kw in extra_keywords for target in targets)
 
 
 def parse_ical_holidays(
@@ -621,7 +624,7 @@ def parse_ical_holidays(
         elif key_upper == "SUMMARY":
             summary = _unescape_ical_text(val_part)
         elif key_upper == "DESCRIPTION":
-            description = _unescape_ical_text(val_part)
+            description = _unescape_ical_text(val_part, keep_newlines=True)
 
     return [dict(by_date[d]) for d in sorted(by_date)]
 
