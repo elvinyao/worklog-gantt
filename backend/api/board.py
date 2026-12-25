@@ -231,6 +231,8 @@ def create_task(
         raise AppError(400, "INVALID_INPUT", "Task name is required")
     status = validate_status(body.status)
     progress = validate_progress(body.progress)
+    if status == "done" and "progress" not in body.model_fields_set:
+        progress = 100
     is_milestone = bool(body.is_milestone) and body.kind != "group"
     duration_days = validate_duration(body.duration_days)
     custom_fields = validate_custom_fields(body.custom_fields)
@@ -397,9 +399,19 @@ def patch_task(
         if "status" in fields and body.status is not None:
             status = validate_status(body.status)
 
-        progress = int(target.get("progress", 0))
+        prev_progress = int(target.get("progress", 0))
+        progress = prev_progress
         if "progress" in fields and body.progress is not None:
             progress = validate_progress(body.progress)
+
+        # Marking a task as done automatically advances progress to 100%
+        if (
+            "status" in fields
+            and status == "done"
+            and target["status"] != "done"
+            and ("progress" not in fields or progress == prev_progress)
+        ):
+            progress = 100
 
         is_milestone = bool(target.get("is_milestone", False))
         if "is_milestone" in fields and body.is_milestone is not None:

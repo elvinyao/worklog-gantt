@@ -232,12 +232,19 @@ def test_google_sync_only_public_by_default_and_extra_observances_from_config(
 ):
     import backend.domain.holidays as hol_mod
 
+    # Exact real-world Google Calendar Japanese Holidays ICS format:
+    # Observances (クリスマス/大晦日/銀行休業日/節分) carry "[日本の祝日]" in their footer text!
     ics_with_observances = """BEGIN:VCALENDAR
 VERSION:2.0
 BEGIN:VEVENT
+DTSTART;VALUE=DATE:20261225
+SUMMARY:クリスマス
+DESCRIPTION:祭日\\n祭日を非表示にするには、Google カレンダーの [設定] > [日本の祝日] に移動してください
+END:VEVENT
+BEGIN:VEVENT
 DTSTART;VALUE=DATE:20261231
 SUMMARY:大晦日
-DESCRIPTION:祝日ではありません
+DESCRIPTION:祭日\\n祭日を非表示にするには、Google カレンダーの [設定] > [日本の祝日] に移動してください
 END:VEVENT
 BEGIN:VEVENT
 DTSTART;VALUE=DATE:20270101
@@ -247,12 +254,12 @@ END:VEVENT
 BEGIN:VEVENT
 DTSTART;VALUE=DATE:20270102
 SUMMARY:銀行休業日
-DESCRIPTION:銀行休業日
+DESCRIPTION:祭日\\n祭日を非表示にするには、Google カレンダーの [設定] > [日本の祝日] に移動してください
 END:VEVENT
 BEGIN:VEVENT
 DTSTART;VALUE=DATE:20270203
 SUMMARY:節分
-DESCRIPTION:行事
+DESCRIPTION:祭日\\n祭日を非表示にするには、Google カレンダーの [設定] > [日本の祝日] に移動してください
 END:VEVENT
 END:VCALENDAR
 """

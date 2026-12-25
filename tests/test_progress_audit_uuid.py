@@ -144,6 +144,32 @@ def test_uuid_ids_progress_persistence_and_group_average(admin_client, user_clie
     parent_updated = next(t for t in upd.json()["tasks"] if t["id"] == group["id"])
     assert parent_updated["progress"] == 90
 
+    # Changing child 2 status to "done" automatically sets its progress to 100 and rolls parent up to 100
+    done_upd = admin_client.patch(f"/api/tasks/{c2['id']}", json={"status": "done"})
+    assert done_upd.status_code == 200
+    assert done_upd.json()["task"]["progress"] == 100
+    parent_done = next(t for t in done_upd.json()["tasks"] if t["id"] == group["id"])
+    assert parent_done["progress"] == 100
+
+    # Creating a task directly with status="done" (omitting progress) defaults progress to 100
+    done_new = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "name": "Created Done",
+            "type_id": type_id,
+            "owner_id": admin_id,
+            "status": "done",
+            "start_date": "2026-12-14",
+            "duration_days": 1,
+        },
+    )
+    assert done_new.status_code == 200
+    assert done_new.json()["task"]["progress"] == 100
+
+    # Revert c2 back to 80% so subsequent DB progress check keeps verifying persisted rollup
+    admin_client.patch(f"/api/tasks/{c2['id']}", json={"status": "in_progress", "progress": 80})
+
     conn = sqlite3.connect(str(get_db_path()))
     try:
         db_prog2 = conn.execute("SELECT progress FROM tasks WHERE id = ?", (group["id"],)).fetchone()[0]

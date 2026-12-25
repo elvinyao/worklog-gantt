@@ -543,16 +543,24 @@ def _unescape_ical_text(value: str) -> str:
 def _is_google_public_holiday(description: str | None) -> bool:
     if description is None or description == "":
         return True
-    desc_low = description.lower()
+    desc = description.strip()
+    first_line = desc.splitlines()[0].strip() if desc else ""
+    first_low = first_line.lower()
+    desc_low = desc.lower()
+    # Google Calendar observances include "[日本の祝日]" / "Holidays in Japan" in their footer text,
+    # so explicitly reject 祭日 / Observance descriptions before checking for 祝日 / holiday.
     if (
-        "祝日ではありません" in description
+        first_line.startswith(("祭日", "行事", "銀行休業日"))
+        or first_low.startswith("observance")
+        or "祭日を非表示" in desc
+        or "祝日ではありません" in desc
         or "not a public holiday" in desc_low
-        or "銀行休業日" in description
-        or "行事" in description
+        or "銀行休業日" in desc
+        or "行事" in desc
         or "observance" in desc_low
     ):
         return False
-    return "祝日" in description or "holiday" in desc_low
+    return first_line == "祝日" or "祝日" in first_line or "holiday" in first_low
 
 
 def _matches_extra_observance(summary: str, description: str | None, extra_keywords: list[str]) -> bool:

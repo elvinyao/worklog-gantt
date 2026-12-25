@@ -197,6 +197,12 @@ export function openTaskModal({
       progressRange.value = String(Math.max(0, Math.min(100, v)));
     }
   });
+  statusSelect.addEventListener('change', () => {
+    if (!progressAuto && statusSelect.value === 'done') {
+      progressRange.value = '100';
+      progressInput.value = '100';
+    }
+  });
   progressWrap.append(progressRange, progressInput);
   progressCol.appendChild(progressWrap);
   metaGrid.appendChild(progressCol);
