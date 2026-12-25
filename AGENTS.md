@@ -2,6 +2,14 @@
 
 Repository guide, architectural invariants, and mandatory quality gate for coding agents working in `worklog-gantt`.
 
+## Guiding Docs & Verification
+
+Read these short repo docs before making product, UI, or security decisions:
+- [docs/PRODUCT.md](docs/PRODUCT.md) — Target users, core product principles, and explicit anti-goals.
+- [docs/DESIGN.md](docs/DESIGN.md) — Minimalist UI rules, 3-tier scale constraints, reference UX patterns, and report/notification formatting.
+- [docs/SECURITY.md](docs/SECURITY.md) — Deployment trust boundary, zero-PAT rule, mandatory defenses, and out-of-scope boundaries.
+- [.agents/skills/verify/SKILL.md](.agents/skills/verify/SKILL.md) — Mandatory end-to-end verification runbook (Docker quality gate + 3-scale live browser E2E + cleanup).
+
 ## Project Structure
 
 ```text

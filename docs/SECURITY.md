@@ -1,0 +1,30 @@
+# Security & Threat Model (`worklog-gantt`)
+
+## Deployment & Trust Boundary
+
+- **Environment**: Self-hosted inside a private LAN or localhost (`BIND_HOST=127.0.0.1` default in `docker-compose.yml`), running as non-root `appuser` with `no-new-privileges`.
+- **Actors**:
+  - **Admins**: Trusted team leads who toggle Edit Mode to mutate board data, manage users/holidays/backups/webhooks, and inspect audit logs.
+  - **Members**: Trusted teammates with read-only board access (may change own password/color and export reports).
+  - **Untrusted Inputs**: Uploaded `.db` / `.json` / `.csv` files, external iCal feeds, webhook URLs, user-entered URLs/titles rendered into HTML, Markdown, or Confluence Wiki markup.
+
+## Core Security Invariants
+
+1. **Zero Server-Side Third-Party Credentials (No PATs on Server)**:
+   - Never store personal Jira or Confluence PATs/cookies on the `worklog-gantt` server.
+   - Live Jira/Confluence previews run client-side via the optional MV3 browser extension (`extension/`), reusing the user's existing browser session inside a closed Shadow DOM and revoking obsolete host permissions whenever configured URLs change.
+2. **Auth, RBAC & Session Hygiene**:
+   - Enforce sliding-window login rate limiting (`429 RATE_LIMITED`).
+   - Revoke sibling/target sessions immediately on password or role changes.
+   - Keep `COOKIE_SECURE=auto`, `TRUST_PROXY_HEADERS=false` by default, and audit-log actor, IP, and timestamp on board/admin mutations.
+   - Always scrub the `sessions` table from every SQLite backup (`scrub_sessions=True`) so exported/rolling `.db` files never leak active tokens.
+3. **SSRF, Uploads & Injection Defense**:
+   - Block loopback/private/link-local webhook targets and HTTP redirects by default (`ALLOW_PRIVATE_WEBHOOKS=false`).
+   - Enforce strict CSP (`script-src 'self'`), escape HTML/Markdown/Confluence Wiki output, and sanitize link URLs (`http:` / `https:` only).
+   - Enforce bounded chunked upload/fetch limits (`MAX_DB_UPLOAD_BYTES`, `MAX_JSON_UPLOAD_BYTES`, `MAX_CSV_UPLOAD_BYTES`, `MAX_ICAL_BYTES` -> `413` / `502`).
+
+## Explicitly Out of Scope (Avoid Over-Engineering)
+
+- No enterprise OAuth/OIDC/SAML broker required inside this app (small internal team uses local RBAC or optional upstream reverse proxy).
+- No fine-grained per-row / per-task ACLs among members; board visibility is intentionally shared within the small team.
+- Do not add heavy runtime security middleware or external dependencies when stdlib validation suffices.
