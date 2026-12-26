@@ -18,6 +18,7 @@ from backend.core.auth import (
 from backend.core.config import MAX_CSV_UPLOAD_BYTES, now_iso_in_tz
 from backend.core.db import (
     DB_LOCK,
+    check_type_name_lengths,
     fetch_all_task_types,
     fetch_all_users,
     get_connection,
@@ -253,6 +254,7 @@ def create_task_type(
     name, names = merge_type_naming(body.name, body.names, body.name_ja, body.name_zh)
     if not name:
         raise AppError(400, "INVALID_INPUT", "name is required")
+    check_type_name_lengths(name, names)
     color = validate_hex_color(body.color)
 
     with DB_LOCK, get_connection() as conn:
@@ -311,6 +313,8 @@ def patch_task_type(
         )
         if not name:
             raise AppError(400, "INVALID_INPUT", "name cannot be empty")
+        if fields & {"name", "names", "name_ja", "name_zh"}:
+            check_type_name_lengths(name, names)
 
         color = row["color"]
         if "color" in fields and body.color is not None:
@@ -386,6 +390,8 @@ def update_holidays(
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
+    if "work_week" in fields and body.work_week is None:
+        raise AppError(400, "INVALID_HOLIDAYS", "work_week must be a non-empty list of weekdays")
     if fields & {"statutory", "company", "sync_config", "work_week"}:
         current = load_holidays_data()
         statutory = body.statutory if "statutory" in fields else current["statutory"]

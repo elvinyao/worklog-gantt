@@ -12,3 +12,4 @@ export { openAdminModal } from './modals/admin_modal.js';
 export { openTemplatesModal } from './modals/templates_modal.js';
 export { openRecurringModal } from './modals/recurring_modal.js';
 export { openReportModal } from './modals/report_modal.js';
+export { openCsvImportModal } from './modals/csv_import_modal.js';

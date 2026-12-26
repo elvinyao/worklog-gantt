@@ -60,6 +60,13 @@ def test_changed_week_drives_scheduling(admin_client: TestClient):
     # Saving holidays without the week keeps it.
     keep = admin_client.put("/api/holidays", json={"company": before["company"]})
     assert keep.json()["work_week"] == [0, 1, 2, 3, 6]
+    # ... including the legacy flat-list form, which has no place for a week of its own.
+    flat = admin_client.put("/api/holidays", json={"holidays": ["2028-04-29"]})
+    assert flat.status_code == 200, flat.text
+    assert flat.json()["holidays"] == ["2028-04-29"]
+    assert flat.json()["work_week"] == [0, 1, 2, 3, 6]
+    # An explicit null is refused rather than silently ignored.
+    assert_error_code(admin_client.put("/api/holidays", json={"work_week": None}), "INVALID_HOLIDAYS", 400)
 
 
 def test_task_on_a_day_that_stops_being_worked_stays_usable(admin_client: TestClient):

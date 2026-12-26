@@ -37,25 +37,8 @@ export function sanitizeWikiUrl(url) {
     .replace(/ /g, '%20');
 }
 
-export function buildReportText(
-  board,
-  { format = 'text', includeDone = true, includeCustom = true, filteredOnly = false, filter = null, t }
-) {
-  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
-  const userMap = new Map((board.users || []).map((u) => [u.id, u]));
-  const tasks = board.tasks || [];
-  const isWiki = format === 'wiki';
-
-  const childrenByParent = new Map();
-  for (const item of tasks) {
-    if (item.parent_id) {
-      if (!childrenByParent.has(item.parent_id)) {
-        childrenByParent.set(item.parent_id, []);
-      }
-      childrenByParent.get(item.parent_id).push(item);
-    }
-  }
-
+// Which tasks an export shows, shared by the text / Wiki report and the CSV export.
+export function createReportVisibility({ includeDone = true, filteredOnly = false, filter = null } = {}) {
   const hasFilter =
     filteredOnly &&
     filter &&
@@ -91,6 +74,29 @@ export function buildReportText(
     return true;
   };
 
+  return { leafVisible, groupMatchesSelf };
+}
+
+export function buildReportText(
+  board,
+  { format = 'text', includeDone = true, includeCustom = true, filteredOnly = false, filter = null, t }
+) {
+  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
+  const userMap = new Map((board.users || []).map((u) => [u.id, u]));
+  const tasks = board.tasks || [];
+  const isWiki = format === 'wiki';
+
+  const childrenByParent = new Map();
+  for (const item of tasks) {
+    if (item.parent_id) {
+      if (!childrenByParent.has(item.parent_id)) {
+        childrenByParent.set(item.parent_id, []);
+      }
+      childrenByParent.get(item.parent_id).push(item);
+    }
+  }
+
+  const { leafVisible, groupMatchesSelf } = createReportVisibility({ includeDone, filteredOnly, filter });
   const formatOwner = (ownerId) => {
     const u = userMap.get(ownerId);
     const raw = u?.display_name || u?.username || '';

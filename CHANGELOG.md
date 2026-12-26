@@ -19,6 +19,8 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 - Configurable working week (Settings → Holidays → Working days). Monday to Friday stays the default; "hide weekends" hides whichever weekdays are not worked.
 - Task types have one name plus optional names per interface language, so the English interface shows English type names (the four built-in types get them on upgrade).
+- Report dialog: a CSV task list (opens in Excel, with spreadsheet formulas neutralised) and a "Print / PDF" button with a landscape print layout that shows the whole chart height without toolbars.
+- Import tasks from a CSV file (empty-board prompt and Settings → Backup), for the board that is open. Same columns as the CSV export; only `name` and `start_date` are required. The file is checked first and imported all-or-nothing; UTF-8 and Shift_JIS files are read.
 
 ### Changed
 - The product is now called "WBS Gantt" (`WBS ガント` / `WBS 甘特图`): it never had a Kanban view.

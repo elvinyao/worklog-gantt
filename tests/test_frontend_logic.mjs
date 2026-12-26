@@ -651,6 +651,59 @@ test('api.js preserves currentBoardRev on 409 BOARD_CONFLICT and maps 413/429 er
   }
 });
 
+test('CSV export lists groups with their children, honours filters and guards spreadsheet formulas', async () => {
+  const { buildTasksCsv, csvCell, TASK_CSV_COLUMNS } = await import('../frontend/js/core/csv.js');
+  const { computePrintShellHeight } = await import('../frontend/js/core/gantt_helpers.js');
+
+  assert.equal(csvCell('plain'), 'plain');
+  assert.equal(csvCell('a,b'), '"a,b"');
+  assert.equal(csvCell('say "hi"'), '"say ""hi"""');
+  assert.equal(csvCell('two\nlines'), '"two\nlines"');
+  assert.equal(csvCell('=SUM(A1)'), "'=SUM(A1)");
+  assert.equal(csvCell('-5 days'), "'-5 days");
+  assert.equal(csvCell('@handle'), "'@handle");
+  assert.equal(csvCell(null), '');
+  assert.equal(csvCell(0), '0');
+
+  const board = {
+    holidays: [],
+    special_workdays: [],
+    users: [{ id: 1, username: 'kang', display_name: 'Kang' }],
+    task_types: [{ id: 7, name: 'コード', names: { en: 'Coding' } }],
+    tasks: [
+      // 2027-06-07 is a Monday
+      { id: 't', kind: 'task', parent_id: null, name: 'Loose', type_id: 7, owner_id: 1, status: 'todo', progress: 0, start_date: '2027-06-10', duration_days: 2, row_index: 1, lane_index: 0, is_milestone: true, note: 'a "quoted", note' },
+      { id: 'g', kind: 'group', parent_id: null, name: 'Launch', type_id: null, owner_id: 1, status: 'in_progress', progress: 50, start_date: '2027-06-07', duration_days: 5, row_index: 0, lane_index: 0, note: '' },
+      { id: 'c2', kind: 'task', parent_id: 'g', name: 'Second', type_id: 7, owner_id: 1, status: 'todo', progress: 0, start_date: '2027-06-09', duration_days: 1, row_index: 0, lane_index: 1, note: '' },
+      { id: 'c1', kind: 'task', parent_id: 'g', name: 'First', type_id: 7, owner_id: 99, status: 'done', progress: 100, start_date: '2027-06-07', duration_days: 2, row_index: 0, lane_index: 0, note: '' },
+    ],
+  };
+
+  const lines = buildTasksCsv(board).split('\r\n');
+  assert.equal(lines[0], TASK_CSV_COLUMNS.join(','));
+  assert.deepEqual(lines.slice(1), [
+    'group,,Launch,,kang,in_progress,50,2027-06-07,2027-06-11,5,0,',
+    'task,Launch,First,コード,,done,100,2027-06-07,2027-06-08,2,0,',
+    'task,Launch,Second,コード,kang,todo,0,2027-06-09,2027-06-09,1,0,',
+    // end date skips the weekend: Thu 10 + Fri 11
+    'task,,Loose,コード,kang,todo,0,2027-06-10,2027-06-11,2,1,"a ""quoted"", note"',
+    '',
+  ]);
+
+  // "Include done" off drops finished tasks; the group stays because a child is still open.
+  const open = buildTasksCsv(board, { includeDone: false });
+  assert.ok(!open.includes('First') && open.includes('Launch') && open.includes('Second'));
+  // A status filter that no child and not the group matches drops the group as well.
+  const doneOnly = buildTasksCsv(board, { filteredOnly: true, filter: { status: 'done' } }).split('\r\n');
+  assert.deepEqual(doneOnly.slice(1, -1).map((l) => l.split(',')[2]), ['Launch', 'First']);
+  assert.equal(buildTasksCsv({ tasks: [] }), `${TASK_CSV_COLUMNS.join(',')}\r\n`);
+
+  // Print layout: the shell grows by what the chart viewport hides, and never shrinks.
+  assert.equal(computePrintShellHeight(800, 500, 1400), 1700);
+  assert.equal(computePrintShellHeight(800, 500, 300), 800);
+  assert.equal(computePrintShellHeight(undefined, undefined, 250), 250);
+});
+
 test('a configured working week decides which weekdays are worked, hidden and counted', async () => {
   const { buildVisibleDays, endIso, isWeekend, isWorkingDay, makeCalendarSet, normalizeWorkWeek, parseIsoDay } =
     await import('../frontend/js/core/calendar.js');
@@ -1278,6 +1331,15 @@ test('i18n: ja / zh / en have identical keys, placeholders and no empty strings'
       }
     }
   }
+  // A key written twice in one table silently keeps the last text (a task toast once read
+  // "holidays imported"). Only the source shows it: every key line must be a distinct key.
+  const keyLines = (file) =>
+    fs.readFileSync(new URL(`../frontend/js/core/${file}`, import.meta.url), 'utf8').match(/^ {2,4}\w+: ['"`]/gm)
+      .length;
+  const count = (lang) => Object.keys(dict[lang]).length + Object.keys(errors[lang]).length;
+  assert.equal(keyLines('i18n.js'), count('ja') + count('zh'), 'i18n.js repeats a key inside one table');
+  assert.equal(keyLines('i18n_en.js'), count('en'), 'i18n_en.js repeats a key inside one table');
+
   // English strings must not carry leftover Japanese or Chinese text
   const cjk = /[\u3040-\u30ff\u4e00-\u9fff]/;
   for (const [k, v] of Object.entries({ ...dict.en, ...errors.en })) {

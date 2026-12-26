@@ -296,7 +296,8 @@ def assert_schema_not_newer(conn: sqlite3.Connection) -> None:
 
 
 def run_migrations(conn: sqlite3.Connection) -> None:
-    """Non-destructive schema upgrades for existing databases."""
+    """Schema upgrades for existing databases. No stored data is ever discarded: a column is only
+    dropped after its content has been copied to the column that replaces it."""
     assert_schema_not_newer(conn)
     conn.executescript(SCHEMA_SQL)
 
@@ -351,8 +352,9 @@ def run_migrations(conn: sqlite3.Connection) -> None:
                 (ja or zh, json.dumps(names, ensure_ascii=False), row[0]),
             )
         conn.execute("ALTER TABLE task_types DROP COLUMN name_ja")
-        if "name_zh" in type_cols:
-            conn.execute("ALTER TABLE task_types DROP COLUMN name_zh")
+    # Dropped on its own so an upgrade interrupted between the two drops finishes on the next start.
+    if "name_zh" in type_cols:
+        conn.execute("ALTER TABLE task_types DROP COLUMN name_zh")
 
     # Multiple boards (schema 2): everything that existed before belongs to the default board,
     # which also inherits the old instance-wide revision counter.
@@ -530,8 +532,14 @@ def clean_type_names(raw: Any) -> dict[str, str]:
     for lang in TYPE_NAME_LANGS:
         val = raw.get(lang)
         if isinstance(val, str) and val.strip():
-            out[lang] = val.strip()[:MAX_TYPE_NAME_LEN]
+            out[lang] = val.strip()
     return out
+
+
+def check_type_name_lengths(name: str, names: dict[str, str]) -> None:
+    """Length limit for names entered through the API (migrated and restored names are kept whole)."""
+    if any(len(v) > MAX_TYPE_NAME_LEN for v in (name, *names.values())):
+        raise AppError(400, "INVALID_INPUT", f"Task type names are limited to {MAX_TYPE_NAME_LEN} characters")
 
 
 def merge_type_naming(
@@ -548,15 +556,23 @@ def merge_type_naming(
     `name_ja` / `name_zh` are the fields of releases before 0.3: they set those two languages,
     and the Japanese one stands in for a missing `name`.
     """
-    out_names = dict(base_names or {})
+    old_names = dict(base_names or {})
+    out_names = dict(old_names)
     if names is not None:
         out_names = clean_type_names(names)
     for lang, legacy in (("ja", name_ja), ("zh", name_zh)):
         if isinstance(legacy, str) and legacy.strip():
-            out_names[lang] = legacy.strip()[:MAX_TYPE_NAME_LEN]
+            out_names[lang] = legacy.strip()
     out_name = base_name
     if isinstance(name, str):
-        out_name = name.strip()[:MAX_TYPE_NAME_LEN]
+        out_name = name.strip()
+        # A rename carries along the translations that only repeated the old name; otherwise
+        # viewers in that language would keep seeing the old name.
+        if base_name and out_name != base_name:
+            out_names = {k: (out_name if v == base_name else v) for k, v in out_names.items()}
+    elif isinstance(name_ja, str) and name_ja.strip() and old_names.get("ja", base_name) == base_name:
+        # Old clients rename through `name_ja`: it is the name unless the two had diverged.
+        out_name = name_ja.strip()
     elif not out_name:
         out_name = out_names.get("ja") or out_names.get("zh") or out_names.get("en") or ""
     # Translations that all repeat the name carry no information.

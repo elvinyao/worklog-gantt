@@ -289,11 +289,20 @@ export const api = {
   deleteTaskType: (typeId) =>
     request(`/api/task-types/${encodeURIComponent(typeId)}`, { method: 'DELETE' }),
 
+  // Tasks from a CSV file; dryRun only checks the file against the board and reports back.
+  importTasksCsv: (file, { dryRun = false } = {}) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (dryRun) fd.append('dry_run', '1');
+    return request('/api/tasks/import-csv', { method: 'POST', body: fd, sendRev: true });
+  },
+
   // Holidays (Structured + CSV + Google Sync)
   getHolidays: () => request('/api/holidays'),
-  saveHolidaysStructured: (statutory, company, syncConfig) => {
+  saveHolidaysStructured: (statutory, company, syncConfig, workWeek) => {
     const body = { statutory, company };
     if (syncConfig !== undefined) body.sync_config = syncConfig;
+    if (workWeek !== undefined && workWeek !== null) body.work_week = workWeek;
     return request('/api/holidays', { method: 'PUT', body });
   },
   // days: worked weekdays, 0 = Monday ... 6 = Sunday

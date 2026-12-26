@@ -899,9 +899,31 @@ def test_admin_task_types_crud_and_in_use_guard(admin_client: TestClient):
     assert legacy_tt["names"] == {"ja": "設計", "zh": "设计"}
     assert admin_client.delete(f"/api/task-types/{legacy_tt['id']}").status_code == 200
 
+    # ... and renaming through `name_ja` renames the type, not just its Japanese label
+    legacy2 = admin_client.post(
+        "/api/task-types", json={"name_ja": "同名", "name_zh": "同名", "color": "#222222"}
+    )
+    legacy2_id = legacy2.json()["task_type"]["id"]
+    renamed = admin_client.patch(f"/api/task-types/{legacy2_id}", json={"name_ja": "新名"}).json()[
+        "task_type"
+    ]
+    assert renamed["name"] == "新名"
+    assert admin_client.delete(f"/api/task-types/{legacy2_id}").status_code == 200
+
     # The built-in types carry a name for each interface language
     seeded = admin_client.get("/api/task-types").json()["task_types"][0]
     assert seeded["names"] == {"ja": "調査", "zh": "调查", "en": "Research"}
+
+    # Renaming carries along the translation that only repeated the old name (here: ja), so a
+    # Japanese viewer sees the new name too; a real translation (zh, en) is left alone.
+    renamed_seed = admin_client.patch(
+        f"/api/task-types/{seeded['id']}", json={"name": "リサーチ", "names": seeded["names"]}
+    ).json()["task_type"]
+    assert renamed_seed["names"] == {"ja": "リサーチ", "zh": "调查", "en": "Research"}
+
+    # Over-long names are refused, not cut
+    too_long = admin_client.patch(f"/api/task-types/{seeded['id']}", json={"names": {"en": "x" * 41}})
+    assert too_long.status_code == 400
 
     # Attach to a task -> delete rejected with 409 TYPE_IN_USE
     users, _ = _get_ids(admin_client)

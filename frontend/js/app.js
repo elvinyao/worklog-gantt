@@ -15,6 +15,7 @@ import {
   MAX_VIEW_NAME_LENGTH,
   MAX_BOARD_NAME_LENGTH,
   buildBoardSwitcherModel,
+  computePrintShellHeight,
   parseBoardParam,
   buildViewQuery,
   findActiveSavedView,
@@ -45,6 +46,7 @@ import {
   openPasswordModal,
   openPromptModal,
   openRecurringModal,
+  openCsvImportModal,
   openReportModal,
   openTaskModal,
   openTemplatesModal,
@@ -417,6 +419,31 @@ function initResponsiveShell() {
   // Picking a header action closes the menu (the edit switch and colour picker keep it open).
   document.getElementById('header-actions')?.addEventListener('click', (e) => {
     if (e.target.closest('button')) setShellToggle('btn-header-menu', false);
+  });
+  // Printing: the chart normally scrolls inside a screen-high shell, which would print one
+  // screenful. For the print layout the shell grows until every row fits (the browser then
+  // paginates it) and the light theme is used; both are put back afterwards.
+  let printRestore = null;
+  window.addEventListener('beforeprint', () => {
+    const shell = document.getElementById('app-shell');
+    const viewport = document.getElementById('W');
+    if (!shell || shell.hidden || !viewport || printRestore) return;
+    const root = document.documentElement;
+    printRestore = { theme: root.dataset.theme, scrollTop: viewport.scrollTop };
+    shell.style.setProperty(
+      '--print-shell-h',
+      `${computePrintShellHeight(shell.offsetHeight, viewport.clientHeight, viewport.scrollHeight)}px`
+    );
+    root.dataset.theme = 'light';
+    viewport.scrollTop = 0;
+  });
+  window.addEventListener('afterprint', () => {
+    if (!printRestore) return;
+    document.getElementById('app-shell')?.style.removeProperty('--print-shell-h');
+    document.documentElement.dataset.theme = printRestore.theme;
+    const viewport = document.getElementById('W');
+    if (viewport) viewport.scrollTop = printRestore.scrollTop;
+    printRestore = null;
   });
   // Crossing a breakpoint changes what may be edited and which toggles exist.
   let layout = resolveLayoutClass(window.innerWidth);
@@ -2131,6 +2158,13 @@ function bindEvents() {
     state.editMode = true;
     renderAll();
     $('btn-templates').click();
+  });
+  $('btn-empty-import').addEventListener('click', () => {
+    if (!isAdmin()) return;
+    openCsvImportModal({
+      onImported: () => loadBoardAndSnapshots({ fitToToday: false }),
+      onToast: showToast,
+    });
   });
   $('btn-empty-restore').addEventListener('click', () => {
     if (!isAdmin()) return;

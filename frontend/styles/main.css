@@ -3012,6 +3012,19 @@ select.form-select-xs {
   gap: var(--space-12);
 }
 
+.csv-import-status {
+  margin: var(--space-10) 0 0;
+}
+
+.csv-import-errors {
+  margin: var(--space-8) 0 0;
+  padding-left: var(--space-16);
+  max-height: 14em;
+  overflow-y: auto;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+}
+
 .type-names-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -4557,6 +4570,38 @@ select.form-select-xs {
 :where(button, a, select, summary, [role="button"], [tabindex]):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+/* Print / "Save as PDF": the chart without the controls. app.js sets --print-shell-h before
+   printing so every row is laid out; the horizontal range is the one on screen. */
+@media print {
+  @page {
+    size: landscape;
+    margin: 8mm;
+  }
+  html,
+  body {
+    height: auto;
+    background: var(--bg-surface);
+  }
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  .app-shell {
+    height: var(--print-shell-h, 100vh);
+    overflow: visible;
+  }
+  .header-right,
+  .toolbar-main,
+  .toolbar-quick-add,
+  .snapshot-banner-actions,
+  .legend-tools,
+  .gantt-empty-actions,
+  .toast-root,
+  .modal-overlay {
+    display: none !important;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

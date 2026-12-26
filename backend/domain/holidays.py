@@ -470,8 +470,16 @@ def load_working_calendar(path: Path | None = None) -> WorkingCalendar:
 def save_holidays(holidays_raw: Any, path: Path | None = None) -> list[str]:
     """Legacy list save: writes a flat YYYY-MM-DD JSON array to holidays.json."""
     holidays = validate_holidays(holidays_raw)
-    payload = build_holidays_response([], [{"date": d, "name": "", "type": "holiday"} for d in holidays])
+    company = [{"date": d, "name": "", "type": "holiday"} for d in holidays]
+    payload = build_holidays_response([], company)
     target = path or get_holidays_path()
+    # A flat list cannot hold a working week: when one is configured, keep the structured form
+    # so replacing the holiday list does not silently reset it to Monday-Friday.
+    with contextlib.suppress(Exception):
+        raw_existing = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(raw_existing, dict) and raw_existing.get("work_week") is not None:
+            save_holidays_structured([], company, target)
+            return list(holidays)
     with _LOCK:
         _atomic_write_json(target, holidays)
         st = target.stat()

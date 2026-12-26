@@ -40,6 +40,7 @@ function buildTypeNamesInputs(names) {
 }
 const splitHolidayKeywords = splitKeywordList;
 import { MIN_PASSWORD_LENGTH, el, formatBytes, openConfirmModal, pushModal } from './shared.js';
+import { openCsvImportModal } from './csv_import_modal.js';
 import { renderTemplatesPanel } from './templates_modal.js';
 import { renderRecurringPanel } from './recurring_modal.js';
 
@@ -913,6 +914,10 @@ export function openAdminModal({
       if (res.sync_config) {
         syncConfig = toSyncConfig(res.sync_config);
       }
+      if (res.work_week) {
+        workWeek = normalizeWorkWeek(res.work_week);
+        syncWeekChecks();
+      }
     };
 
     const formatSyncMeta = () => {
@@ -980,9 +985,19 @@ export function openAdminModal({
       weekBar.appendChild(lbl);
       return chk;
     });
+    const syncWeekChecks = (disabled = false) => {
+      weekChecks.forEach((chk, day) => {
+        chk.checked = workWeek.includes(day);
+        chk.disabled = disabled;
+      });
+    };
     weekBar.addEventListener('change', async () => {
       const next = weekChecks.flatMap((chk, day) => (chk.checked ? [day] : []));
       setErr(null);
+      // One save at a time: a second tick while the first is in flight could land out of order.
+      weekChecks.forEach((chk) => {
+        chk.disabled = true;
+      });
       try {
         if (!next.length) throw new Error(t('workWeekEmpty'));
         const res = await api.saveWorkWeek(next);
@@ -992,9 +1007,7 @@ export function openAdminModal({
       } catch (err) {
         setErr(err);
       }
-      weekChecks.forEach((chk, day) => {
-        chk.checked = workWeek.includes(day);
-      });
+      syncWeekChecks();
     });
 
     wrap.appendChild(weekBar);
@@ -1018,7 +1031,7 @@ export function openAdminModal({
         const ta = el('textarea', 'form-textarea mono holidays-editor');
         ta.rows = 13;
         ta.spellcheck = false;
-        ta.value = JSON.stringify({ sync_config: syncConfig, statutory, company }, null, 2);
+        ta.value = JSON.stringify({ work_week: workWeek, sync_config: syncConfig, statutory, company }, null, 2);
         const bar = el('div', 'holidays-actions');
         const saveRawBtn = el('button', 'btn btn-sm btn-primary', t('saveBtn'));
         saveRawBtn.type = 'button';
@@ -1033,7 +1046,8 @@ export function openAdminModal({
               const res = await api.saveHolidaysStructured(
                 parsed.statutory || [],
                 parsed.company || [],
-                parsed.sync_config
+                parsed.sync_config,
+                parsed.work_week
               );
               applyHolidayResponse(res);
             } else {
@@ -1870,7 +1884,14 @@ export function openAdminModal({
       }
     });
 
-    btnRow.append(dlDb, dlJson, runBtn);
+    // Adds tasks to the board that is open behind this dialog; nothing existing is replaced.
+    const importCsvBtn = el('button', 'btn btn-sm btn-secondary', t('csvImportOpen'));
+    importCsvBtn.type = 'button';
+    importCsvBtn.addEventListener('click', () => {
+      openCsvImportModal({ onImported: () => onBoardChanged?.(), onToast });
+    });
+
+    btnRow.append(dlDb, dlJson, runBtn, importCsvBtn);
     dlCard.appendChild(btnRow);
     wrap.appendChild(dlCard);
 

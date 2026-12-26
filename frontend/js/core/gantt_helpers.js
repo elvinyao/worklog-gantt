@@ -459,6 +459,12 @@ export function computeFitAllView({
   return { scale: chosen.scale, dayWidth: chosen.dayWidth };
 }
 
+// Height the app shell needs so the chart viewport shows all of its content without scrolling.
+export function computePrintShellHeight(shellHeight, viewportHeight, contentHeight) {
+  const chrome = Math.max(0, (Number(shellHeight) || 0) - (Number(viewportHeight) || 0));
+  return Math.ceil(chrome + Math.max(Number(contentHeight) || 0, Number(viewportHeight) || 0));
+}
+
 export function computeNextZoomWidth(
   currentWidth,
   direction,
