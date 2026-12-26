@@ -86,7 +86,7 @@ API 分组（均在 `/api` 下）：
 | 看板 | `GET board`、`POST board/repair`、`PUT board/tasks/move`、`PUT board/tasks/reorder`、`PUT board/state`（撤销 / 重做：把未归档任务恢复到浏览器之前看到的状态；必须带 `expected_rev`，期间有他人改动则 409） |
 | 任务 | `POST tasks`、`PATCH/DELETE tasks/{id}`、`POST tasks/{id}/archive`、`POST tasks/{id}/unarchive`、`GET tasks/archived` |
 | 快照 | `GET/POST snapshots`、`GET snapshots/by-date`、`GET snapshots/{id}`、`POST snapshots/{id}/restore`、`POST snapshots/{id}/restore-task/{task_id}` |
-| 管理 | `users`、`task-types`、`holidays`（含 `import-csv`、`sync-google`）、`admin/audit-logs` |
+| 管理 | `users`、`task-types`、`holidays`（含 `import-csv`、`sync`；旧路径 `sync-google` 保留）、`admin/audit-logs` |
 | 备份 | `list`、`run`、`db`、`json`、`files/{name}`、`restore/db`、`restore/json` |
 | 循环任务 | CRUD、`preview`、`materialize` |
 | 模板 | CRUD、`from-group/{id}`、`{id}/apply` |

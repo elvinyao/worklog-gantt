@@ -1,81 +1,22 @@
 from __future__ import annotations
 
-import ipaddress
 import json
-import socket
 import urllib.error
-import urllib.parse
 import urllib.request
 from typing import Any
 
-from backend.core.config import get_allow_private_webhooks
 from backend.core.errors import AppError
+from backend.core.netguard import NO_REDIRECT_OPENER, check_outbound_url, is_valid_http_url
+from backend.core.netguard import NoRedirectHandler as _NoRedirectHandler  # noqa: F401  (re-exported)
 from backend.services.notifiers.base import NotifierPlugin
 
-_BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain", "metadata.google.internal", "metadata"}
 _ORIG_URLOPEN = urllib.request.urlopen
-
-
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
-        raise urllib.error.HTTPError(
-            req.full_url,
-            code,
-            "HTTP redirects are not allowed for webhook delivery",
-            headers,
-            fp,
-        )
-
-
-_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
-
-
-def _is_valid_http_url(url: str) -> bool:
-    parsed = urllib.parse.urlsplit(url)
-    return parsed.scheme in ("http", "https") and bool(parsed.netloc) and bool(parsed.hostname)
-
-
-def _is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    return bool(ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast)
+_NO_REDIRECT_OPENER = NO_REDIRECT_OPENER
+_is_valid_http_url = is_valid_http_url
 
 
 def _validate_webhook_target(url: str, *, resolve_dns: bool = False) -> tuple[bool, str]:
-    if not _is_valid_http_url(url):
-        return False, "webhook_url must be a valid http:// or https:// URL"
-    parsed = urllib.parse.urlsplit(url)
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
-    if not host:
-        return False, "webhook_url must include a hostname"
-    if get_allow_private_webhooks():
-        return True, ""
-
-    if host in _BLOCKED_HOSTNAMES or host.endswith(".localhost"):
-        return False, f"Blocked webhook destination host: {host}"
-
-    try:
-        ip_obj = ipaddress.ip_address(host)
-    except ValueError:
-        ip_obj = None
-
-    if ip_obj is not None:
-        if _is_blocked_ip(ip_obj):
-            return False, f"Blocked webhook destination IP: {host}"
-        return True, ""
-
-    if resolve_dns:
-        try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
-        except OSError:
-            return True, ""
-        for info in infos:
-            sockaddr = info[4]
-            try:
-                resolved_ip = ipaddress.ip_address(str(sockaddr[0]))
-            except (IndexError, ValueError):
-                continue
-            if _is_blocked_ip(resolved_ip):
-                return False, f"Webhook host {host} resolved to blocked address {resolved_ip}"
-    return True, ""
+    return check_outbound_url(url, resolve_dns=resolve_dns, field="webhook_url", kind="webhook")
 
 
 class MattermostWebhookNotifier(NotifierPlugin):

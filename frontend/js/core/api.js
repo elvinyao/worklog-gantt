@@ -250,13 +250,9 @@ export const api = {
     fd.append('target', target);
     return request('/api/holidays/import-csv', { method: 'POST', body: fd });
   },
-  syncGoogleHolidays: (extraObservances) =>
-    request('/api/holidays/sync-google', {
-      method: 'POST',
-      ...(extraObservances !== undefined
-        ? { body: { extra_observances: extraObservances } }
-        : {}),
-    }),
+  // payload: { extra_observances, ical_preset, ical_url, public_categories } (all optional)
+  syncHolidays: (payload = {}) =>
+    request('/api/holidays/sync', { method: 'POST', body: payload }),
 
   // Recurring Cron Rules
   listRecurring: () => request('/api/recurring'),

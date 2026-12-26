@@ -6,6 +6,7 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 ### Added
 - English interface, selectable on the sign-in page and in Settings → Display.
+- Holiday sync from any iCal feed: country presets (Japan stays the default) or a custom address, with a configurable list of event categories that count as holidays.
 - Undo / redo for administrators in edit mode (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`), up to 30 steps per page session; refused when someone else changed the board in between.
 - Task-name search in the legend bar (`/` to focus, kept in the URL as `?q=`) and named saved views for filter combinations, stored per browser.
 - "Show all tasks" button (⤢) next to the zoom buttons: picks the scale and column width that fit the whole plan.

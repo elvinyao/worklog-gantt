@@ -350,6 +350,9 @@ class HolidaysUpdateRequest(BaseModel):
 
 class GoogleHolidaysSyncRequest(BaseModel):
     extra_observances: Any = None
+    ical_preset: Any = None
+    ical_url: Any = None
+    public_categories: Any = None
 
 
 class RecurringPreviewRequest(BaseModel):

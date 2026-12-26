@@ -28,11 +28,13 @@ from backend.core.db import (
 )
 from backend.core.errors import AppError
 from backend.domain.holidays import (
+    HOLIDAY_FEED_PRESETS,
     import_holidays_csv,
     load_holidays_data,
+    redact_sync_config_for,
     save_holidays,
     save_holidays_structured,
-    sync_google_holidays,
+    sync_ical_holidays,
 )
 from backend.domain.schemas import (
     GoogleHolidaysSyncRequest,
@@ -371,8 +373,10 @@ def delete_task_type(
 
 
 @router.get("/holidays")
-def get_holidays(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    return load_holidays_data()
+def get_holidays(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    data = redact_sync_config_for(user, load_holidays_data())
+    data["feed_presets"] = list(HOLIDAY_FEED_PRESETS)
+    return data
 
 
 @router.put("/holidays")
@@ -489,18 +493,22 @@ async def import_holidays_from_csv(
     return await asyncio.to_thread(_apply_csv)
 
 
-@router.post("/holidays/sync-google")
+@router.post("/holidays/sync")
+@router.post("/holidays/sync-google")  # former path, kept for existing clients
 def sync_holidays_google(
     request: Request,
     body: GoogleHolidaysSyncRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    extras = (
-        body.extra_observances
-        if (body is not None and "extra_observances" in body.model_fields_set)
+    sent = body.model_fields_set if body is not None else set()
+    extras = body.extra_observances if (body is not None and "extra_observances" in sent) else None
+    source = (
+        {key: getattr(body, key) for key in ("ical_preset", "ical_url", "public_categories") if key in sent}
+        if body is not None
         else None
     )
-    result = sync_google_holidays(extra_observances=extras)
+    result = sync_ical_holidays(extra_observances=extras, source=source)
+    result["feed_presets"] = list(HOLIDAY_FEED_PRESETS)
     with DB_LOCK, get_connection() as conn:
         record_audit_log(
             conn,

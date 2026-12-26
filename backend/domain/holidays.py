@@ -18,6 +18,7 @@ from typing import Any
 
 from backend.core.config import MAX_ICAL_BYTES, get_holidays_path, now_iso_in_tz
 from backend.core.errors import AppError
+from backend.core.netguard import NO_REDIRECT_OPENER, check_outbound_url, is_valid_http_url
 from backend.domain.jp_holidays import DEFAULT_COMPANY_HOLIDAYS, JP_STATUTORY_HOLIDAYS
 from backend.domain.scheduler import WorkingCalendar
 
@@ -26,11 +27,49 @@ VALID_COMPANY_TYPES = ("holiday", "workday")
 MAX_EXTRA_OBSERVANCES = 50
 MAX_EXTRA_OBSERVANCE_LEN = 60
 
+# Country presets: public Google holiday calendars (English names except Japan).
+# Key = ISO 3166 region code shown in the UI, value = Google calendar id prefix.
+HOLIDAY_FEED_PRESETS: dict[str, str] = {
+    "JP": "ja.japanese",
+    "US": "en.usa",
+    "GB": "en.uk",
+    "CN": "en.china",
+    "KR": "en.south_korea",
+    "SG": "en.singapore",
+    "IN": "en.indian",
+    "DE": "en.german",
+    "FR": "en.french",
+    "AU": "en.australian",
+    "CA": "en.canadian",
+}
+DEFAULT_ICAL_PRESET = "JP"
+CUSTOM_ICAL_PRESET = "custom"
+MAX_ICAL_URL_LEN = 500
+# An event counts as a holiday when the first line of its DESCRIPTION is one of these
+# (Google marks nationwide days "Public holiday" and everything else "Observance" or
+# "Public holiday in <regions>"). Events without a description always count.
+DEFAULT_PUBLIC_CATEGORIES: tuple[str, ...] = ("祝日", "国民の祝日", "Public holiday", "National holiday")
+
 DEFAULT_SYNC_CONFIG: dict[str, Any] = {
     "statutory_source": "google",
+    "ical_preset": DEFAULT_ICAL_PRESET,
+    "ical_url": "",
+    "public_categories": list(DEFAULT_PUBLIC_CATEGORIES),
     "google_extra_observances": [],
     "last_synced_at": "",
 }
+
+
+def _copy_sync_config(sc: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "statutory_source": sc["statutory_source"],
+        "ical_preset": sc["ical_preset"],
+        "ical_url": sc["ical_url"],
+        "public_categories": list(sc["public_categories"]),
+        "google_extra_observances": list(sc["google_extra_observances"]),
+        "last_synced_at": sc["last_synced_at"],
+    }
+
 
 DEFAULT_HOLIDAYS_STRUCTURED: dict[str, Any] = {
     "sync_config": dict(DEFAULT_SYNC_CONFIG),
@@ -41,10 +80,15 @@ DEFAULT_HOLIDAYS: list[str] = sorted(
     {x["date"] for x in JP_STATUTORY_HOLIDAYS} | {x["date"] for x in DEFAULT_COMPANY_HOLIDAYS}
 )
 
-DEFAULT_GOOGLE_ICS_URL = (
-    "https://calendar.google.com/calendar/ical/"
-    "ja.japanese%23holiday%40group.v.calendar.google.com/public/basic.ics"
-)
+
+def google_holiday_feed_url(calendar_prefix: str) -> str:
+    return (
+        "https://calendar.google.com/calendar/ical/"
+        f"{calendar_prefix}%23holiday%40group.v.calendar.google.com/public/basic.ics"
+    )
+
+
+DEFAULT_GOOGLE_ICS_URL = google_holiday_feed_url(HOLIDAY_FEED_PRESETS[DEFAULT_ICAL_PRESET])
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SLASH_DATE_RE = re.compile(r"^(\d{4})/(\d{1,2})/(\d{1,2})$")
@@ -145,7 +189,9 @@ def validate_company_entries(raw: Any, error_code: str = "INVALID_HOLIDAYS") -> 
     return [dict(by_date[d]) for d in sorted(by_date)]
 
 
-def validate_extra_observances(raw: Any, error_code: str = "INVALID_HOLIDAYS") -> list[str]:
+def validate_extra_observances(
+    raw: Any, error_code: str = "INVALID_HOLIDAYS", *, field: str = "google_extra_observances"
+) -> list[str]:
     if raw is None:
         return []
     if isinstance(raw, str):
@@ -153,7 +199,7 @@ def validate_extra_observances(raw: Any, error_code: str = "INVALID_HOLIDAYS") -
     elif isinstance(raw, list):
         items = raw
     else:
-        raise AppError(400, error_code, "google_extra_observances must be a list of strings")
+        raise AppError(400, error_code, f"{field} must be a list of strings")
     result: list[str] = []
     seen: set[str] = set()
     for item in items:
@@ -182,10 +228,14 @@ def validate_sync_config(
     base: dict[str, Any] | None = None,
     error_code: str = "INVALID_HOLIDAYS",
 ) -> dict[str, Any]:
+    src_base = base or DEFAULT_SYNC_CONFIG
     merged = {
-        "statutory_source": (base or DEFAULT_SYNC_CONFIG).get("statutory_source", "google"),
-        "google_extra_observances": list((base or DEFAULT_SYNC_CONFIG).get("google_extra_observances", [])),
-        "last_synced_at": str((base or DEFAULT_SYNC_CONFIG).get("last_synced_at") or ""),
+        "statutory_source": src_base.get("statutory_source", "google"),
+        "ical_preset": src_base.get("ical_preset", DEFAULT_ICAL_PRESET),
+        "ical_url": str(src_base.get("ical_url") or ""),
+        "public_categories": list(src_base.get("public_categories", DEFAULT_PUBLIC_CATEGORIES)),
+        "google_extra_observances": list(src_base.get("google_extra_observances", [])),
+        "last_synced_at": str(src_base.get("last_synced_at") or ""),
     }
     if raw is None:
         return merged
@@ -202,6 +252,35 @@ def validate_sync_config(
         merged["google_extra_observances"] = validate_extra_observances(
             raw.get("google_extra_observances"), error_code
         )
+
+    if "public_categories" in raw and raw["public_categories"] is not None:
+        # An empty list is meaningful: every event of the feed counts as a holiday.
+        merged["public_categories"] = validate_extra_observances(
+            raw["public_categories"], error_code, field="public_categories"
+        )
+
+    if "ical_url" in raw and raw["ical_url"] is not None:
+        if not isinstance(raw["ical_url"], str) or len(raw["ical_url"]) > MAX_ICAL_URL_LEN:
+            raise AppError(400, error_code, "ical_url must be a string of reasonable length")
+        merged["ical_url"] = raw["ical_url"].strip()
+
+    if "ical_preset" in raw and raw["ical_preset"] is not None:
+        preset = str(raw["ical_preset"]).strip()
+        if preset.lower() == CUSTOM_ICAL_PRESET:
+            preset = CUSTOM_ICAL_PRESET
+        elif preset.upper() in HOLIDAY_FEED_PRESETS:
+            preset = preset.upper()
+        else:
+            raise AppError(400, error_code, f"Unknown holiday feed preset: {raw['ical_preset']!r}")
+        merged["ical_preset"] = preset
+
+    # Shape only here (this also runs when holidays.json is read); the outbound guard that blocks
+    # internal targets runs at fetch time in sync_ical_holidays().
+    if merged["ical_url"]:
+        if not is_valid_http_url(merged["ical_url"]):
+            raise AppError(400, error_code, "ical_url must be a valid http:// or https:// URL")
+    elif merged["ical_preset"] == CUSTOM_ICAL_PRESET:
+        raise AppError(400, error_code, "ical_url is required for a custom holiday feed")
 
     if "last_synced_at" in raw and raw["last_synced_at"] is not None:
         if not isinstance(raw["last_synced_at"], str):
@@ -250,11 +329,7 @@ def build_holidays_response(
         "special_workday_names": workday_names,
         "statutory": [dict(x) for x in statutory],
         "company": [dict(x) for x in company],
-        "sync_config": {
-            "statutory_source": sc["statutory_source"],
-            "google_extra_observances": list(sc["google_extra_observances"]),
-            "last_synced_at": sc["last_synced_at"],
-        },
+        "sync_config": _copy_sync_config(sc),
     }
 
 
@@ -306,11 +381,7 @@ def _clone_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "special_workday_names": dict(payload["special_workday_names"]),
         "statutory": [dict(x) for x in payload["statutory"]],
         "company": [dict(x) for x in payload["company"]],
-        "sync_config": {
-            "statutory_source": sc["statutory_source"],
-            "google_extra_observances": list(sc["google_extra_observances"]),
-            "last_synced_at": sc["last_synced_at"],
-        },
+        "sync_config": _copy_sync_config(sc),
     }
 
 
@@ -529,14 +600,7 @@ def import_holidays_csv(
     return updated
 
 
-_PUBLIC_HOLIDAY_DESCRIPTIONS: frozenset[str] = frozenset(
-    {
-        "祝日",
-        "国民の祝日",
-        "public holiday",
-        "national holiday",
-    }
-)
+_PUBLIC_HOLIDAY_DESCRIPTIONS: frozenset[str] = frozenset(c.lower() for c in DEFAULT_PUBLIC_CATEGORIES)
 
 
 def _unescape_ical_text(value: str, *, keep_newlines: bool = False) -> str:
@@ -562,9 +626,14 @@ def _description_category(description: str | None) -> str:
     return ""
 
 
-def _is_google_public_holiday(description: str | None) -> bool:
+def _is_public_holiday(description: str | None, categories: frozenset[str] | None) -> bool:
+    """`categories` None = built-in defaults; an empty set = every event counts."""
     category = _description_category(description)
-    return not category or category.lower() in _PUBLIC_HOLIDAY_DESCRIPTIONS
+    if not category:
+        return True
+    if categories is None:
+        return category.lower() in _PUBLIC_HOLIDAY_DESCRIPTIONS
+    return not categories or category.lower() in categories
 
 
 def _matches_extra_observance(summary: str, description: str | None, extra_keywords: list[str]) -> bool:
@@ -578,7 +647,13 @@ def parse_ical_holidays(
     ics_text: str,
     *,
     extra_observances: list[str] | None = None,
+    public_categories: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    categories = (
+        None
+        if public_categories is None
+        else frozenset(c.strip().lower() for c in public_categories if c and c.strip())
+    )
     # RFC 5545 line unfolding
     unfolded = re.sub(r"\r?\n[ \t]", "", ics_text)
     lines = unfolded.splitlines()
@@ -600,7 +675,7 @@ def parse_ical_holidays(
             continue
         if stripped == "END:VEVENT":
             if in_event and dtstart:
-                if _is_google_public_holiday(description):
+                if _is_public_holiday(description, categories):
                     # Genuine statutory holiday always takes precedence on the same date
                     by_date[dtstart] = {"date": dtstart, "name": summary}
                 elif _matches_extra_observance(summary, description, extra_keywords):
@@ -639,28 +714,69 @@ def _read_resp_limited(resp: Any, max_bytes: int) -> bytes:
     return bytes(data)
 
 
-def sync_google_holidays(
+def redact_sync_config_for(user: dict[str, Any] | None, payload: dict[str, Any]) -> dict[str, Any]:
+    """A custom feed address can carry a private calendar token: only administrators get to see it."""
+    if user and user.get("role") == "admin":
+        return payload
+    sc = payload.get("sync_config")
+    if not isinstance(sc, dict) or not sc.get("ical_url"):
+        return payload
+    return {**payload, "sync_config": {**sc, "ical_url": ""}}
+
+
+def resolve_holiday_feed_url(sync_config: dict[str, Any]) -> tuple[str, bool]:
+    """Return (url, is_custom). The GOOGLE_HOLIDAYS_ICS_URL override applies to the default preset only."""
+    preset = sync_config.get("ical_preset", DEFAULT_ICAL_PRESET)
+    if preset == CUSTOM_ICAL_PRESET:
+        return str(sync_config.get("ical_url") or ""), True
+    if preset == DEFAULT_ICAL_PRESET:
+        return os.environ.get("GOOGLE_HOLIDAYS_ICS_URL") or DEFAULT_GOOGLE_ICS_URL, False
+    return google_holiday_feed_url(HOLIDAY_FEED_PRESETS[preset]), False
+
+
+_ORIG_URLOPEN = urllib.request.urlopen
+
+
+def sync_ical_holidays(
     path: Path | None = None,
     *,
     extra_observances: list[str] | None = None,
+    source: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    current = load_holidays_data(path)
-    effective_extras = (
-        validate_extra_observances(extra_observances)
-        if extra_observances is not None
-        else list(current["sync_config"]["google_extra_observances"])
-    )
+    """Replace the statutory list from the configured iCal feed.
 
-    url = os.environ.get("GOOGLE_HOLIDAYS_ICS_URL") or DEFAULT_GOOGLE_ICS_URL
+    `source` may override `ical_preset`, `ical_url` and `public_categories`; like
+    `extra_observances`, overrides are saved only when the sync succeeds.
+    """
+    current = load_holidays_data(path)
+    overrides: dict[str, Any] = {k: v for k, v in (source or {}).items() if v is not None}
+    if extra_observances is not None:
+        overrides["google_extra_observances"] = extra_observances
+    effective = validate_sync_config(overrides, base=current["sync_config"])
+    effective_extras = list(effective["google_extra_observances"])
+
+    url, is_custom = resolve_holiday_feed_url(effective)
     parsed_url = urllib.parse.urlsplit(url)
     if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
-        raise AppError(502, "HOLIDAY_SYNC_FAILED", "Invalid Google Calendar holiday URL")
+        raise AppError(502, "HOLIDAY_SYNC_FAILED", "Invalid holiday feed URL")
+    # A feed address typed by an administrator gets the same outbound guard as webhooks:
+    # blocked internal targets, DNS re-checked, redirects refused. Unit tests patch urlopen.
+    is_live_http = urllib.request.urlopen is _ORIG_URLOPEN
+    if is_custom:
+        ok, reason = check_outbound_url(url, resolve_dns=is_live_http, field="ical_url", kind="holiday feed")
+        if not ok:
+            raise AppError(400, "INVALID_HOLIDAYS", reason)
     req = urllib.request.Request(url, headers={"User-Agent": "worklog-gantt/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        opener_ctx = (
+            NO_REDIRECT_OPENER.open(req, timeout=15)
+            if (is_custom and is_live_http)
+            else urllib.request.urlopen(req, timeout=15)
+        )
+        with opener_ctx as resp:
             status = getattr(resp, "status", 200)
             if status and int(status) >= 400:
-                raise AppError(502, "HOLIDAY_SYNC_FAILED", f"Google Calendar returned HTTP {status}")
+                raise AppError(502, "HOLIDAY_SYNC_FAILED", f"Holiday feed returned HTTP {status}")
             raw_bytes = _read_resp_limited(resp, MAX_ICAL_BYTES)
     except AppError:
         raise
@@ -668,7 +784,7 @@ def sync_google_holidays(
         raise AppError(
             502,
             "HOLIDAY_SYNC_FAILED",
-            f"Failed to fetch Google Calendar holidays: {exc}",
+            f"Failed to fetch the holiday feed: {exc}",
         ) from exc
 
     try:
@@ -676,16 +792,23 @@ def sync_google_holidays(
     except Exception as exc:
         raise AppError(502, "HOLIDAY_SYNC_FAILED", f"Failed to decode iCal feed: {exc}") from exc
 
-    parsed = parse_ical_holidays(ics_text, extra_observances=effective_extras)
+    parsed = parse_ical_holidays(
+        ics_text,
+        extra_observances=effective_extras,
+        public_categories=effective["public_categories"],
+    )
     if not parsed:
-        raise AppError(502, "HOLIDAY_SYNC_FAILED", "No holidays found in Google Calendar iCal feed")
+        raise AppError(502, "HOLIDAY_SYNC_FAILED", "No holidays found in the iCal feed")
 
     next_sc = {
-        **current["sync_config"],
+        **effective,
         "statutory_source": "google",
-        "google_extra_observances": effective_extras,
         "last_synced_at": now_iso_in_tz(),
     }
     updated = save_holidays_structured(parsed, current["company"], path, sync_config=next_sc)
     updated["synced_count"] = len(parsed)
     return updated
+
+
+# Former name, kept for callers and tests written before feeds became configurable.
+sync_google_holidays = sync_ical_holidays

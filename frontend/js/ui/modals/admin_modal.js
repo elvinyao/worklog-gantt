@@ -1,7 +1,11 @@
 // Settings / Admin Management Modal (Users, Task Types, Holidays, Templates, Recurring, Notifications, Archive, Backup, Display, Password, Audit)
 import { api } from '../../core/api.js';
 import { parseIsoDay } from '../../core/calendar.js';
-import { LANGUAGES, getKindLabel, getLang, getTypeName, t, translateError } from '../../core/i18n.js';
+import { regionLabel as regionLabelFor, splitKeywordList } from '../../core/holiday_helpers.js';
+import { LANGUAGES, getHtmlLang, getKindLabel, getLang, getTypeName, t, translateError } from '../../core/i18n.js';
+
+const regionLabel = (code) => regionLabelFor(code, getHtmlLang());
+const splitHolidayKeywords = splitKeywordList;
 import { MIN_PASSWORD_LENGTH, el, formatBytes, openConfirmModal, pushModal } from './shared.js';
 import { renderTemplatesPanel } from './templates_modal.js';
 import { renderRecurringPanel } from './recurring_modal.js';
@@ -847,14 +851,23 @@ export function openAdminModal({
       name: x.name || '',
       type: x.type === 'workday' ? 'workday' : 'holiday',
     }));
-    let syncConfig = {
-      statutory_source:
-        data.sync_config?.statutory_source === 'csv' ? 'csv' : 'google',
-      google_extra_observances: [
-        ...(data.sync_config?.google_extra_observances || []),
-      ],
-      last_synced_at: data.sync_config?.last_synced_at || '',
-    };
+    const toSyncConfig = (sc) => ({
+      statutory_source: sc?.statutory_source === 'csv' ? 'csv' : 'google',
+      ical_preset: sc?.ical_preset || 'JP',
+      ical_url: sc?.ical_url || '',
+      public_categories: [...(sc?.public_categories || [])],
+      google_extra_observances: [...(sc?.google_extra_observances || [])],
+      last_synced_at: sc?.last_synced_at || '',
+    });
+    let syncConfig = toSyncConfig(data.sync_config);
+    const feedPresets = Array.isArray(data.feed_presets) && data.feed_presets.length ? data.feed_presets : ['JP'];
+    // Feed choice being edited; it is sent with "Sync now" and saved only when that sync succeeds.
+    const draftFromConfig = () => ({
+      preset: syncConfig.ical_preset,
+      url: syncConfig.ical_url,
+      categories: syncConfig.public_categories.join(', '),
+    });
+    let feedDraft = draftFromConfig();
     let activeListKind = 'statutory';
     let rawJsonMode = false;
 
@@ -866,20 +879,18 @@ export function openAdminModal({
         type: x.type === 'workday' ? 'workday' : 'holiday',
       }));
       if (res.sync_config) {
-        syncConfig = {
-          statutory_source:
-            res.sync_config.statutory_source === 'csv' ? 'csv' : 'google',
-          google_extra_observances: [
-            ...(res.sync_config.google_extra_observances || []),
-          ],
-          last_synced_at: res.sync_config.last_synced_at || '',
-        };
+        syncConfig = toSyncConfig(res.sync_config);
       }
     };
 
     const formatSyncMeta = () => {
       if (!syncConfig.last_synced_at) return '';
-      const src = syncConfig.statutory_source === 'csv' ? 'CSV' : 'Google';
+      const src =
+        syncConfig.statutory_source === 'csv'
+          ? 'CSV'
+          : syncConfig.ical_preset === 'custom'
+            ? 'iCal'
+            : `iCal ${syncConfig.ical_preset}`;
       const ts = String(syncConfig.last_synced_at).replace('T', ' ').slice(0, 16);
       return `${src} · ${ts}`;
     };
@@ -1006,15 +1017,20 @@ export function openAdminModal({
         if (isGoogle) {
           const panel = el('div', 'holiday-sync-panel');
           const panelHead = el('div', 'holiday-sync-head');
-          panelHead.appendChild(el('span', 'holiday-sync-title', t('holidayExtraLabel')));
           const syncBtn = el('button', 'btn btn-sm btn-primary', `↻ ${t('holidaySyncNowBtn')}`);
           syncBtn.type = 'button';
           syncBtn.addEventListener('click', async () => {
             setErr(null);
             syncBtn.disabled = true;
             try {
-              const res = await api.syncGoogleHolidays(syncConfig.google_extra_observances);
+              const res = await api.syncHolidays({
+                extra_observances: syncConfig.google_extra_observances,
+                ical_preset: feedDraft.preset,
+                ical_url: feedDraft.preset === 'custom' ? feedDraft.url.trim() : syncConfig.ical_url,
+                public_categories: splitHolidayKeywords(feedDraft.categories),
+              });
               applyHolidayResponse(res);
+              feedDraft = draftFromConfig();
               onToast?.(t('googleSynced', { count: res.synced_count ?? statutory.length }), 'success');
               await onBoardChanged?.();
               renderList();
@@ -1024,7 +1040,48 @@ export function openAdminModal({
               syncBtn.disabled = false;
             }
           });
-          panelHead.appendChild(syncBtn);
+          // Feed: country preset or a custom iCal address, plus which event categories count
+          const feedRow = el('div', 'holiday-feed-row');
+          const feedSel = el('select', 'form-select form-select-sm holiday-feed-select');
+          feedSel.setAttribute('aria-label', t('holidayFeedLabel'));
+          for (const code of feedPresets) {
+            const opt = el('option', '', regionLabel(code));
+            opt.value = code;
+            feedSel.appendChild(opt);
+          }
+          const customOpt = el('option', '', t('holidayFeedCustom'));
+          customOpt.value = 'custom';
+          feedSel.appendChild(customOpt);
+          feedSel.value = feedDraft.preset;
+          const urlIn = el('input', 'form-input form-input-sm holiday-feed-url');
+          urlIn.type = 'url';
+          urlIn.placeholder = 'https://…/holidays.ics';
+          urlIn.maxLength = 500;
+          urlIn.setAttribute('aria-label', t('holidayFeedCustom'));
+          urlIn.value = feedDraft.url;
+          urlIn.hidden = feedDraft.preset !== 'custom';
+          feedSel.addEventListener('change', () => {
+            feedDraft.preset = feedSel.value;
+            urlIn.hidden = feedDraft.preset !== 'custom';
+            if (!urlIn.hidden) urlIn.focus();
+          });
+          urlIn.addEventListener('input', () => {
+            feedDraft.url = urlIn.value;
+          });
+          feedRow.append(el('span', 'holiday-sync-title', t('holidayFeedLabel')), feedSel, urlIn);
+          panelHead.append(feedRow, syncBtn);
+
+          const catRow = el('div', 'holiday-feed-row');
+          const catIn = el('input', 'form-input form-input-sm holiday-feed-cats');
+          catIn.type = 'text';
+          catIn.value = feedDraft.categories;
+          catIn.placeholder = t('holidayCategoriesAll');
+          catIn.title = t('holidayCategoriesHint');
+          catIn.setAttribute('aria-label', t('holidayCategoriesLabel'));
+          catIn.addEventListener('input', () => {
+            feedDraft.categories = catIn.value;
+          });
+          catRow.append(el('span', 'holiday-sync-title', t('holidayCategoriesLabel')), catIn);
 
           const chipsWrap = el('div', 'holiday-extra-row');
           for (const kw of syncConfig.google_extra_observances) {
@@ -1070,9 +1127,11 @@ export function openAdminModal({
             }
           });
           chipsWrap.appendChild(extraIn);
-          panel.append(panelHead, chipsWrap);
+          const extraHead = el('div', 'holiday-sync-title', t('holidayExtraLabel'));
+          panel.append(panelHead, catRow, extraHead, chipsWrap);
 
-          const remainingSuggest = QUICK_OBSERVANCES.filter(
+          // The quick suggestions are Japanese observances, so they only show for the Japan feed.
+          const remainingSuggest = (syncConfig.ical_preset === 'JP' ? QUICK_OBSERVANCES : []).filter(
             (s) => !syncConfig.google_extra_observances.includes(s)
           );
           if (remainingSuggest.length > 0) {

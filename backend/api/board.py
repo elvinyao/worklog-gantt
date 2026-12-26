@@ -28,7 +28,7 @@ from backend.core.db import (
     sync_parent_progress,
 )
 from backend.core.errors import AppError
-from backend.domain.holidays import load_holidays_data, load_working_calendar
+from backend.domain.holidays import load_holidays_data, load_working_calendar, redact_sync_config_for
 from backend.domain.scheduler import (
     HolidaySpec,
     WorkingCalendar,
@@ -137,9 +137,9 @@ def _pick_non_overlapping_lane(
 @router.get("/board")
 def get_board(
     include_archived: bool = Query(default=False),
-    _user: dict[str, Any] = Depends(get_current_user),
+    user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    hol_data = load_holidays_data()
+    hol_data = redact_sync_config_for(user, load_holidays_data())
     with DB_LOCK, get_connection() as conn:
         if ensure_daily_snapshot(conn) is not None:
             conn.commit()

@@ -1118,6 +1118,20 @@ test('undo history: records own edits, steps back and forward, forgets on foreig
   assert.equal(x.canUndo(), true);
 });
 
+test('holiday feed helpers: keyword list splitting and country labels', async () => {
+  const { regionLabel, splitKeywordList } = await import('../frontend/js/core/holiday_helpers.js');
+
+  assert.deepEqual(splitKeywordList('祝日、Public holiday , ,x\nx'), ['祝日', 'Public holiday', 'x']);
+  assert.deepEqual(splitKeywordList('   '), []);
+  assert.deepEqual(splitKeywordList(null), []);
+
+  assert.equal(regionLabel('JP', 'en'), 'Japan');
+  assert.equal(regionLabel('us', 'ja'), 'アメリカ合衆国');
+  assert.equal(regionLabel('DE', 'zh-CN'), '德国');
+  assert.equal(regionLabel('custom', 'en'), 'custom', 'not a region code: returned as is');
+  assert.equal(regionLabel('JP', 'not a locale !!'), 'JP', 'unknown locale falls back to the code');
+});
+
 test('i18n: ja / zh / en have identical keys, placeholders and no empty strings', async () => {
   const i18n = await import('../frontend/js/core/i18n.js');
   const { dict, errors } = i18n.getDictionaries();
