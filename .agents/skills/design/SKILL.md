@@ -16,7 +16,7 @@ A UI change is not done until it has been **rendered and looked at**. Reasoning 
 ## 1. Read Before Writing
 
 1. Read [`docs/DESIGN.md`](../../../docs/DESIGN.md) in full: design-system basis, token tables, breakpoints, component states.
-2. Open the `:root` blocks at the top of `frontend/styles/main.css` to see which tokens are live. A token marked **Proposed** in DESIGN.md does not exist yet: use its value, not its name, unless your task is the BACKLOG item that adds it.
+2. Open the `:root` blocks at the top of `frontend/styles/main.css` to see the live tokens. Anything DESIGN.md marks **Proposed** is a target, not current behavior.
 3. Find the nearest existing component and reuse its classes before writing new CSS.
 
 ## 2. Build With Tokens
@@ -26,19 +26,28 @@ A UI change is not done until it has been **rendered and looked at**. Reasoning 
 | Color | Semantic token only (`var(--text-muted)`, `var(--accent)`); no hex outside the `:root` token blocks |
 | `font-size` | `var(--fs-*)` only |
 | Control height | `var(--ctrl-h-*)`; selects also set `line-height: calc(var(--ctrl-h-*) - 2px)` |
-| `padding` / `margin` / `gap` | Spacing ramp values only: `2, 4, 6, 8, 10, 12, 16, 20, 24, 32` (`1px` for hairlines) |
-| Radius | `var(--radius-sm/md/lg)`, `999px`, or `50%` |
+| `padding` / `margin` / `gap` | `var(--space-*)` only (`0` and `1px` hairlines excepted); negatives as `calc(-1 * var(--space-N))` |
+| Radius | `var(--radius-xs/sm/md/lg/pill)` or `50%` |
 | Shadow | `var(--shadow-sm/md/lg)` |
+| `z-index` | `var(--z-*)` only; add a new role token rather than a number |
+| `transition` duration | `var(--motion-fast/base/slow)` |
+| Media queries | `(max-width: 671.98px)` and `(max-width: 1055.98px)` only |
 | Layout | Header/toolbars fixed height; left table fixed width; only the chart scrolls horizontally |
 | Text | New strings go through `i18n.js` with full key parity; no decorative helper prose |
 
 Check your own diff for literals before rendering (host-side read-only search):
 
 ```bash
-git diff -U0 -- frontend/styles/main.css | grep -E '^\+' | grep -nE 'font-size: *[0-9.]+px|#[0-9a-fA-F]{3,8}\b|(padding|margin|gap)[a-z-]*:[^;]*\b(3|5|7|9|11|13|14|15|18|22)px'
+git diff -U0 -- frontend/styles/main.css | grep -E '^\+' | grep -nE 'font-size: *[0-9.]+px|#[0-9a-fA-F]{3,8}\b|(padding|margin|gap)[a-z-]*:[^;]*[2-9][0-9]*px|z-index: *[0-9]|border-radius: *[0-9]+px|transition:[^;]*[0-9]s'
 ```
 
 Any line printed is a token violation in code you just added. Lines inside the `:root` token blocks are expected.
+
+The whole file is clean today; this must print nothing (it skips the token blocks, which end at the first `*,` selector):
+
+```bash
+awk '/^\*,/{body=1} body' frontend/styles/main.css | grep -nE 'font-size: *[0-9.]+px|#[0-9a-fA-F]{3,8}\b|^ *(padding|margin|gap)[a-z-]*:[^;(]*[2-9][0-9]*px|z-index: *[0-9]|border-radius: *[0-9]+px|transition:[^;]*[0-9]s'
+```
 
 ## 3. Render
 

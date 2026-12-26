@@ -31,7 +31,7 @@ We keep the existing visual identity (blue accent, soft radii, light shadows). C
 
 All tokens live in `:root` of [`frontend/styles/main.css`](../frontend/styles/main.css), with overrides in `:root[data-ui-scale="compact"|"large"]` and `:root[data-theme="dark"]`.
 
-**Status column**: `Live` = defined in `main.css` today. `Proposed` = specified here but not yet in `main.css`; do not reference a proposed token in code until its [BACKLOG.md](./BACKLOG.md) item is approved and the token is added. Until then, new CSS must still use the listed **values**.
+Every token below is **Live** (defined in `main.css`) unless its heading says **Proposed**; a proposed item is tracked in [BACKLOG.md](./BACKLOG.md) and must not be relied on yet.
 
 ### Color (Live)
 
@@ -44,9 +44,14 @@ Semantic names only; never write a hex value outside the token blocks.
 | Text | `--text-primary`, `--text-secondary`, `--text-muted`, `--text-weekend`, `--text-holiday`, `--text-special-workday` |
 | Borders | `--border`, `--border-strong`, `--border-grid`, `--border-month`, `--group-border`, `--gap-weekend`, `--gap-holiday` |
 | Accent | `--accent`, `--accent-hover`, `--accent-soft`, `--accent-soft-text` |
-| Feedback | `--danger*`, `--success*`, `--warning-*`, `--today-line`, `--overdue-ring`, `--hit-amber`, `--progress-track`, `--progress-fill` |
+| Feedback | `--danger*`, `--success*`, `--warning`, `--warning-*`, `--today-line`, `--overdue-ring`, `--hit-amber`, `--progress-track`, `--progress-fill` |
+| On-color & inverse | `--on-accent` (text/knobs on accent, danger, toast fills), `--inverse-bg`, `--inverse-text` (drag date pill) |
+| Status | `--status-in-progress`, `--status-done` |
+| Milestone | `--milestone`, `--milestone-text`, `--milestone-pin-bg`, `--milestone-label-bg` |
+| Toast | `--toast-bg`, `--toast-success`, `--toast-error`, `--toast-info` |
+| Brand & fallbacks | `--brand-from`, `--brand-to`, `--owner-stripe-fallback`, `--group-stripe-fallback` |
 
-Task-type and owner colors are user data, not tokens.
+Task-type and owner colors are user data, not tokens. A color that differs between themes gets its dark value in `:root[data-theme="dark"]`; do not write per-component dark override rules for color alone.
 
 ### Typography (Live)
 
@@ -60,7 +65,8 @@ Font stack: system UI with JA/ZH fallbacks (`-apple-system … "Hiragino Sans", 
 | `--fs-sm` | 12 | 13.5 | 14.5 | Controls, labels |
 | `--fs-base` | 13 | 14.5 | 15.5 | Body |
 | `--fs-title` | 15 | 17 | 18 | App title |
-| `--fs-modal-title` | 15.5 | 17 | 18 | Modal heading |
+| `--fs-modal-title` | 15.5 | 17 | 18 | Modal and settings page headings |
+| `--fs-display` | 18 | 20 | 22 | Login title only |
 
 Every `font-size` must be one of these tokens. A literal `px` font size is a defect because it ignores the UI scale.
 
@@ -79,6 +85,7 @@ Related: `--scale-btn-h`, `--icon-btn-sm`, `--tb-date-w`, `--qa-target-w`, `--he
 
 | Token | Value | Use |
 | --- | --- | --- |
+| `--radius-xs` | 3px | Swatches, tiny badges, grips |
 | `--radius-sm` | 5px | Controls, bars, chips |
 | `--radius-md` | 8px | Popovers, cards |
 | `--radius-lg` | 12px | Modals, login card |
@@ -86,11 +93,11 @@ Related: `--scale-btn-h`, `--icon-btn-sm`, `--tb-date-w`, `--qa-target-w`, `--he
 | `--shadow-md` | `0 8px 24px` | Popovers, toasts |
 | `--shadow-lg` | `0 20px 50px` | Modals |
 
-Fully round shapes use `999px` (pills) or `50%` (dots). No other radius values.
+Fully round shapes use `var(--radius-pill)` (pills) or `50%` (dots). No other radius values.
 
-### Spacing (Proposed — BACKLOG UI-01)
+### Spacing
 
-Fluent 2 ramp, base unit 4px. Use only these values for `padding`, `margin`, and `gap`.
+Fluent 2 ramp, base unit 4px. Use only these tokens for `padding`, `margin`, and `gap`; they do not change with the UI scale. Negative offsets are written `calc(-1 * var(--space-N))`.
 
 | Token | Value | Typical use |
 | --- | --- | --- |
@@ -103,22 +110,38 @@ Fluent 2 ramp, base unit 4px. Use only these values for `padding`, `margin`, and
 | `--space-16` | 16px | Section padding, modal body gutters (Carbon standard padding) |
 | `--space-20` | 20px | Modal header/footer padding |
 | `--space-24` | 24px | Between form sections |
-| `--space-32` | 32px | Page-level separation |
+| `--space-28`, `--space-32` | 28px, 32px | Page-level separation |
+| `--space-48` | 48px | Empty-state padding |
 
-`1px` is allowed for hairlines only. `3 / 5 / 7 / 9 / 14 / 18px` are off-ramp: do not introduce new ones.
+`1px` is allowed for hairlines only. `3 / 5 / 7 / 9 / 14 / 18px` are off-ramp: never write them.
 
-### Layers (Proposed — BACKLOG UI-03)
+### Layers
+
+One token per role, so the whole stacking order is readable in one place. Never write a numeric `z-index`; add a token between two existing ones if a new layer is needed.
 
 | Token | Value | Use |
 | --- | --- | --- |
-| `--z-base` | 1 | In-flow overlays inside the chart |
-| `--z-sticky` | 20 | Sticky headers, left table |
-| `--z-drag` | 45 | Drag ghosts, date pill |
-| `--z-popover` | 500 | Menus, property popovers |
-| `--z-modal` | 1000 | Modal + backdrop |
+| `--z-raise` | 1 | Local lift inside a component |
+| `--z-col-resizer` | 4 | Left-table column resizers |
+| `--z-group-frame` | 5 | Parent group dashed frame |
+| `--z-milestone-guide` | 9 | Milestone vertical guide |
+| `--z-milestone` | 11 | Milestone marker (below regular bars) |
+| `--z-bar` | 12 | Task bar at rest |
+| `--z-group-collapsed` | 14 | Collapsed group summary bar |
+| `--z-milestone-selected` | 15 | Selected milestone |
+| `--z-bar-hover` | 17 | Hovered bar |
+| `--z-bar-selected` | 18 | Selected bar |
+| `--z-bar-handle` | 20 | Resize handle |
+| `--z-bar-flash` | 22 | Boundary-hit flash |
+| `--z-today-line` | 25 | Today line |
+| `--z-drag` | 45 | Reorder drop line, drag date pill |
+| `--z-popover` | 500 | Combo menus |
+| `--z-modal` | 1000 | Modal overlay |
+| `--z-modal-top` | 1100 | Modal stacked on a modal |
+| `--z-popover-top` | 1150 | Popovers opened from inside a modal |
 | `--z-toast` | 1200 | Toasts |
 
-### Motion (Proposed — BACKLOG UI-03)
+### Motion
 
 | Token | Value | Use |
 | --- | --- | --- |
@@ -126,25 +149,27 @@ Fluent 2 ramp, base unit 4px. Use only these values for `padding`, `margin`, and
 | `--motion-base` | 0.14s | Toggles, color/border transitions |
 | `--motion-slow` | 0.2s | Popover/modal enter |
 
-Honor `prefers-reduced-motion: reduce` by removing non-essential transitions.
+Use these in `transition` declarations. A global `prefers-reduced-motion: reduce` block collapses all transitions and animations, so components need no per-rule handling.
 
-### Breakpoints & Layout (Proposed — BACKLOG UI-05 ~ UI-08)
+### Breakpoints & Layout
 
-CSS custom properties cannot be used in media queries, so these are fixed numbers.
+CSS custom properties cannot be used in media queries, so these are fixed numbers. Write them as `(max-width: 671.98px)` and `(max-width: 1055.98px)`; no other breakpoint values.
 
-| Class | Width | Review viewport | Support level |
-| --- | --- | --- | --- |
-| `sm` | < 672px | 375×812 | Read-only view: single-line header with menu, collapsed filters, task list first |
-| `md` | 672–1055px | 768×1024 | Full viewing; secondary toolbar actions in a "more" menu; quick-add in a popover |
-| `lg` | ≥ 1056px | 1280×800 | Full editing; both toolbars on one row each |
+| Class | Width | Review viewport | Today | Target (Proposed — BACKLOG UI-05 ~ UI-07) |
+| --- | --- | --- | --- | --- |
+| `sm` | < 672px | 375×812 | Same rules as `md`; header overlaps, chart barely visible | Read-only view: single-line header with menu, collapsed filters, task list first |
+| `md` | 672–1055px | 768×1024 | Narrow left table, stacked settings nav, 2-column admin grids; toolbars wrap | Secondary toolbar actions in a "more" menu; quick-add in a popover |
+| `lg` | ≥ 1056px | 1280×800 | Full editing; both toolbars on one row each | Unchanged |
 
 Shell layout (Carbon hybrid model): header and toolbars are fluid width × fixed height; the left table is fixed width × fluid height; the chart is fluid in both directions and is the only region that scrolls horizontally. The document itself must never scroll horizontally.
 
-Pointer targets: mouse density follows `--ctrl-h-*`. Under `@media (pointer: coarse)` every interactive target must be at least `44×44px`.
+Pointer targets: mouse density follows `--ctrl-h-*`. Target (Proposed — BACKLOG UI-07): under `@media (pointer: coarse)` every interactive target is at least `44×44px`.
 
-## Component States (Proposed — BACKLOG UI-09)
+## Component States
 
-Not yet audited against the current CSS (`:focus-visible` appears in only 4 rules; `prefers-reduced-motion` is not handled). Target: every interactive control defines all of: rest, hover, `:focus-visible` (2px `--accent` ring, never removed), active/pressed, selected, disabled (reduced opacity, `cursor: not-allowed`, no hover change). Read-only mode uses the disabled treatment for edit controls rather than hiding them, so layout does not shift when Edit Mode toggles.
+Live: a global `:focus-visible` rule gives buttons, links, selects, and `[tabindex]` elements a 2px `--accent` outline; text inputs keep their own border/shadow focus treatment. Do not add `outline: none` without providing an equally visible replacement.
+
+Target (not yet audited per component): every interactive control defines rest, hover, `:focus-visible`, active/pressed, selected, and disabled (reduced opacity, `cursor: not-allowed`, no hover change). Read-only mode uses the disabled treatment for edit controls rather than hiding them, so layout does not shift when Edit Mode toggles.
 
 ## Reference Interaction Patterns
 

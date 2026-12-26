@@ -260,10 +260,25 @@ test('buildTemplatePayload preserves is_milestone, reminders, and custom_fields 
 });
 
 test('milestone CSS layers sit below regular bars while keeping label clickable and clear of multi-day resize handle', () => {
-  // Regular .g-bar base z-index (12) > .g-bar.g-milestone base z-index (11)
-  const barZ = Number(cssSrc.match(/\.g-bar\s*\{[^}]*z-index:\s*(\d+)/)?.[1]);
-  const msZ = Number(cssSrc.match(/\.g-bar\.g-milestone\s*\{[^}]*z-index:\s*(\d+)/)?.[1]);
+  // Layers are design tokens: resolve each rule's `z-index: var(--z-*)` to the token's numeric value.
+  const resolveZ = (ruleRe) => {
+    const token = cssSrc.match(ruleRe)?.[1];
+    assert.ok(token, `Expected a --z-* layer token for ${ruleRe}`);
+    return Number(cssSrc.match(new RegExp(`${token}:\\s*(\\d+)`))?.[1]);
+  };
+  // Regular .g-bar base layer (--z-bar) > .g-bar.g-milestone base layer (--z-milestone)
+  const barZ = resolveZ(/\.g-bar\s*\{[^}]*z-index:\s*var\((--z-[\w-]+)\)/);
+  const msZ = resolveZ(/\.g-bar\.g-milestone\s*\{[^}]*z-index:\s*var\((--z-[\w-]+)\)/);
   assert.ok(barZ > msZ, `Expected .g-bar z-index (${barZ}) > .g-bar.g-milestone z-index (${msZ})`);
+  // Selected / hovered / dragging layers must keep stacking above the resting bar.
+  const layer = (name) => Number(cssSrc.match(new RegExp(`--z-${name}:\\s*(\\d+)`))?.[1]);
+  const order = [
+    'milestone', 'bar', 'group-collapsed', 'milestone-selected', 'bar-hover', 'bar-selected',
+    'bar-handle', 'bar-flash', 'today-line', 'drag', 'popover', 'modal', 'modal-top', 'popover-top', 'toast',
+  ];
+  for (let i = 1; i < order.length; i += 1) {
+    assert.ok(layer(order[i]) > layer(order[i - 1]), `--z-${order[i]} must sit above --z-${order[i - 1]}`);
+  }
 
   // Label remains clickable over empty grid space
   const labelRule = cssSrc.match(/\.g-milestone-label\s*\{([^}]*)\}/)?.[1] || '';
