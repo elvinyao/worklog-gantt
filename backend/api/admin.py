@@ -46,6 +46,7 @@ from backend.domain.schemas import (
     UserCreateRequest,
     UserPatchRequest,
     normalize_chat_handle,
+    normalize_email,
     validate_hex_color,
     validate_role,
 )
@@ -54,9 +55,10 @@ router = APIRouter(prefix="/api", tags=["admin"])
 
 
 @router.get("/users")
-def list_users(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def list_users(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    # E-mail addresses are for administrators (they are only used to deliver reminders).
     with get_connection() as conn:
-        return {"users": fetch_all_users(conn)}
+        return {"users": fetch_all_users(conn, include_email=user.get("role") == "admin")}
 
 
 @router.post("/users")
@@ -73,6 +75,7 @@ def create_user(
     role = validate_role(body.role)
     color = validate_hex_color(body.color)
     chat_handle = normalize_chat_handle(body.chat_handle)
+    email = normalize_email(body.email)
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
@@ -80,11 +83,20 @@ def create_user(
             cur = conn.execute(
                 """
                 INSERT INTO users (
-                    username, display_name, password_hash, role, color, chat_handle, created_at,
+                    username, display_name, password_hash, role, color, chat_handle, email, created_at,
                     must_change_password
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
                 """,
-                (username, display_name, hash_password(body.password), role, color, chat_handle, now_iso),
+                (
+                    username,
+                    display_name,
+                    hash_password(body.password),
+                    role,
+                    color,
+                    chat_handle,
+                    email,
+                    now_iso,
+                ),
             )
             assert cur.lastrowid is not None
             uid = int(cur.lastrowid)
@@ -101,7 +113,7 @@ def create_user(
         except sqlite3.IntegrityError as exc:
             raise AppError(409, "USER_EXISTS", f"Username {username!r} already exists") from exc
         row = conn.execute(
-            "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
+            "SELECT id, username, display_name, role, color, chat_handle, email FROM users WHERE id = ?",
             (uid,),
         ).fetchone()
         return {"user": row_to_user(row)}
@@ -117,7 +129,7 @@ def patch_user(
     fields = body.model_fields_set
     with DB_LOCK, get_connection() as conn:
         row = conn.execute(
-            "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
+            "SELECT id, username, display_name, role, color, chat_handle, email FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         if row is None:
@@ -145,6 +157,9 @@ def patch_user(
         chat_handle = row["chat_handle"] or ""
         if "chat_handle" in fields:
             chat_handle = normalize_chat_handle(body.chat_handle)
+
+        if "email" in fields:
+            conn.execute("UPDATE users SET email = ? WHERE id = ?", (normalize_email(body.email), user_id))
 
         password_changed = "password" in fields and bool(body.password)
         role_changed = role != row["role"]
@@ -186,7 +201,7 @@ def patch_user(
         )
         conn.commit()
         updated = conn.execute(
-            "SELECT id, username, display_name, role, color, chat_handle, must_change_password "
+            "SELECT id, username, display_name, role, color, chat_handle, email, must_change_password "
             "FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()

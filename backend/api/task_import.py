@@ -87,19 +87,32 @@ def _run_import(
     calendar = load_working_calendar()
     now_iso = now_iso_in_tz()
 
+    # Reading and checking the file needs no lock: only users and task types are looked up, and
+    # a huge or hostile file must not hold up everybody else's writes.
+    with get_connection() as conn:
+        users = fetch_all_users(conn)
+        task_types = fetch_all_task_types(conn)
+    parsed = parse_task_csv(
+        data,
+        users=users,
+        task_types=task_types,
+        calendar=calendar,
+        default_owner_id=int(admin["id"]),
+    )
+
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         check_expected_rev(conn, board_id, expected_rev)
-
-        parsed = parse_task_csv(
-            data,
-            users=fetch_all_users(conn),
-            task_types=fetch_all_task_types(conn),
-            calendar=calendar,
-            default_owner_id=int(admin["id"]),
-        )
+        # Someone the file names may have been removed since it was checked.
+        known_users = {int(r[0]) for r in conn.execute("SELECT id FROM users")}
+        known_types = {int(r[0]) for r in conn.execute("SELECT id FROM task_types")}
         rows: list[dict[str, Any]] = parsed["rows"]
-        errors: list[dict[str, Any]] = parsed["errors"]
+        errors: list[dict[str, Any]] = list(parsed["errors"])
+        for row in rows:
+            if row["owner_id"] not in known_users or (
+                row["type_id"] is not None and row["type_id"] not in known_types
+            ):
+                errors.append({"row": row["line"], "message": "owner or task type no longer exists"})
 
         tasks = fetch_all_tasks(conn, board_id)
         created: list[dict[str, Any]] = []
@@ -108,7 +121,8 @@ def _run_import(
             for t in tasks:
                 if t["kind"] == "group":
                     existing_groups.setdefault(t["name"], []).append(t["id"])
-            file_groups: dict[str, str] = {}
+            file_groups: dict[int, str] = {}
+            failed_groups: set[int] = set()
 
             # Top-level rows first, in file order, so a child may be listed before its group.
             for row in (r for r in rows if not r["parent"]):
@@ -117,16 +131,19 @@ def _run_import(
                     item["row_index"], _ = allocate_top_slot(
                         tasks, row["duration_days"], calendar, start_date=row["start"], placement="bottom"
                     )
-                except AppError as exc:
-                    errors.append({"row": row["line"], "message": exc.detail})
+                except (AppError, OverflowError) as exc:
+                    errors.append({"row": row["line"], "message": getattr(exc, "detail", str(exc))})
+                    failed_groups.add(row["line"])
                     continue
                 tasks.append(item)
                 created.append(item)
                 if row["kind"] == "group":
-                    file_groups[row["name"]] = item["id"]
+                    file_groups[row["line"]] = item["id"]
 
             for row in (r for r in rows if r["parent"]):
-                parent_id = file_groups.get(row["parent"])
+                if row["parent_line"] in failed_groups:
+                    continue  # its group already has an error; one message is enough
+                parent_id = file_groups.get(row["parent_line"])
                 if parent_id is None:
                     matches = existing_groups.get(row["parent"], [])
                     if len(matches) != 1:
@@ -144,8 +161,8 @@ def _run_import(
                         start_date=row["start"],
                         placement="pack",
                     )
-                except AppError as exc:
-                    errors.append({"row": row["line"], "message": exc.detail})
+                except (AppError, OverflowError) as exc:
+                    errors.append({"row": row["line"], "message": getattr(exc, "detail", str(exc))})
                     continue
                 tasks.append(item)
                 created.append(item)

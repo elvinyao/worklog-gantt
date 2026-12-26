@@ -5,7 +5,7 @@ import { TASK_CSV_COLUMNS } from '../../core/csv.js';
 import { t, translateError } from '../../core/i18n.js';
 import { el, pushModal } from './shared.js';
 
-export function openCsvImportModal({ onImported, onToast }) {
+export function openCsvImportModal({ onImported, onConflict, onToast }) {
   const overlay = el('div', 'modal-overlay');
   const dialog = el('div', 'modal-dialog modal-md');
 
@@ -80,32 +80,46 @@ export function openCsvImportModal({ onImported, onToast }) {
   // The newest check wins: picking a second file while the first is being checked must not
   // let the first answer enable the button.
   let checkSeq = 0;
-  fileIn.addEventListener('change', async () => {
-    const file = fileIn.files?.[0];
+  let chosen = null;
+  const runCheck = async () => {
     const seq = ++checkSeq;
     importBtn.disabled = true;
     errBox.hidden = true;
     errList.hidden = true;
     status.hidden = true;
-    if (!file) return;
+    if (!chosen) return;
     try {
-      const report = await api.importTasksCsv(file, { dryRun: true });
+      const report = await api.importTasksCsv(chosen, { dryRun: true });
       if (seq === checkSeq) showReport(report);
     } catch (err) {
       if (seq === checkSeq) showFailure(err);
     }
+  };
+  // A browser does not report picking the same file again, and "fix the file, pick it again"
+  // is the normal way through this dialog: forget the selection whenever the picker opens.
+  fileIn.addEventListener('click', () => {
+    fileIn.value = '';
+  });
+  fileIn.addEventListener('change', () => {
+    chosen = fileIn.files?.[0] || null;
+    runCheck();
   });
 
   importBtn.addEventListener('click', async () => {
-    const file = fileIn.files?.[0];
-    if (!file) return;
+    if (!chosen) return;
     importBtn.disabled = true;
     try {
-      const res = await api.importTasksCsv(file, { dryRun: false });
-      onToast?.(t('csvTasksImported',{ count: res.rows }), 'success');
+      const res = await api.importTasksCsv(chosen, { dryRun: false });
+      onToast?.(t('csvTasksImported', { count: res.rows }), 'success');
       close();
       await onImported?.(res);
     } catch (err) {
+      if (err?.error_code === 'BOARD_CONFLICT') {
+        // Someone changed the board meanwhile: load it, then check the file against the new state.
+        await onConflict?.(err);
+        await runCheck();
+        return;
+      }
       showFailure(err);
     }
   });

@@ -3734,6 +3734,25 @@ select.form-select-xs {
 
 .notif-cfg-grid .form-row {
   margin-bottom: 0;
+  min-width: 0;
+}
+
+.notif-cfg-grid-mail {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.notif-channel-sel,
+.notif-channel-add {
+  width: auto;
+  max-width: 200px;
+}
+
+.user-email-in {
+  margin-top: var(--space-4);
+}
+
+.notif-span-2 {
+  grid-column: span 2;
 }
 
 .notif-boards-all {

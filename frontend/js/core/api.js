@@ -294,7 +294,8 @@ export const api = {
     const fd = new FormData();
     fd.append('file', file);
     if (dryRun) fd.append('dry_run', '1');
-    return request('/api/tasks/import-csv', { method: 'POST', body: fd, sendRev: true });
+    // A dry run only reads: it is not tied to the revision this page last saw.
+    return request('/api/tasks/import-csv', { method: 'POST', body: fd, sendRev: !dryRun });
   },
 
   // Holidays (Structured + CSV + Google Sync)
@@ -366,6 +367,10 @@ export const api = {
   // Notifications / Reminders (Admin)
   listNotificationPlugins: () => request('/api/notifications/plugins'),
   listNotificationChannels: () => request('/api/notifications/channels'),
+  createNotificationChannel: (payload) =>
+    request('/api/notifications/channels', { method: 'POST', body: payload }),
+  deleteNotificationChannel: (channelId) =>
+    request(`/api/notifications/channels/${encodeURIComponent(channelId)}`, { method: 'DELETE' }),
   updateNotificationChannel: (channelId, payload) =>
     request(`/api/notifications/channels/${encodeURIComponent(channelId)}`, {
       method: 'PUT',

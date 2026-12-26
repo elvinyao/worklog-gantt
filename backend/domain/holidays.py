@@ -475,11 +475,12 @@ def save_holidays(holidays_raw: Any, path: Path | None = None) -> list[str]:
     target = path or get_holidays_path()
     # A flat list cannot hold a working week: when one is configured, keep the structured form
     # so replacing the holiday list does not silently reset it to Monday-Friday.
-    with contextlib.suppress(Exception):
+    raw_existing: Any = None
+    with contextlib.suppress(OSError, ValueError):  # no file yet, or not JSON: nothing to keep
         raw_existing = json.loads(target.read_text(encoding="utf-8"))
-        if isinstance(raw_existing, dict) and raw_existing.get("work_week") is not None:
-            save_holidays_structured([], company, target)
-            return list(holidays)
+    if isinstance(raw_existing, dict) and raw_existing.get("work_week") is not None:
+        save_holidays_structured([], company, target)
+        return list(holidays)
     with _LOCK:
         _atomic_write_json(target, holidays)
         st = target.stat()

@@ -21,7 +21,7 @@
 FastAPI（backend/main.py：lifespan、安全头/CSP、统一错误、no-cache 静态资源）
   api/      auth, board, boards, admin, backup, recurring, templates, notifications   薄路由
   domain/   scheduler, holidays, jp_holidays, recurring, reminders, schemas    业务规则
-  services/ backup, notifiers/{base,mattermost}                                备份与外部适配器
+  services/ backup, notifiers/{base,mattermost,webhooks,email,markup}                                备份与外部适配器
   core/     config, db（schema + 增量迁移）, errors, auth（会话、限流、RBAC）
         │
 ./data  wbs.db（SQLite WAL）· holidays.json · backups/
@@ -92,7 +92,7 @@ API 分组（均在 `/api` 下）：
 | 备份 | `list`、`run`、`db`、`json`、`files/{name}`、`restore/db`、`restore/json` |
 | 循环任务 | CRUD、`preview`、`materialize` |
 | 模板 | CRUD、`from-group/{id}`、`{id}/apply` |
-| 通知 | `plugins`、`channels`（含 `preview`、`test`）、`run`、`logs` |
+| 通知 | `plugins`、`channels`（增删改，含 `preview`、`test`）、`run`、`logs` |
 | 系统 | `GET health`、`GET version` |
 
 ## 6. 目标 Spec：产品化六个方向
@@ -128,7 +128,7 @@ API 分组（均在 `/api` 下）：
 
 - **语言**：增加英文，三语 key 完全对齐。任务类型名从 `name_ja` / `name_zh` 两列改为不绑定语言的结构（已实现：`name` + `names`）。
 - **假日**：假日来源改为「任意国家/地区的 iCal 源 + CSV」，日本作为预置项之一。法定假日分类过滤规则可配置。
-- **通知**：在现有插件注册表上增加 Slack、Teams、通用 Webhook、SMTP 邮件；摘要格式按插件能力降级（不支持表格的渠道输出列表）。
+- **通知**：在现有插件注册表上增加 Slack、Teams、通用 Webhook、SMTP 邮件；摘要格式按插件能力降级（不支持表格的渠道输出列表）。**已实现（阶段 4）**：渠道可增删（最多 10 个，最后一个不可删）；邮件渠道按负责人分别发送，收件地址取 `users.email`（只对管理员返回），没有地址的负责人跳过；插件声明的密钥字段（SMTP 密码）接口只返回 `<字段>_set`，更新时留空表示不变。
 - **工作周**：每周工作日可配置（默认周一到周五）。已实现：`holidays.json` 的 `work_week`（0 = 周一 … 6 = 周日），`WorkingCalendar.work_week` 与前端 `makeCalendarSet(..., workWeek)` 同步。
 
 ### 6.5 多看板（`B`）

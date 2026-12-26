@@ -50,6 +50,7 @@ export function openAdminModal({
   currentUser,
   board,
   isAdminUser = true,
+  canImportTasks = false,
   initialTab = null,
   uiScale = 'standard',
   onLanguageChange,
@@ -499,6 +500,13 @@ export function openAdminModal({
       hIn.placeholder = t('chatHandlePlaceholder');
       hField.appendChild(hIn);
 
+      const mField = el('label', 'settings-field');
+      mField.appendChild(el('span', 'settings-field-label', t('colEmail')));
+      const mIn = el('input', 'form-input form-input-sm');
+      mIn.type = 'email';
+      mIn.placeholder = t('emailPlaceholder');
+      mField.appendChild(mIn);
+
       const rField = el('label', 'settings-field');
       rField.appendChild(el('span', 'settings-field-label', t('colRole')));
       const rSel = el('select', 'form-select form-select-sm');
@@ -540,6 +548,7 @@ export function openAdminModal({
             username: uIn.value.trim(),
             display_name: dIn.value.trim(),
             chat_handle: hIn.value.trim().replace(/^@+/, ''),
+            email: mIn.value.trim(),
             password: pIn.value,
             role: rSel.value,
             color: cIn.value,
@@ -588,7 +597,14 @@ export function openAdminModal({
       const handleIn = el('input', 'form-input form-input-sm mono');
       handleIn.value = u.chat_handle || '';
       handleIn.placeholder = t('chatHandlePlaceholder');
-      tdHandle.appendChild(handleIn);
+      handleIn.setAttribute('aria-label', t('chatHandlePlaceholder'));
+      // Chat handle and e-mail share one column: both are only "where reminders reach this person".
+      const emailIn = el('input', 'form-input form-input-sm user-email-in');
+      emailIn.type = 'email';
+      emailIn.value = u.email || '';
+      emailIn.placeholder = t('emailPlaceholder');
+      emailIn.setAttribute('aria-label', t('colEmail'));
+      tdHandle.append(handleIn, emailIn);
 
       const tdColor = el('td');
       const colorIn = el('input', 'color-input');
@@ -620,6 +636,7 @@ export function openAdminModal({
         const payload = {
           display_name: nameIn.value.trim(),
           chat_handle: handleIn.value.trim().replace(/^@+/, ''),
+          email: emailIn.value.trim(),
           color: colorIn.value,
           role: roleSel.value,
         };
@@ -1404,16 +1421,28 @@ export function openAdminModal({
     tabContent.appendChild(wrap);
   }
 
-  // --- Tab 6: Notifications / Reminders (Mattermost Webhook Plugin) ---
+  // --- Tab 6: Notifications / Reminders (one channel per destination: chat webhook or e-mail) ---
+  let selectedChannelId = null;
+  const WEBHOOK_PLACEHOLDERS = {
+    mattermost: 'https://mattermost.example.com/hooks/...',
+    slack: 'https://hooks.slack.com/services/...',
+    teams: 'https://...webhook.office.com/... / https://...logic.azure.com/...',
+    webhook: 'https://example.com/hook',
+  };
   async function renderNotificationsTab() {
     let channels = [];
     let logs = [];
     let notifBoards = [];
+    let chRes;
+    let logRes;
+    let boardRes;
+    let pluginRes = {};
     try {
-      const [chRes, logRes, boardRes] = await Promise.all([
+      [chRes, logRes, boardRes, pluginRes] = await Promise.all([
         api.listNotificationChannels(),
         api.listNotificationLogs(),
         api.listBoards(),
+        api.listNotificationPlugins(),
       ]);
       channels = chRes.channels || [];
       logs = logRes.logs || [];
@@ -1423,7 +1452,8 @@ export function openAdminModal({
       return;
     }
 
-    const ch = channels[0] || {
+    const plugins = pluginRes.plugins || [];
+    const ch = channels.find((c) => c.id === selectedChannelId) || channels[0] || {
       id: 'default_mattermost',
       plugin_type: 'mattermost',
       name: 'Mattermost',
@@ -1442,7 +1472,49 @@ export function openAdminModal({
     // Top bar: Plugin badge, global enable toggle, Test, Check Now, Save
     const topBar = el('div', 'holidays-top-bar');
     const leftCtl = el('div', 'holidays-top-actions');
-    leftCtl.appendChild(el('span', 'badge badge-neutral', ch.name || 'Mattermost'));
+    const pluginLabel = (type) => plugins.find((p) => p.plugin_type === type)?.display_name || type;
+    const isEmail = ch.plugin_type === 'email';
+    const isMattermost = ch.plugin_type === 'mattermost';
+
+    // Which channel is being edited, plus add / delete. One channel = one destination.
+    const chSel = el('select', 'form-select form-select-sm notif-channel-sel');
+    chSel.setAttribute('aria-label', t('notifChannelPick'));
+    for (const c of channels) {
+      const kind = pluginLabel(c.plugin_type);
+      const opt = el('option', null, c.name === kind ? c.name : `${c.name} (${kind})`);
+      opt.value = c.id;
+      chSel.appendChild(opt);
+    }
+    chSel.value = ch.id;
+    chSel.addEventListener('change', () => {
+      selectedChannelId = chSel.value;
+      renderActiveTab();
+    });
+    const addSel = el('select', 'form-select form-select-sm notif-channel-add');
+    addSel.setAttribute('aria-label', t('notifChannelAdd'));
+    const addHead = el('option', null, t('notifChannelAdd'));
+    addHead.value = '';
+    addSel.appendChild(addHead);
+    for (const p of plugins) {
+      const opt = el('option', null, p.display_name);
+      opt.value = p.plugin_type;
+      addSel.appendChild(opt);
+    }
+    addSel.addEventListener('change', async () => {
+      const type = addSel.value;
+      if (!type) return;
+      setErr(null);
+      try {
+        // A new channel writes in the language its creator is reading.
+        const res = await api.createNotificationChannel({ plugin_type: type, language: getLang() });
+        selectedChannelId = res.channel.id;
+        await renderActiveTab();
+      } catch (err) {
+        addSel.value = '';
+        setErr(err);
+      }
+    });
+    leftCtl.append(chSel, addSel);
 
     const enLabel = el('label', 'tb-check');
     const enChk = el('input');
@@ -1458,20 +1530,91 @@ export function openAdminModal({
     runBtn.type = 'button';
     const saveBtn = el('button', 'btn btn-sm btn-primary', t('saveBtn'));
     saveBtn.type = 'submit';
-    rightCtl.append(testBtn, runBtn, saveBtn);
+    const delBtn = el('button', 'btn btn-sm btn-danger-outline', t('deleteBtn'));
+    delBtn.type = 'button';
+    delBtn.hidden = channels.length <= 1;
+    delBtn.addEventListener('click', async () => {
+      const ok = await openConfirmModal({
+        message: t('notifChannelDeleteMsg', { name: ch.name }),
+        danger: true,
+      });
+      if (!ok) return;
+      setErr(null);
+      try {
+        await api.deleteNotificationChannel(ch.id);
+        selectedChannelId = null;
+        await renderActiveTab();
+      } catch (err) {
+        setErr(err);
+      }
+    });
+    rightCtl.append(delBtn, testBtn, runBtn, saveBtn);
     topBar.append(leftCtl, rightCtl);
     form.appendChild(topBar);
 
     // Config Grid
     const cfgGrid = el('div', 'notif-cfg-grid');
 
-    const whRow = el('div', 'form-row notif-wh-col');
-    whRow.appendChild(el('label', 'form-label', t('notifWebhookUrl')));
+    const mkField = (labelText, input, rowClass = '') => {
+      const row = el('div', `form-row ${rowClass}`.trim());
+      const label = el('label', 'form-label', labelText);
+      row.append(label, input);
+      input.setAttribute('aria-label', labelText);
+      return row;
+    };
+
+    const nameIn = el('input', 'form-input form-input-sm');
+    nameIn.value = ch.name || '';
+    nameIn.maxLength = 60;
+    const nameRow = mkField(t('notifChannelName'), nameIn);
+
     const whIn = el('input', 'form-input form-input-sm mono');
     whIn.type = 'url';
-    whIn.placeholder = 'https://mattermost.example.com/hooks/...';
+    whIn.placeholder = WEBHOOK_PLACEHOLDERS[ch.plugin_type] || 'https://';
     whIn.value = cfg.webhook_url || '';
-    whRow.appendChild(whIn);
+    const whRow = mkField(t('notifWebhookUrl'), whIn, 'notif-wh-col');
+
+    // E-mail: the SMTP server that sends, and who the mail is from. Each owner gets their own
+    // message at the address set under Users; the stored password never comes back here.
+    const hostIn = el('input', 'form-input form-input-sm mono');
+    hostIn.value = cfg.smtp_host || '';
+    hostIn.placeholder = 'smtp.example.com';
+    const portIn = el('input', 'form-input form-input-sm mono');
+    portIn.type = 'number';
+    portIn.min = '1';
+    portIn.max = '65535';
+    portIn.value = cfg.smtp_port ? String(cfg.smtp_port) : '';
+    const secSel = el('select', 'form-select form-select-sm');
+    for (const [value, label] of [
+      ['starttls', 'STARTTLS'],
+      ['ssl', 'SSL / TLS'],
+      ['none', t('notifSmtpSecurityNone')],
+    ]) {
+      const opt = el('option', null, label);
+      opt.value = value;
+      secSel.appendChild(opt);
+    }
+    secSel.value = cfg.smtp_security || 'starttls';
+    // The port follows the security mode until someone types one.
+    const SMTP_PORTS = { starttls: 587, ssl: 465, none: 25 };
+    secSel.addEventListener('change', () => {
+      if (Object.values(SMTP_PORTS).includes(Number(portIn.value)) || !portIn.value) {
+        portIn.value = String(SMTP_PORTS[secSel.value]);
+      }
+    });
+    const smtpUserIn = el('input', 'form-input form-input-sm mono');
+    smtpUserIn.value = cfg.smtp_username || '';
+    smtpUserIn.autocomplete = 'off';
+    const smtpPwIn = el('input', 'form-input form-input-sm mono');
+    smtpPwIn.type = 'password';
+    smtpPwIn.autocomplete = 'new-password';
+    smtpPwIn.placeholder = cfg.smtp_password_set ? t('notifSmtpPasswordKept') : '';
+    const fromIn = el('input', 'form-input form-input-sm');
+    fromIn.type = 'email';
+    fromIn.value = cfg.from_address || '';
+    fromIn.placeholder = 'wbs@example.com';
+    const fromNameIn = el('input', 'form-input form-input-sm');
+    fromNameIn.value = cfg.from_name || '';
 
     const timeRow = el('div', 'form-row');
     timeRow.appendChild(el('label', 'form-label', t('notifScheduleTime')));
@@ -1504,8 +1647,28 @@ export function openAdminModal({
     langSel.value = LANGUAGES.some((l) => l.code === cfg.language) ? cfg.language : 'ja';
     langRow.appendChild(langSel);
 
-    cfgGrid.append(whRow, timeRow, chanRow, userRow, langRow);
+    if (isEmail) {
+      cfgGrid.classList.add('notif-cfg-grid-mail');
+      cfgGrid.append(
+        nameRow,
+        timeRow,
+        langRow,
+        mkField(t('notifSmtpHost'), hostIn),
+        mkField(t('notifSmtpSecurity'), secSel),
+        mkField(t('notifSmtpPort'), portIn),
+        mkField(t('notifSmtpUsername'), smtpUserIn),
+        mkField(t('notifSmtpPassword'), smtpPwIn),
+        mkField(t('notifFromAddress'), fromIn),
+        mkField(t('notifFromName'), fromNameIn)
+      );
+    } else if (isMattermost) {
+      nameRow.classList.add('notif-span-2');
+      cfgGrid.append(whRow, timeRow, chanRow, userRow, langRow, nameRow);
+    } else {
+      cfgGrid.append(whRow, timeRow, langRow, nameRow);
+    }
     form.appendChild(cfgGrid);
+    if (isEmail) form.appendChild(el('p', 'admin-help', t('notifEmailHelp')));
 
     // Trigger Events
     const evSet = new Set(ch.events || []);
@@ -1641,7 +1804,24 @@ export function openAdminModal({
       for (const item of [evEndToday, evBeforeEnd, evOverdue, evStartToday]) {
         if (item.chk.checked) events.push(item.chk.dataset.eventKey);
       }
+      const pluginConfig = isEmail
+        ? {
+            smtp_host: hostIn.value.trim(),
+            smtp_port: portIn.value.trim() ? Number(portIn.value) : null,
+            smtp_security: secSel.value,
+            smtp_username: smtpUserIn.value.trim(),
+            // Empty = keep the stored password; it is cleared together with the user name.
+            smtp_password: smtpPwIn.value,
+            smtp_password_clear: !smtpUserIn.value.trim() && !smtpPwIn.value,
+            from_address: fromIn.value.trim(),
+            from_name: fromNameIn.value.trim(),
+          }
+        : {
+            webhook_url: whIn.value.trim(),
+            ...(isMattermost ? { channel: chanIn.value.trim(), username: userIn.value.trim() } : {}),
+          };
       return {
+        name: nameIn.value.trim() || ch.name,
         enabled: enChk.checked,
         schedule_time: timeIn.value || '09:00',
         days_before_end: Math.max(1, Math.min(30, parseInt(evBeforeEnd.daysIn.value, 10) || 1)),
@@ -1649,9 +1829,7 @@ export function openAdminModal({
         template_text: tplArea.value,
         config: {
           ...cfg,
-          webhook_url: whIn.value.trim(),
-          channel: chanIn.value.trim(),
-          username: userIn.value.trim(),
+          ...pluginConfig,
           language: langSel.value,
           board_url: cfg.board_url || window.location.origin,
           board_ids: boardChecks.filter((c) => c.checked).map((c) => Number(c.dataset.boardId)),
@@ -1888,10 +2066,16 @@ export function openAdminModal({
     const importCsvBtn = el('button', 'btn btn-sm btn-secondary', t('csvImportOpen'));
     importCsvBtn.type = 'button';
     importCsvBtn.addEventListener('click', () => {
-      openCsvImportModal({ onImported: () => onBoardChanged?.(), onToast });
+      openCsvImportModal({
+        onImported: () => onBoardChanged?.(),
+        onConflict: () => onBoardChanged?.(),
+        onToast,
+      });
     });
 
-    btnRow.append(dlDb, dlJson, runBtn, importCsvBtn);
+    btnRow.append(dlDb, dlJson, runBtn);
+    // Not on a phone, on an archived board or while a snapshot is shown: the board is read-only there.
+    if (canImportTasks) btnRow.appendChild(importCsvBtn);
     dlCard.appendChild(btnRow);
     wrap.appendChild(dlCard);
 

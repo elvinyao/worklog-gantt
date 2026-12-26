@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Request
@@ -15,13 +16,16 @@ from backend.core.db import (
     fetch_all_users,
     get_connection,
     record_audit_log,
+    redact_channel_secrets,
     row_to_notification_channel,
     row_to_notification_log,
 )
 from backend.core.errors import AppError
 from backend.domain.holidays import load_working_calendar
 from backend.domain.reminders import (
+    DEFAULT_REMINDER_TEMPLATE,
     VALID_REMINDER_EVENTS_SET,
+    digest_subject,
     normalize_channel_board_ids,
     normalize_reminder_language,
     render_daily_digest,
@@ -30,11 +34,12 @@ from backend.domain.reminders import (
 )
 from backend.domain.scheduler import HolidaySpec, end_date, next_working_day, parse_date
 from backend.domain.schemas import (
+    NotificationChannelCreateRequest,
     NotificationChannelUpdateRequest,
     NotificationPreviewRequest,
     NotificationTestRequest,
 )
-from backend.services.notifiers import get_notifier, list_plugins
+from backend.services.notifiers import NOTIFIER_REGISTRY, get_notifier, list_plugins
 
 
 def _channel_tasks(conn: Any, channel: dict[str, Any]) -> list[dict[str, Any]]:
@@ -48,6 +53,18 @@ def _channel_tasks(conn: Any, channel: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
+
+MAX_NOTIFICATION_CHANNELS = 10
+MAX_CHANNEL_NAME_LEN = 60
+
+
+def _public_channel(row: Any) -> dict[str, Any]:
+    """A channel as the browser gets it: stored secrets (the SMTP password) are never sent back."""
+    channel = row_to_notification_channel(row)
+    # A restored backup may hold a channel of a plugin this release does not have: list it anyway.
+    plugin = NOTIFIER_REGISTRY.get(channel["plugin_type"])
+    return redact_channel_secrets(channel, plugin.secret_fields if plugin else ())
+
 
 _HHMM_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 
@@ -106,7 +123,94 @@ def get_plugins(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, An
 def list_channels(_admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
     with get_connection() as conn:
         rows = conn.execute("SELECT * FROM notification_channels ORDER BY id ASC").fetchall()
-        return {"channels": [row_to_notification_channel(r) for r in rows]}
+        return {"channels": [_public_channel(r) for r in rows]}
+
+
+@router.post("/channels", status_code=201)
+def create_channel(
+    request: Request,
+    body: NotificationChannelCreateRequest,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, Any]:
+    plugin = get_notifier(str(body.plugin_type or "").strip())
+    name = (body.name or "").strip() or plugin.display_name
+    if len(name) > MAX_CHANNEL_NAME_LEN:
+        raise AppError(
+            400,
+            "INVALID_NOTIFICATION_CONFIG",
+            f"Channel name is limited to {MAX_CHANNEL_NAME_LEN} characters",
+        )
+    channel_id = f"ch_{uuid.uuid4().hex[:12]}"
+    config = plugin.validate_config({"language": normalize_reminder_language(body.language)})
+    config["board_ids"] = []
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        count = conn.execute("SELECT COUNT(*) FROM notification_channels").fetchone()[0]
+        if count >= MAX_NOTIFICATION_CHANNELS:
+            raise AppError(
+                400,
+                "CHANNEL_LIMIT",
+                f"At most {MAX_NOTIFICATION_CHANNELS} notification channels can be configured",
+            )
+        conn.execute(
+            """
+            INSERT INTO notification_channels (
+                id, plugin_type, name, enabled, config_json, schedule_time,
+                days_before_end, events_json, template_text, updated_at
+            ) VALUES (?, ?, ?, 0, ?, ?, 1, ?, ?, ?)
+            """,
+            (
+                channel_id,
+                plugin.plugin_type,
+                name,
+                json.dumps(config, ensure_ascii=False),
+                "09:00",
+                json.dumps(["end_today", "before_end", "overdue"]),
+                DEFAULT_REMINDER_TEMPLATE,
+                now_iso_in_tz(),
+            ),
+        )
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "create_notification_channel",
+            target_id=channel_id,
+            target_name=name,
+            detail={"plugin_type": plugin.plugin_type},
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM notification_channels WHERE id = ?", (channel_id,)).fetchone()
+        return {"channel": _public_channel(row)}
+
+
+@router.delete("/channels/{channel_id}")
+def delete_channel(
+    channel_id: str,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict[str, bool]:
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT * FROM notification_channels WHERE id = ?", (channel_id,)).fetchone()
+        if row is None:
+            raise AppError(404, "NOT_FOUND", f"Notification channel {channel_id} not found")
+        if conn.execute("SELECT COUNT(*) FROM notification_channels").fetchone()[0] <= 1:
+            raise AppError(400, "LAST_CHANNEL", "The last notification channel cannot be deleted; disable it")
+        conn.execute("DELETE FROM notification_channels WHERE id = ?", (channel_id,))
+        # The delivery history of a removed channel goes with it (it is keyed by channel id).
+        conn.execute("DELETE FROM notification_logs WHERE channel_id = ?", (channel_id,))
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "delete_notification_channel",
+            target_id=channel_id,
+            target_name=row["name"],
+            detail={"plugin_type": row["plugin_type"]},
+        )
+        conn.commit()
+    return {"ok": True}
 
 
 @router.put("/channels/{channel_id}")
@@ -134,6 +238,12 @@ def update_channel(
             name = body.name.strip()
             if not name:
                 raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "Channel name cannot be empty")
+            if len(name) > MAX_CHANNEL_NAME_LEN:
+                raise AppError(
+                    400,
+                    "INVALID_NOTIFICATION_CONFIG",
+                    f"Channel name is limited to {MAX_CHANNEL_NAME_LEN} characters",
+                )
 
         enabled = current["enabled"]
         if "enabled" in fields and body.enabled is not None:
@@ -183,7 +293,16 @@ def update_channel(
         if "config" in fields and body.config is not None:
             if not isinstance(body.config, dict):
                 raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "config must be an object")
-            merged_config.update(body.config)
+            incoming = dict(body.config)
+            for key in plugin.secret_fields:
+                # The browser never holds a stored secret: an empty value means "unchanged".
+                # `<key>_clear: true` removes it.
+                if incoming.pop(f"{key}_clear", False) is True:
+                    incoming[key] = ""
+                elif not incoming.get(key):
+                    incoming.pop(key, None)
+                incoming.pop(f"{key}_set", None)
+            merged_config.update(incoming)
         validated_config = plugin.validate_config(merged_config, require_complete=enabled)
         # Which boards the channel reports on is the same for every plugin, so it is kept here
         # rather than in each plugin's own validation. Empty = every active board.
@@ -237,7 +356,7 @@ def update_channel(
             "SELECT * FROM notification_channels WHERE id = ?",
             (channel_id,),
         ).fetchone()
-        return {"channel": row_to_notification_channel(updated)}
+        return {"channel": _public_channel(updated)}
 
 
 @router.post("/channels/{channel_id}/preview")
@@ -330,7 +449,26 @@ def test_channel(
     )
 
     try:
-        ok, err = plugin.send(rendered, validated_config)
+        if plugin.per_owner:
+            # A test of a per-owner channel goes to the administrator who pressed the button.
+            with get_connection() as conn:
+                me = conn.execute("SELECT email FROM users WHERE id = ?", (admin["id"],)).fetchone()
+            my_email = (me["email"] if me else "") or ""
+            if not my_email:
+                raise AppError(
+                    400,
+                    "EMAIL_REQUIRED",
+                    "Set an e-mail address on your own account first: the test message is sent to you",
+                )
+            lang = normalize_reminder_language(validated_config.get("language"))
+            subject = digest_subject(lang, today_in_tz().isoformat())
+            ok, err = plugin.send_to(
+                [{"to": my_email, "subject": subject, "text": rendered}], validated_config
+            )[0]
+        else:
+            ok, err = plugin.send(rendered, validated_config)
+    except AppError:
+        raise
     except Exception as exc:
         ok, err = False, str(exc)
     with DB_LOCK, get_connection() as conn:

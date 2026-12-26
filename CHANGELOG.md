@@ -4,7 +4,7 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 ## [Unreleased]
 
-**Upgrade note**: the database schema moves from version 1 to 3 (multiple boards, task type names). The first start writes `backups/pre-upgrade-s1-to-s3-*.db`, turns each task type's Japanese / Chinese name pair into one name plus per-language names (nothing is lost; `GET /api/task-types` now returns `name` and `names` instead of `name_ja` / `name_zh`, which are still accepted on write), and puts all existing tasks, snapshots and recurring rules on the default board "Main"; existing links keep working. JSON exports are now `format_version: 3`; files exported by 0.2.0 and earlier still restore (into the default board), but a v3 file cannot be restored on 0.2.0.
+**Upgrade note**: the database schema moves from version 1 to 4 (multiple boards, task type names, user e-mail addresses). The first start writes `backups/pre-upgrade-s1-to-s4-*.db`, turns each task type's Japanese / Chinese name pair into one name plus per-language names (nothing is lost; `GET /api/task-types` now returns `name` and `names` instead of `name_ja` / `name_zh`, which are still accepted on write), and puts all existing tasks, snapshots and recurring rules on the default board "Main"; existing links keep working. JSON exports are now `format_version: 3`; files exported by 0.2.0 and earlier still restore (into the default board), but a v3 file cannot be restored on 0.2.0.
 
 ### Added
 - Multiple boards in one instance: a board selector in the header, with create / rename / archive for administrators. Each board has its own tasks, archive, snapshots, recurring rules and revision; users, task types, holidays, templates and notification channels stay shared. `?board=<id>` selects a board; no parameter opens the default board.
@@ -19,6 +19,8 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 - Configurable working week (Settings → Holidays → Working days). Monday to Friday stays the default; "hide weekends" hides whichever weekdays are not worked.
 - Task types have one name plus optional names per interface language, so the English interface shows English type names (the four built-in types get them on upgrade).
+- Notification channels for Slack, Microsoft Teams and any JSON webhook, next to Mattermost. Up to 10 channels can be added and removed in Settings → Notifications; the digest is rewritten for what each service can display (tables become lists).
+- E-mail reminders over SMTP: each task owner gets one message with only their own tasks, at the address set for them under Settings → Users. The SMTP password is stored on the server and never shown again.
 - Report dialog: a CSV task list (opens in Excel, with spreadsheet formulas neutralised) and a "Print / PDF" button with a landscape print layout that shows the whole chart height without toolbars.
 - Import tasks from a CSV file (empty-board prompt and Settings → Backup), for the board that is open. Same columns as the CSV export; only `name` and `start_date` are required. The file is checked first and imported all-or-nothing; UTF-8 and Shift_JIS files are read.
 

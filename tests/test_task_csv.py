@@ -132,8 +132,88 @@ def test_import_is_all_or_nothing_and_reports_rows(admin_client: TestClient):
     orphan = _upload(admin_client, "name,start_date,parent\nChild,2027-06-07,Ghost\n", board=board)
     assert_error_code(orphan, "INVALID_CSV", 400)
     assert "was not found" in orphan.json()["errors"][0]["message"]
-    dup = _upload(admin_client, "kind,name,start_date\ngroup,G,2027-06-07\ngroup,G,2027-06-08\n", board=board)
-    assert "already on row 2" in dup.json()["errors"][0]["message"]
+
+
+def test_import_edge_cases_found_in_review(admin_client: TestClient):
+    board = _new_board(admin_client)
+
+    # Numbers and dates that used to crash or slip through, with the row number a spreadsheet
+    # shows (the blank line counts).
+    bad = _upload(
+        admin_client,
+        "name,start_date,end_date,duration_days,progress\n"
+        "A,2027-06-07,,inf,\n"
+        "\n"
+        "B,2027-06-07,,2,1e999\n"
+        "C,27/6/7,,,\n"
+        "D,2027-06-07,2199-12-31,,\n"
+        "E,2027-06-07,,2.5,\n",
+        dry_run=True,
+        board=board,
+    )
+    assert bad.status_code == 200, bad.text
+    assert [e["row"] for e in bad.json()["errors"]] == [2, 4, 5, 6, 7]
+    assert "start_date must be" in bad.json()["errors"][2]["message"]
+    assert "longer than" in bad.json()["errors"][3]["message"]
+
+    # A milestone written on a weekend (start = end = Saturday) is one working day on Monday.
+    ok = _upload(admin_client, "name,start_date,end_date\nWeekend,2027-06-12,2027-06-13\n", board=board)
+    assert ok.status_code == 200, ok.text
+    weekend = admin_client.get(f"/api/board?board={board}").json()["tasks"][0]
+    assert (weekend["start_date"], weekend["duration_days"]) == ("2027-06-14", 1)
+
+    # Two groups with one name: each child goes to the group written above it.
+    twins = _upload(
+        admin_client,
+        "kind,parent,name,start_date,duration_days\n"
+        "group,,Sprint,2027-07-05,5\n"
+        "task,Sprint,First half,2027-07-05,2\n"
+        "group,,Sprint,2027-07-12,5\n"
+        "task,Sprint,Second half,2027-07-12,2\n",
+        board=board,
+    )
+    assert twins.status_code == 200, twins.text
+    tasks = admin_client.get(f"/api/board?board={board}").json()["tasks"]
+    by_id = {t["id"]: t for t in tasks}
+    first = next(t for t in tasks if t["name"] == "First half")
+    second = next(t for t in tasks if t["name"] == "Second half")
+    assert first["parent_id"] != second["parent_id"]
+    assert by_id[first["parent_id"]]["start_date"] == "2027-07-05"
+    assert by_id[second["parent_id"]]["start_date"] == "2027-07-12"
+    # ...and now the board holds two groups called Sprint, so a bare reference is ambiguous.
+    vague = _upload(admin_client, "name,start_date,parent\nX,2027-07-06,Sprint\n", board=board)
+    assert "more than once" in vague.json()["errors"][0]["message"]
+
+    # The export writes usernames and type names: they win over a display name or translation
+    # of someone / something else that reads the same.
+    made = admin_client.post(
+        "/api/users",
+        json={"username": "zed", "display_name": "member_a", "password": "longenough1"},
+    )
+    assert made.status_code == 200, made.text
+    clash = _upload(admin_client, "name,start_date,owner\nMine,2027-08-02,member_a\n", board=board)
+    assert clash.status_code == 200, clash.text
+    state = admin_client.get(f"/api/board?board={board}").json()
+    owner = next(t for t in state["tasks"] if t["name"] == "Mine")["owner_id"]
+    assert {u["id"]: u["username"] for u in state["users"]}[owner] == "member_a"
+
+    # Wrong delimiter and repeated columns are named instead of a bare "missing column".
+    semi = _upload(admin_client, "name;start_date\nX;2027-06-07\n", board=board)
+    assert "comma-separated" in semi.json()["detail"]
+    twice = _upload(admin_client, "name,name,start_date\nX,Y,2027-06-07\n", board=board)
+    assert "more than once" in twice.json()["detail"]
+
+    # A dry run reads only: a stale revision does not refuse it, the real import does.
+    rev = admin_client.get(f"/api/board?board={board}").json()["board_rev"]
+    files = {"file": ("t.csv", b"name,start_date\nZ,2027-06-07\n", "text/csv")}
+    url = f"/api/tasks/import-csv?board={board}"
+    assert_error_code(
+        admin_client.post(url, files=files, headers={"X-Board-Rev": str(rev + 3)}), "BOARD_CONFLICT", 409
+    )
+
+    # Oversized uploads are refused before parsing.
+    big = b"name,start_date\n" + b"x" * (5 * 1024 * 1024 + 10)
+    assert _upload(admin_client, big, board=board).status_code == 413
 
 
 def test_import_file_level_refusals(admin_client: TestClient, user_client: TestClient):

@@ -57,6 +57,25 @@ def normalize_chat_handle(value: Any) -> str:
     return value.strip().lstrip("@").strip()
 
 
+MAX_EMAIL_LEN = 254
+# Deliberately loose: one @, no spaces, separators or control characters.
+_EMAIL_RE = re.compile(r"^[^@\s<>,;:\"\\\x00-\x1f]+@[^@\s<>,;:\"\\\x00-\x1f]+$")
+
+
+def normalize_email(value: Any, *, field: str = "email") -> str:
+    """'' or a syntactically usable address; anything else is `400 INVALID_INPUT`."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise AppError(400, "INVALID_INPUT", f"{field} must be a string")
+    email = value.strip()
+    if not email:
+        return ""
+    if len(email) > MAX_EMAIL_LEN or not _EMAIL_RE.match(email):
+        raise AppError(400, "INVALID_INPUT", f"{field} is not a valid e-mail address")
+    return email
+
+
 def _validate_select_options(raw_options: Any, field_idx: int) -> list[dict[str, str]]:
     if raw_options is None:
         return []
@@ -317,6 +336,7 @@ class UserCreateRequest(BaseModel):
     role: str = "user"
     color: str = "#0e9bd8"
     chat_handle: str = ""
+    email: str = ""
 
 
 class UserPatchRequest(BaseModel):
@@ -325,6 +345,7 @@ class UserPatchRequest(BaseModel):
     color: str | None = None
     password: str | None = None
     chat_handle: str | None = None
+    email: str | None = None
 
 
 class BoardCreateRequest(BaseModel):
@@ -442,6 +463,12 @@ class NotificationChannelUpdateRequest(BaseModel):
     days_before_end: Any = None
     events: Any = None
     template_text: str | None = None
+
+
+class NotificationChannelCreateRequest(BaseModel):
+    plugin_type: str
+    name: str = ""
+    language: str | None = None
 
 
 class NotificationPreviewRequest(BaseModel):

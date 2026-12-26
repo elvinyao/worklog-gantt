@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('admin', 'user')),
     color TEXT NOT NULL,
     chat_handle TEXT NOT NULL DEFAULT '',
+    email TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 
@@ -239,7 +240,7 @@ def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
 # Bump whenever `run_migrations()` changes the stored shape (new table, column, index, or data
 # rewrite). An existing database below this number gets a `pre-upgrade-*` backup before migrating;
 # one above it was written by a newer release and is refused (no silent downgrade).
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # The board every pre-multi-board database is migrated into; requests without a board land here.
 DEFAULT_BOARD_ID = 1
@@ -306,6 +307,8 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN chat_handle TEXT NOT NULL DEFAULT ''")
     if "must_change_password" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+    if "email" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
 
     task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
     if "progress" not in task_cols:
@@ -504,6 +507,16 @@ def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
 
 
 def row_to_user(row: sqlite3.Row) -> dict[str, Any]:
+    """`email` is present only when the query selected it: administrators' views do, the board's
+    user list (which every member reads) does not."""
+    keys = row.keys()
+    user = _row_to_user_base(row)
+    if "email" in keys:
+        user["email"] = row["email"] or ""
+    return user
+
+
+def _row_to_user_base(row: sqlite3.Row) -> dict[str, Any]:
     keys = row.keys()
     return {
         "id": int(row["id"]),
@@ -730,6 +743,17 @@ def row_to_recurring_rule(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def redact_channel_secrets(channel: dict[str, Any], secret_fields: tuple[str, ...]) -> dict[str, Any]:
+    """A copy for the browser: each secret config value becomes '' plus a `<key>_set` flag."""
+    if not secret_fields:
+        return channel
+    config = dict(channel.get("config") or {})
+    for key in secret_fields:
+        config[f"{key}_set"] = bool(config.get(key))
+        config[key] = ""
+    return {**channel, "config": config}
+
+
 def row_to_notification_channel(row: sqlite3.Row) -> dict[str, Any]:
     try:
         cfg = json.loads(row["config_json"]) if row["config_json"] else {}
@@ -910,10 +934,9 @@ def compute_group_progress(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return tasks
 
 
-def fetch_all_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        "SELECT id, username, display_name, role, color, chat_handle FROM users ORDER BY id ASC"
-    ).fetchall()
+def fetch_all_users(conn: sqlite3.Connection, *, include_email: bool = False) -> list[dict[str, Any]]:
+    cols = "id, username, display_name, role, color, chat_handle" + (", email" if include_email else "")
+    rows = conn.execute(f"SELECT {cols} FROM users ORDER BY id ASC").fetchall()
     return [row_to_user(r) for r in rows]
 
 

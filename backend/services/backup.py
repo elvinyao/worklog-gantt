@@ -292,12 +292,13 @@ def export_full_json() -> dict[str, Any]:
                 "role": r["role"],
                 "color": r["color"],
                 "chat_handle": r["chat_handle"] or "",
+                "email": r["email"] or "",
                 "must_change_password": bool(r["must_change_password"]),
                 "created_at": r["created_at"],
             }
             for r in conn.execute(
                 """
-                SELECT id, username, display_name, password_hash, role, color, chat_handle,
+                SELECT id, username, display_name, password_hash, role, color, chat_handle, email,
                        must_change_password, created_at
                 FROM users
                 ORDER BY id ASC
@@ -843,8 +844,8 @@ def restore_json_payload(
                         """
                         INSERT INTO users (
                             id, username, display_name, password_hash, role, color, chat_handle,
-                            must_change_password, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            email, must_change_password, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             int(u["id"]),
@@ -854,6 +855,7 @@ def restore_json_payload(
                             str(u["role"]),
                             str(u["color"]),
                             str(u.get("chat_handle") or "").strip().lstrip("@"),
+                            str(u.get("email") or "").strip()[:254],
                             1 if u.get("must_change_password") is True else 0,
                             str(u.get("created_at") or now_iso),
                         ),

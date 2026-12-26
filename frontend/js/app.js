@@ -226,6 +226,12 @@ function isBoardArchived() {
   return state.board.board?.archived === true;
 }
 
+// CSV import adds tasks, so it follows the same limits as editing (but not the edit switch:
+// it is also offered on an empty board before anyone turned editing on).
+function canImportTasks() {
+  return isAdmin() && state.activeSnapshot === null && !isBoardArchived() && !isCompactViewport();
+}
+
 // ---------------------------------------------------------------------------
 // Boards: `?board=<id>` picks one; no parameter means the default board
 // ---------------------------------------------------------------------------
@@ -1095,6 +1101,7 @@ function renderAll() {
   syncGanttData();
   // Empty-board entry points create or restore data, so only administrators on the live board see them.
   $('gantt-empty-actions').hidden = !(isAdmin() && state.activeSnapshot === null && !isBoardArchived());
+  $('btn-empty-import').hidden = !canImportTasks();
 }
 
 function renderRepairButton() {
@@ -2161,8 +2168,10 @@ function bindEvents() {
   });
   $('btn-empty-import').addEventListener('click', () => {
     if (!isAdmin()) return;
+    if (!canImportTasks()) return;
     openCsvImportModal({
       onImported: () => loadBoardAndSnapshots({ fitToToday: false }),
+      onConflict: () => loadBoardAndSnapshots({ fitToToday: false }),
       onToast: showToast,
     });
   });
@@ -2232,6 +2241,7 @@ function openSettingsModal(initialTab = null) {
       board: state.board,
       initialTab,
       isAdminUser: isAdmin(),
+      canImportTasks: canImportTasks(),
       uiScale: state.uiScale,
       onLanguageChange: (lang) => switchLanguage(lang),
       onUiScaleChange: (scale) => switchUiScale(scale),

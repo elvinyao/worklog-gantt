@@ -655,6 +655,11 @@ def render_multi_board_digest(
     return "\n\n".join(parts)
 
 
+def digest_subject(lang: str, today_iso: str) -> str:
+    """Subject line of a digest e-mail."""
+    return f"{_rt(normalize_reminder_language(lang), 'title')} ({today_iso})"
+
+
 def run_reminder_check(*, force: bool = False, today_override: str | None = None) -> dict[str, int]:
     """Evaluate enabled notification channels and dispatch a single daily digest per channel."""
     with _REMINDER_DISPATCH_LOCK:
@@ -679,6 +684,9 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
         boards = fetch_boards(conn, include_archived=False)
         tasks_by_board = {b["id"]: fetch_all_tasks(conn, b["id"]) for b in boards}
         users_by_id = {u["id"]: u for u in fetch_all_users(conn)}
+        emails_by_user = {
+            int(r[0]): str(r[1] or "").strip() for r in conn.execute("SELECT id, email FROM users")
+        }
         sent_keys = {
             (r[0], r[1], r[2])
             for r in conn.execute(
@@ -788,23 +796,68 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
             }
             for board in ch_boards
         ]
-        digest_text = render_multi_board_digest(
-            [s for s in sections if s["items"]],
-            users_by_id,
-            holidays,
-            today_iso,
-            board_url=board_url,
-            template_text=ch.get("template_text"),
-            lang=normalize_reminder_language((ch["config"] or {}).get("language")),
-        )
+        lang = normalize_reminder_language((ch["config"] or {}).get("language"))
 
-        try:
-            ok, err = plugin.send(digest_text, ch["config"])
-        except Exception as exc:
-            ok, err = False, str(exc)
+        def _render(
+            items: list[dict[str, Any]],
+            sections: list[dict[str, Any]] = sections,
+            board_url: str = board_url,
+            ch: dict[str, Any] = ch,
+            lang: str = lang,
+        ) -> str:
+            wanted = {id(i) for i in items}
+            return render_multi_board_digest(
+                [
+                    {**s, "items": [i for i in s["items"] if id(i) in wanted]}
+                    for s in sections
+                    if any(id(i) in wanted for i in s["items"])
+                ],
+                users_by_id,
+                holidays,
+                today_iso,
+                board_url=board_url,
+                template_text=ch.get("template_text"),
+                lang=lang,
+            )
 
+        # One delivery per message that goes out: (its items, ok, error). A chat channel posts
+        # one digest; a per-owner channel (e-mail) sends each owner only their own tasks.
+        deliveries: list[tuple[list[dict[str, Any]], bool, str]] = []
+        if getattr(plugin, "per_owner", False):
+            by_owner: dict[Any, list[dict[str, Any]]] = {}
+            for item in pending_items:
+                by_owner.setdefault(item["task"].get("owner_id"), []).append(item)
+            messages: list[dict[str, str]] = []
+            message_items: list[list[dict[str, Any]]] = []
+            for owner_id, owner_items in by_owner.items():
+                address = emails_by_user.get(owner_id, "") if isinstance(owner_id, int) else ""
+                if not address:
+                    # Nobody to write to: not a failure, and not retried later today.
+                    skipped += len(owner_items)
+                    continue
+                messages.append(
+                    {"to": address, "subject": digest_subject(lang, today_iso), "text": _render(owner_items)}
+                )
+                message_items.append(owner_items)
+            digest_text = messages[0]["text"] if messages else ""
+            try:
+                results = plugin.send_to(messages, ch["config"]) if messages else []
+            except Exception as exc:
+                results = [(False, str(exc))] * len(messages)
+            for owner_items, (m_ok, m_err) in zip(message_items, results, strict=False):
+                deliveries.append((owner_items, bool(m_ok), str(m_err or "")))
+        else:
+            digest_text = _render(pending_items)
+            try:
+                ok, err = plugin.send(digest_text, ch["config"])
+            except Exception as exc:
+                ok, err = False, str(exc)
+            deliveries.append((pending_items, bool(ok), str(err or "")))
+
+        ok = all(d_ok for _items, d_ok, _err in deliveries)
+        err = next((d_err for _items, d_ok, d_err in deliveries if not d_ok), "")
         log_status = "sent" if ok else "failed"
-        digest_preview = digest_text[:500]
+        digest_preview = digest_text[:500] or f"Scheduled check sealed — no recipients ({today_iso})"
         sent_at = now_iso_in_tz()
 
         with DB_LOCK, get_connection() as conn:
@@ -839,7 +892,12 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
                     if ok:
                         sent_keys.add(digest_key)
 
-            for item in pending_items:
+            delivered = [
+                (item, "sent" if d_ok else "failed", d_ok, d_err)
+                for d_items, d_ok, d_err in deliveries
+                for item in d_items
+            ]
+            for item, log_status, ok, err in delivered:
                 task = item["task"]
                 ev = item["event_type"]
                 key = (ch["id"], task["id"], ev)

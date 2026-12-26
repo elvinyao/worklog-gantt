@@ -56,7 +56,25 @@ def check_outbound_url(
     if not is_valid_http_url(url):
         return False, f"{field} must be a valid http:// or https:// URL"
     parsed = urllib.parse.urlsplit(url)
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    return check_outbound_host(
+        parsed.hostname or "",
+        parsed.port or (443 if parsed.scheme == "https" else 80),
+        resolve_dns=resolve_dns,
+        field=field,
+        kind=kind,
+    )
+
+
+def check_outbound_host(
+    host: str,
+    port: int,
+    *,
+    resolve_dns: bool = False,
+    field: str = "host",
+    kind: str = "request",
+) -> tuple[bool, str]:
+    """The same rule for a bare host and port (an SMTP server has no URL)."""
+    host = str(host or "").strip().lower().rstrip(".")
     if not host:
         return False, f"{field} must include a hostname"
     if get_allow_private_webhooks():
@@ -77,7 +95,7 @@ def check_outbound_url(
 
     if resolve_dns:
         try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+            infos = socket.getaddrinfo(host, port)
         except OSError:
             return True, ""
         for info in infos:
