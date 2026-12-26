@@ -7,8 +7,8 @@ Repository guide, architectural invariants, and mandatory quality gate for codin
 Read these short repo docs before making product, UI, or security decisions:
 - [docs/PRODUCT.md](docs/PRODUCT.md) — Target users, core product principles, and explicit anti-goals.
 - [docs/DESIGN.md](docs/DESIGN.md) — Minimalist UI rules, design-system basis, design tokens (live vs proposed), breakpoints, reference UX patterns, and report/notification formatting.
-- [docs/SPEC.md](docs/SPEC.md) — System spec: as-is architecture, data model, scheduling rules, RBAC/API, plus the to-be productization targets (draft until approved).
-- [docs/BACKLOG.md](docs/BACKLOG.md) — Change list with IDs and approval status; do not implement an item before it is marked approved.
+- [docs/SPEC.md](docs/SPEC.md) — System spec: as-is architecture, data model, scheduling rules, RBAC/API, plus the approved to-be productization targets.
+- [docs/BACKLOG.md](docs/BACKLOG.md) — Approved change list with IDs, decisions (D-1 ~ D-6), and phase order; implement only items marked `OK`, in phase order, and mark them done with the commit.
 - [docs/SECURITY.md](docs/SECURITY.md) — Deployment trust boundary, zero-PAT rule, mandatory defenses, and out-of-scope boundaries.
 - [.agents/skills/design/SKILL.md](.agents/skills/design/SKILL.md) — Mandatory for any visual change: read tokens → build → render at desktop/tablet/mobile → screenshot + `audit.js` → review → fix → re-verify.
 - [.agents/skills/verify/SKILL.md](.agents/skills/verify/SKILL.md) — Mandatory end-to-end verification runbook (Docker quality gate + 3-scale live browser E2E + cleanup).
