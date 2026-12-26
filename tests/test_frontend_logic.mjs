@@ -935,3 +935,74 @@ test('computeFitAllView keeps the day scale while columns fit, else falls back t
   const odd = computeFitAllView({ columnCount: 0, viewportWidth: 0, coarseScales: coarse });
   assert.ok(Number.isFinite(odd.dayWidth) && odd.dayWidth > 0);
 });
+
+test('i18n: ja / zh / en have identical keys, placeholders and no empty strings', async () => {
+  const i18n = await import('../frontend/js/core/i18n.js');
+  const { dict, errors } = i18n.getDictionaries();
+  assert.deepEqual(
+    i18n.LANGUAGES.map((l) => l.code),
+    ['ja', 'zh', 'en']
+  );
+  const placeholders = (s) => [...String(s).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+  for (const [name, table] of [
+    ['DICT', dict],
+    ['ERROR_MESSAGES', errors],
+  ]) {
+    const base = Object.keys(table.ja).sort();
+    for (const lang of ['zh', 'en']) {
+      const keys = Object.keys(table[lang]).sort();
+      assert.deepEqual(
+        keys.filter((k) => !base.includes(k)),
+        [],
+        `${name}.${lang} has keys missing from ja`
+      );
+      assert.deepEqual(
+        base.filter((k) => !keys.includes(k)),
+        [],
+        `${name}.${lang} is missing keys`
+      );
+      for (const k of base) {
+        assert.ok(String(table[lang][k]).trim().length > 0, `${name}.${lang}.${k} is empty`);
+        assert.deepEqual(
+          placeholders(table[lang][k]),
+          placeholders(table.ja[k]),
+          `${name}.${lang}.${k} placeholders differ from ja`
+        );
+      }
+    }
+  }
+  // English strings must not carry leftover Japanese or Chinese text
+  const cjk = /[\u3040-\u30ff\u4e00-\u9fff]/;
+  for (const [k, v] of Object.entries({ ...dict.en, ...errors.en })) {
+    assert.ok(!cjk.test(v), `en.${k} contains CJK text: ${v}`);
+  }
+});
+
+test('i18n: language switch drives t(), date headers and the html lang attribute', async () => {
+  const i18n = await import('../frontend/js/core/i18n.js');
+  const before = i18n.getLang();
+  try {
+    i18n.setLang('en');
+    assert.equal(i18n.t('loginBtn'), 'Sign in');
+    assert.equal(i18n.t('targetChildOf', { name: 'API' }), 'Subtask of "API"');
+    assert.equal(i18n.formatMonthHeader(2026, 12), 'Dec 2026');
+    assert.equal(i18n.formatYearLabel(2026), '2026');
+    assert.equal(i18n.formatMonthLabel(1), 'Jan');
+    assert.equal(i18n.getWeekdays().length, 7);
+    assert.equal(i18n.formatDays(3), '3d');
+    assert.equal(i18n.getHtmlLang(), 'en');
+    assert.equal(i18n.translateError({ error_code: 'RATE_LIMITED' }), 'Too many attempts. Wait a moment and try again');
+    // task types only store ja/zh names: English shows the Japanese one rather than nothing
+    assert.equal(i18n.getTypeName({ name_ja: '調査', name_zh: '调查' }), '調査');
+
+    i18n.setLang('zh');
+    assert.equal(i18n.formatMonthHeader(2026, 12), '2026年12月');
+    assert.equal(i18n.formatMonthLabel(1), '1月');
+    assert.equal(i18n.getHtmlLang(), 'zh-CN');
+
+    i18n.setLang('fr'); // unknown language is ignored
+    assert.equal(i18n.getLang(), 'zh');
+  } finally {
+    i18n.setLang(before);
+  }
+});

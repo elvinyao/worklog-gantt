@@ -1,10 +1,20 @@
-// Bilingual i18n dictionary (Japanese & Chinese) and localized formatting helpers
+// Trilingual i18n dictionary (Japanese, Chinese, English) and localized formatting helpers
+import { EN_DICT, EN_ERRORS } from "./i18n_en.js";
+
+export const LANGUAGES = [
+  { code: "ja", label: "日本語", htmlLang: "ja" },
+  { code: "zh", label: "中文", htmlLang: "zh-CN" },
+  { code: "en", label: "English", htmlLang: "en" },
+];
+const LANG_CODES = new Set(LANGUAGES.map((l) => l.code));
+const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const STORAGE_KEY = 'wbs_lang';
 
 const WEEKDAYS = {
   ja: ['日', '月', '火', '水', '木', '金', '土'],
   zh: ['日', '一', '二', '三', '四', '五', '六'],
+  en: ['S', 'M', 'T', 'W', 'T', 'F', 'S'],
 };
 
 const DICT = {
@@ -48,6 +58,10 @@ const DICT = {
     scaleWeek: '週',
     scaleMonth: '月',
     scaleQuarter: '四半期',
+    scaleDayFull: '日単位',
+    scaleWeekFull: '週単位',
+    scaleMonthFull: '月単位',
+    scaleQuarterFull: '四半期単位',
     today: '今日',
     zoomOut: '縮小',
     zoomIn: '拡大',
@@ -392,6 +406,10 @@ const DICT = {
     scaleWeek: '周',
     scaleMonth: '月',
     scaleQuarter: '季度',
+    scaleDayFull: '按日',
+    scaleWeekFull: '按周',
+    scaleMonthFull: '按月',
+    scaleQuarterFull: '按季度',
     today: '今天',
     zoomOut: '缩小',
     zoomIn: '放大',
@@ -696,6 +714,7 @@ const DICT = {
     // Validation
     nameRequired: '请输入名称',
   },
+  en: EN_DICT,
 };
 
 const ERROR_MESSAGES = {
@@ -775,12 +794,13 @@ const ERROR_MESSAGES = {
     NETWORK_ERROR: '无法连接到服务器',
     UNKNOWN_ERROR: '操作失败，请重试',
   },
+  en: EN_ERRORS,
 };
 
 let currentLang = 'ja';
 try {
   const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved === 'ja' || saved === 'zh') {
+  if (LANG_CODES.has(saved)) {
     currentLang = saved;
   }
 } catch {
@@ -792,14 +812,23 @@ export function getLang() {
 }
 
 export function setLang(lang) {
-  if (lang !== 'ja' && lang !== 'zh') return;
+  if (!LANG_CODES.has(lang)) return;
   currentLang = lang;
   try {
     localStorage.setItem(STORAGE_KEY, lang);
   } catch {
     // ignore
   }
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'ja';
+  if (typeof document !== 'undefined') document.documentElement.lang = getHtmlLang();
+}
+
+export function getHtmlLang() {
+  return LANGUAGES.find((l) => l.code === currentLang)?.htmlLang || 'ja';
+}
+
+/** Dictionaries for tests and tooling (key parity checks). */
+export function getDictionaries() {
+  return { dict: DICT, errors: ERROR_MESSAGES };
 }
 
 export function t(key, params = null) {
@@ -834,14 +863,21 @@ export function getWeekdays() {
 }
 
 export function formatMonthHeader(year, month) {
-  if (currentLang === 'zh') {
-    return `${year}年${month}月`;
-  }
+  if (currentLang === 'en') return `${MONTHS_EN[month - 1]} ${year}`;
   return `${year}年${month}月`;
+}
+
+export function formatYearLabel(year) {
+  return currentLang === 'en' ? String(year) : `${year}年`;
+}
+
+export function formatMonthLabel(month) {
+  return currentLang === 'en' ? MONTHS_EN[month - 1] : `${month}月`;
 }
 
 export function getTypeName(typeObj) {
   if (!typeObj) return '';
+  // Task types store a Japanese and a Chinese name; English falls back to the Japanese one.
   return currentLang === 'zh' ? (typeObj.name_zh || typeObj.name_ja) : (typeObj.name_ja || typeObj.name_zh);
 }
 

@@ -20,6 +20,7 @@ import {
   getStatusInfo,
   getTypeName,
   setLang,
+  getHtmlLang,
   t,
   translateError,
 } from './core/i18n.js';
@@ -332,7 +333,7 @@ function renderScaleControls() {
 
 function applyI18nToStaticDom() {
   const lang = getLang();
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'ja';
+  document.documentElement.lang = getHtmlLang();
   document.title = t('appTitle');
 
   document.querySelectorAll('[data-i18n]').forEach((node) => {

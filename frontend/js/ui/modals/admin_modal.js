@@ -1,7 +1,7 @@
 // Settings / Admin Management Modal (Users, Task Types, Holidays, Templates, Recurring, Notifications, Archive, Backup, Display, Password, Audit)
 import { api } from '../../core/api.js';
 import { parseIsoDay } from '../../core/calendar.js';
-import { getKindLabel, getLang, getTypeName, t, translateError } from '../../core/i18n.js';
+import { LANGUAGES, getKindLabel, getLang, getTypeName, t, translateError } from '../../core/i18n.js';
 import { MIN_PASSWORD_LENGTH, el, formatBytes, openConfirmModal, pushModal } from './shared.js';
 import { renderTemplatesPanel } from './templates_modal.js';
 import { renderRecurringPanel } from './recurring_modal.js';
@@ -208,7 +208,7 @@ export function openAdminModal({
     const langCard = el('div', 'settings-row-card');
     langCard.appendChild(el('span', 'settings-form-title', t('labelLanguage')));
     const langWrap = el('div', 'lang-switch');
-    for (const [code, label] of [['ja', '日本語'], ['zh', '中文']]) {
+    for (const { code, label } of LANGUAGES) {
       const btn = el('button', `lang-btn${getLang() === code ? ' is-active' : ''}`, label);
       btn.type = 'button';
       btn.dataset.lang = code;
@@ -1354,12 +1354,12 @@ export function openAdminModal({
     const langRow = el('div', 'form-row');
     langRow.appendChild(el('label', 'form-label', t('notifLanguage')));
     const langSel = el('select', 'form-select form-select-sm');
-    for (const [code, name] of [['ja', '日本語'], ['zh', '中文'], ['en', 'English']]) {
+    for (const { code, label: name } of LANGUAGES) {
       const opt = el('option', null, name);
       opt.value = code;
       langSel.appendChild(opt);
     }
-    langSel.value = ['ja', 'zh', 'en'].includes(cfg.language) ? cfg.language : 'ja';
+    langSel.value = LANGUAGES.some((l) => l.code === cfg.language) ? cfg.language : 'ja';
     langRow.appendChild(langSel);
 
     cfgGrid.append(whRow, timeRow, chanRow, userRow, langRow);

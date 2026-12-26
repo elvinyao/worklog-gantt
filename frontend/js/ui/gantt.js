@@ -50,6 +50,8 @@ import {
 import {
   formatDays,
   formatMonthHeader,
+  formatMonthLabel,
+  formatYearLabel,
   getKindLabel,
   getStatusInfo,
   getTypeName,
@@ -2151,7 +2153,7 @@ export class GanttView {
     } else if (this.scale === 'month') {
       const yearSpans = this._groupSpans(
         (d) => String(d.year),
-        (d) => `${d.year}年`
+        (d) => formatYearLabel(d.year)
       );
       for (const sp of yearSpans) {
         appendStickyTopCell(sp.count * this.dayWidth, sp.label);
@@ -2159,7 +2161,7 @@ export class GanttView {
 
       const monthSpans = this._groupSpans(
         (d) => `${d.year}-${d.month}`,
-        (d) => `${d.month}月`
+        (d) => formatMonthLabel(d.month)
       );
       for (const sp of monthSpans) {
         const lastDay = this.visibleDays[sp.startIdx + sp.count - 1].dayNum;
@@ -2174,7 +2176,7 @@ export class GanttView {
       // quarter
       const yearSpans = this._groupSpans(
         (d) => String(d.year),
-        (d) => `${d.year}年`
+        (d) => formatYearLabel(d.year)
       );
       for (const sp of yearSpans) {
         appendStickyTopCell(sp.count * this.dayWidth, sp.label);

@@ -57,6 +57,7 @@ def test_health_and_static_assets(client: TestClient):
         "/static/styles/main.css",
         "/static/js/app.js",
         "/static/js/core/i18n.js",
+        "/static/js/core/i18n_en.js",
         "/static/js/core/api.js",
         "/static/js/core/calendar.js",
         "/static/js/ui/gantt.js",

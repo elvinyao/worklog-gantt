@@ -188,6 +188,6 @@ Target (not yet audited per component): every interactive control defines rest, 
 - **Mattermost Daily Digest**: One compact digest per channel formatted as **per-owner 3-column Markdown tables** (`区分 | 親タスク | タスク`), `@mention` once per owner heading, grouped by parent task (fullwidth `－` for standalone) and ordered `🚨 超過` → `📌 当日` → `⏳ 間近` → `🚀 開始`. No noisy multi-line cards.
 - **Confluence / Progress Report**: Clean plain-background output with `――概況――` / `――詳細――`, `◇`/`◆`/`■` status symbols, `┗` child prefixes, `[MM/DD - MM/DD]` dates, and no redundant inline percentage clutter.
 
-## Bilingual & Theme Parity
+## Language & Theme Parity
 
-- Maintain **100% JA / ZH i18n key parity** in `frontend/js/core/i18n.js` and full Light / Dark theme legibility on every UI change.
+- Maintain **100% JA / ZH / EN i18n key parity** (`frontend/js/core/i18n.js` for JA and ZH, `i18n_en.js` for EN; enforced by a Node test). English labels are the longest: keep toolbar wording short (scale buttons are `D` / `W` / `M` / `Q` with full-word tooltips) and re-check the single-row toolbars at 1280×800 in English and full Light / Dark theme legibility on every UI change.

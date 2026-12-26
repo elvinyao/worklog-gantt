@@ -28,7 +28,7 @@ worklog-gantt/
 │   ├── styles/main.css      # Light/Dark + 3-tier UI scale stylesheet (served at /static/styles/main.css)
 │   └── js/
 │       ├── app.js           # State orchestration, toolbar, URL filter/task sync, snapshots
-│       ├── core/            # Zero-DOM testable modules: api.js, calendar.js, focus_trap.js, gantt_helpers.js, i18n.js (100% JA/ZH), report.js, template_helpers.js
+│       ├── core/            # Zero-DOM testable modules: api.js, calendar.js, focus_trap.js, gantt_helpers.js, i18n.js + i18n_en.js (100% JA/ZH/EN), report.js, template_helpers.js
 │       └── ui/              # gantt.js, modals.js (barrel) + modals/{shared,task_modal,templates_modal,recurring_modal,report_modal,admin_modal}.js
 ├── extension/               # Chromium extension for live Jira/Confluence browser-session preview (+ extension/tests/)
 ├── tests/                   # Pytest suite (isolated temp DATA_DIR per test) + Node frontend logic tests (*.mjs)
@@ -44,7 +44,7 @@ worklog-gantt/
 - `backend/domain/*`: scheduling, validation, holiday, cron, and reminder logic; depends only on stdlib, Pydantic, `backend.core`, and sibling `backend.domain` modules (never imports `backend.api`).
 - `backend/services/*`: backup/restore and external notifier adapters; may depend on `backend.core` and `backend.domain` (never imports `backend.api`).
 - `backend/core/*`: foundational config, SQLite DB helpers/migrations, error types, and auth; avoid importing from `backend.api`.
-- `frontend/`: vanilla ES modules with no build step; keep UI minimal (avoid unnecessary secondary prose labels), put pure logic in `frontend/js/core/*.js` for direct Node unit testing, and preserve 100% JA/ZH i18n key parity.
+- `frontend/`: vanilla ES modules with no build step; keep UI minimal (avoid unnecessary secondary prose labels), put pure logic in `frontend/js/core/*.js` for direct Node unit testing, and preserve 100% JA/ZH/EN i18n key parity (`tests/test_frontend_logic.mjs` enforces keys and placeholders; re-check the 1280×800 single-row toolbars in English, whose labels run longest).
 
 ## Repo-Specific Invariants & Lessons Learned
 

@@ -1,6 +1,6 @@
 # Worklog Gantt
 
-Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, and vanilla ES modules (Japanese / Chinese bilingual UI, Light / Dark themes).
+Self-hosted WBS Gantt & Kanban board built with Python 3.13, FastAPI, SQLite, and vanilla ES modules (Japanese / Chinese / English UI, Light / Dark themes).
 
 ## Features
 
