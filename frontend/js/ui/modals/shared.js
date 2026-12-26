@@ -264,6 +264,73 @@ export function openConfirmModal({ title, message, confirmLabel, danger = false 
 }
 
 
+// Single-line text prompt. Resolves with the trimmed text, or null when cancelled / left empty.
+export function openPromptModal({ title, label, value = '', maxLength = 80, confirmLabel }) {
+  return new Promise((resolve) => {
+    const overlay = el('div', 'modal-overlay modal-overlay-top');
+    const dialog = el('div', 'modal-dialog modal-sm');
+
+    const header = el('div', 'modal-header');
+    header.appendChild(el('h3', 'modal-title', title));
+    const closeX = el('button', 'icon-btn modal-close', '×');
+    closeX.type = 'button';
+    header.appendChild(closeX);
+
+    const form = el('form', 'modal-form');
+    const body = el('div', 'modal-body');
+    const row = el('div', 'form-row');
+    const input = el('input', 'form-input');
+    input.type = 'text';
+    input.maxLength = maxLength;
+    input.value = value;
+    input.id = 'prompt-modal-input';
+    const lbl = el('label', 'form-label', label || title);
+    lbl.htmlFor = input.id;
+    row.append(lbl, input);
+    body.appendChild(row);
+
+    const footer = el('div', 'modal-footer');
+    const cancelBtn = el('button', 'btn btn-secondary', t('cancelBtn'));
+    cancelBtn.type = 'button';
+    const okBtn = el('button', 'btn btn-primary', confirmLabel || t('saveBtn'));
+    okBtn.type = 'submit';
+    footer.append(cancelBtn, okBtn);
+
+    form.append(body, footer);
+    dialog.append(header, form);
+    overlay.appendChild(dialog);
+
+    let resolved = false;
+    const finish = (val) => {
+      if (resolved) return;
+      resolved = true;
+      close();
+      resolve(val);
+    };
+    const close = pushModal(overlay, () => {
+      if (!resolved) {
+        resolved = true;
+        resolve(null);
+      }
+    });
+
+    const syncOk = () => {
+      okBtn.disabled = !input.value.trim();
+    };
+    input.addEventListener('input', syncOk);
+    syncOk();
+    closeX.addEventListener('click', () => finish(null));
+    cancelBtn.addEventListener('click', () => finish(null));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (text) finish(text);
+    });
+    input.focus();
+    input.select();
+  });
+}
+
 // 3. Change Own Password Modal
 // ---------------------------------------------------------------------------
 // `forced: true` is the first sign-in with a password an administrator handed out: the dialog

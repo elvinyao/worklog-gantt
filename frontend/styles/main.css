@@ -1214,6 +1214,35 @@ select.form-select-xs {
   border-left: 1px solid var(--border);
 }
 
+/* Task search + saved views, pushed to the right end of the legend bar */
+.legend-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-6);
+  margin-left: auto;
+}
+
+/* Narrow until used, so chips + tools stay on one row at 1280px with a small team */
+.legend-search {
+  width: 5.5em;
+  position: relative;
+  transition:
+    width var(--motion-fast) ease,
+    margin-left var(--motion-fast) ease;
+}
+
+/* Grows leftwards over the chips (negative margin keeps its layout width), so typing never re-wraps the bar */
+.legend-search:focus,
+.legend-search:not(:placeholder-shown) {
+  width: 13em;
+  margin-left: -7.5em;
+  z-index: var(--z-raise);
+}
+
+.legend-view-select {
+  width: 5.5em;
+}
+
 .legend-item {
   display: inline-flex;
   align-items: center;

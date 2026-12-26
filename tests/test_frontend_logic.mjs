@@ -753,7 +753,7 @@ test('legend filter: "my open tasks" matches own unfinished work and toggles wit
   } = await import('../frontend/js/core/gantt_helpers.js');
 
   const mine = toggleMyOpenTasksFilter(null, 7);
-  assert.deepEqual(mine, { typeId: null, status: null, ownerId: 7, openOnly: true });
+  assert.deepEqual(mine, { typeId: null, status: null, ownerId: 7, openOnly: true, query: '' });
   assert.equal(isMyOpenTasksFilter(mine, 7), true);
   assert.equal(isMyOpenTasksFilter(mine, 8), false);
   assert.equal(isMyOpenTasksFilter({ ownerId: 7 }, 7), false, 'owner chip alone is not "my open tasks"');
@@ -783,6 +783,7 @@ test('legend filter: "my open tasks" matches own unfinished work and toggles wit
     status: null,
     ownerId: null,
     openOnly: false,
+    query: '',
   });
   assert.equal(toggleMyOpenTasksFilter(mine, 7), null);
   assert.deepEqual(toggleMyOpenTasksFilter({ status: 'done', typeId: 3 }, 7), {
@@ -790,6 +791,16 @@ test('legend filter: "my open tasks" matches own unfinished work and toggles wit
     status: null,
     ownerId: 7,
     openOnly: true,
+    query: '',
+  });
+  // the search text survives the "my tasks" toggle in both directions
+  assert.equal(toggleMyOpenTasksFilter({ query: 'api' }, 7).query, 'api');
+  assert.deepEqual(toggleMyOpenTasksFilter({ query: 'api', ownerId: 7, openOnly: true }, 7), {
+    typeId: null,
+    status: null,
+    ownerId: null,
+    openOnly: false,
+    query: 'api',
   });
   assert.equal(normalizeLegendFilter({ status: 'done', openOnly: true }).openOnly, false);
   assert.equal(normalizeLegendFilter({ status: 'bogus' }), null);
@@ -934,6 +945,86 @@ test('computeFitAllView keeps the day scale while columns fit, else falls back t
   // degenerate input never yields NaN or zero width
   const odd = computeFitAllView({ columnCount: 0, viewportWidth: 0, coarseScales: coarse });
   assert.ok(Number.isFinite(odd.dayWidth) && odd.dayWidth > 0);
+});
+
+test('task search: query is part of the legend filter and matches names loosely', async () => {
+  const { normalizeLegendFilter, normalizeSearchQuery, taskMatchesLegendFilter, taskNameMatchesQuery } =
+    await import('../frontend/js/core/gantt_helpers.js');
+
+  assert.equal(normalizeSearchQuery('  api   設計 \n'), 'api 設計');
+  assert.equal(normalizeSearchQuery('x'.repeat(200)).length, 80);
+  assert.equal(normalizeLegendFilter({ query: '   ' }), null, 'blank search is no filter');
+  assert.deepEqual(normalizeLegendFilter({ query: ' api ' }), {
+    typeId: null,
+    status: null,
+    ownerId: null,
+    openOnly: false,
+    query: 'api',
+  });
+
+  // case-insensitive, full-width/half-width insensitive, every word must occur
+  assert.ok(taskNameMatchesQuery('Backend API 実装', 'api'));
+  assert.ok(taskNameMatchesQuery('Backend API 実装', 'ＡＰＩ'));
+  assert.ok(taskNameMatchesQuery('ﾊﾞｯｸｱｯﾌﾟ構築', 'バックアップ'));
+  assert.ok(taskNameMatchesQuery('Backend API 実装', '実装 back'));
+  assert.ok(!taskNameMatchesQuery('Backend API 実装', 'api frontend'));
+  assert.ok(taskNameMatchesQuery('anything', ''));
+  assert.ok(taskNameMatchesQuery('a.b(c)', '.b('), 'query is plain text, not a pattern');
+
+  const group = { id: 'g', kind: 'group', name: '認証基盤', status: 'in_progress', owner_id: 1 };
+  const kids = [
+    { id: 'c1', kind: 'task', name: 'DB 設計', status: 'done', owner_id: 2, type_id: 1 },
+    { id: 'c2', kind: 'task', name: 'API 実装', status: 'todo', owner_id: 3, type_id: 2 },
+  ];
+  // a group lights up when its own name or any child matches
+  assert.ok(taskMatchesLegendFilter(group, kids, { query: 'api' }));
+  assert.ok(taskMatchesLegendFilter(group, kids, { query: '認証' }));
+  assert.ok(!taskMatchesLegendFilter(group, kids, { query: 'frontend' }));
+  assert.ok(taskMatchesLegendFilter(kids[1], [], { query: 'api' }));
+  assert.ok(!taskMatchesLegendFilter(kids[0], [], { query: 'api' }));
+  // search combines with the other dimensions (AND)
+  assert.ok(taskMatchesLegendFilter(kids[1], [], { query: 'api', ownerId: 3 }));
+  assert.ok(!taskMatchesLegendFilter(kids[1], [], { query: 'api', ownerId: 2 }));
+  assert.ok(!taskMatchesLegendFilter(group, kids, { query: 'api', status: 'done' }));
+});
+
+test('saved views: stored as the filter part of the URL, upsert / remove / active lookup', async () => {
+  const { buildViewQuery, findActiveSavedView, normalizeSavedViews, removeSavedView, upsertSavedView } =
+    await import('../frontend/js/core/gantt_helpers.js');
+
+  // only filter params survive, in a fixed order, so equal filters compare equal
+  assert.equal(buildViewQuery('?task=abc&q=api&owner=member_a&open=1&utm=x'), 'owner=member_a&open=1&q=api');
+  assert.equal(buildViewQuery('open=1&owner=member_a&q=api'), 'owner=member_a&open=1&q=api');
+  assert.equal(buildViewQuery('?task=abc'), '');
+
+  let views = upsertSavedView([], '  My   open  ', '?owner=member_a&open=1&task=zzz');
+  assert.deepEqual(views, [{ name: 'My open', query: 'owner=member_a&open=1' }]);
+  views = upsertSavedView(views, 'Done', 'status=done');
+  views = upsertSavedView(views, 'My open', 'owner=member_b&open=1'); // same name replaces in place
+  assert.deepEqual(
+    views.map((v) => `${v.name}|${v.query}`),
+    ['My open|owner=member_b&open=1', 'Done|status=done']
+  );
+  // nothing to save without a name or without an active filter
+  assert.equal(upsertSavedView(views, '   ', 'status=done').length, 2);
+  assert.equal(upsertSavedView(views, 'Empty', '?task=abc').length, 2);
+
+  assert.equal(findActiveSavedView(views, '?status=done&task=t1')?.name, 'Done');
+  assert.equal(findActiveSavedView(views, '?status=todo'), null);
+  assert.equal(findActiveSavedView(views, ''), null);
+
+  assert.deepEqual(
+    removeSavedView(views, 'Done').map((v) => v.name),
+    ['My open']
+  );
+
+  // whatever localStorage held is sanitised: junk dropped, duplicates collapsed, count capped
+  const dirty = [null, 'x', { name: '', query: 'status=done' }, { name: 'A', query: '' }, { name: 'A', query: 'q=1' }, { name: 'A', query: 'q=2' }];
+  assert.deepEqual(normalizeSavedViews(dirty), [{ name: 'A', query: 'q=1' }]);
+  assert.deepEqual(normalizeSavedViews('not an array'), []);
+  const many = Array.from({ length: 50 }, (_, i) => ({ name: `v${i}`, query: `q=${i}` }));
+  assert.equal(normalizeSavedViews(many).length, 20);
+  assert.equal(normalizeSavedViews([{ name: 'n'.repeat(100), query: 'q=1' }])[0].name.length, 40);
 });
 
 test('i18n: ja / zh / en have identical keys, placeholders and no empty strings', async () => {

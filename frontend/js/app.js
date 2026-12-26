@@ -11,8 +11,16 @@ import {
 import {
   isMyOpenTasksFilter,
   normalizeLegendFilter,
+  MAX_VIEW_NAME_LENGTH,
+  buildViewQuery,
+  findActiveSavedView,
+  normalizeSavedViews,
+  normalizeSearchQuery,
+  removeSavedView,
   resolveTaskEditScope,
   toggleMyOpenTasksFilter,
+  upsertSavedView,
+  VIEW_QUERY_KEYS,
 } from './core/gantt_helpers.js';
 import { GanttView } from './ui/gantt.js';
 import {
@@ -30,6 +38,7 @@ import {
   openAdminModal,
   openConfirmModal,
   openPasswordModal,
+  openPromptModal,
   openRecurringModal,
   openReportModal,
   openTaskModal,
@@ -49,6 +58,25 @@ function loadViewPrefs() {
     // ignore
   }
   return null;
+}
+
+const SAVED_VIEWS_STORAGE_KEY = 'wbs_saved_views';
+
+// Saved views are per browser (like the display size), not shared with the team.
+function loadSavedViews() {
+  try {
+    return normalizeSavedViews(JSON.parse(localStorage.getItem(SAVED_VIEWS_STORAGE_KEY) || '[]'));
+  } catch {
+    return [];
+  }
+}
+
+function storeSavedViews(views) {
+  try {
+    localStorage.setItem(SAVED_VIEWS_STORAGE_KEY, JSON.stringify(normalizeSavedViews(views)));
+  } catch {
+    // ignore
+  }
 }
 
 function saveViewPrefs(prefs) {
@@ -1000,8 +1028,9 @@ function parseFilterFromUrl(board) {
 
   const rawOpen = params.get('open');
   const openOnly = rawOpen === '1' || rawOpen === 'true';
+  const query = normalizeSearchQuery(params.get('q'));
 
-  return normalizeLegendFilter({ typeId, status, ownerId, openOnly });
+  return normalizeLegendFilter({ typeId, status, ownerId, openOnly, query });
 }
 
 function syncFilterToUrl() {
@@ -1036,6 +1065,12 @@ function syncFilterToUrl() {
     params.set('open', '1');
   } else {
     params.delete('open');
+  }
+
+  if (f?.query) {
+    params.set('q', f.query);
+  } else {
+    params.delete('q');
   }
 
   if (state.showArchived) {
@@ -1078,6 +1113,7 @@ function toggleLegendFilter(dim, value) {
     status: cur.status ?? null,
     ownerId: cur.ownerId ?? null,
     openOnly: Boolean(cur.openOnly),
+    query: cur.query || '',
   };
   next[dim] = next[dim] === value ? null : value;
   // Picking the Done chip leaves "my open tasks" mode instead of silently matching nothing.
@@ -1108,9 +1144,95 @@ async function toggleShowArchived() {
   }
 }
 
+// Search box + saved-view select. They live in a node that renderLegend() never removes,
+// so re-rendering the chips while someone types does not steal focus.
+function renderLegendTools() {
+  const search = $('inp-task-search');
+  const sel = $('sel-view');
+  if (!search || !sel) return;
+  const query = normalizeLegendFilter(state.legendFilter)?.query || '';
+  // While typing, the box may hold spacing the normalized query drops; leave it alone unless
+  // the filter was changed from elsewhere (cleared with Escape, a saved view applied).
+  if (normalizeSearchQuery(search.value) !== query) search.value = query;
+
+  const views = loadSavedViews();
+  const currentQuery = buildViewQuery(window.location.search);
+  const active = findActiveSavedView(views, window.location.search);
+  sel.innerHTML = '';
+  const addOpt = (value, label, { disabled = false } = {}) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    opt.disabled = disabled;
+    sel.appendChild(opt);
+    return opt;
+  };
+  addOpt('', t('viewsLabel'));
+  for (const v of views) addOpt(`view:${v.name}`, v.name);
+  addOpt('__save__', t('viewSaveCurrent'), { disabled: !currentQuery });
+  if (active) addOpt('__delete__', t('viewDelete', { name: active.name }));
+  sel.value = active ? `view:${active.name}` : '';
+}
+
+function setSearchQuery(raw) {
+  const cur = normalizeLegendFilter(state.legendFilter) || {};
+  state.legendFilter = normalizeLegendFilter({ ...cur, query: raw });
+  syncFilterToUrl();
+  renderLegendTools();
+  gantt?.setLegendFilter(getEffectiveFilter());
+}
+
+async function applySavedViewQuery(query) {
+  const params = new URLSearchParams(window.location.search);
+  for (const key of VIEW_QUERY_KEYS) params.delete(key);
+  for (const [key, val] of new URLSearchParams(query)) params.set(key, val);
+  const qs = params.toString();
+  window.history.replaceState(null, '', `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`);
+  state.legendFilter = parseFilterFromUrl(getEffectiveBoard());
+  const wantArchived = parseShowArchivedFromUrl() && state.activeSnapshot === null;
+  const archivedChanged = wantArchived !== state.showArchived;
+  state.showArchived = wantArchived;
+  syncFilterToUrl();
+  renderLegend();
+  if (archivedChanged && wantArchived) {
+    await loadBoardAndSnapshots({ fitToToday: false });
+  } else {
+    syncGanttData();
+  }
+}
+
+async function handleViewSelectChange(value) {
+  const views = loadSavedViews();
+  if (value.startsWith('view:')) {
+    const view = views.find((v) => v.name === value.slice(5));
+    if (view) await applySavedViewQuery(view.query);
+    return;
+  }
+  if (value === '__save__') {
+    const name = await openPromptModal({
+      title: t('viewNameTitle'),
+      maxLength: MAX_VIEW_NAME_LENGTH,
+    });
+    if (name) {
+      storeSavedViews(upsertSavedView(views, name, window.location.search));
+      showToast(t('viewSaved', { name }), 'success');
+    }
+  } else if (value === '__delete__') {
+    const active = findActiveSavedView(views, window.location.search);
+    if (active) {
+      storeSavedViews(removeSavedView(views, active.name));
+      showToast(t('viewDeleted', { name: active.name }), 'info');
+    }
+  }
+  renderLegendTools();
+}
+
 function renderLegend() {
   const bar = $('legend-bar');
-  bar.innerHTML = '';
+  const tools = $('legend-tools');
+  [...bar.children].forEach((child) => {
+    if (child !== tools) child.remove();
+  });
 
   const board = getEffectiveBoard();
   const activeFilter = getEffectiveFilter(board);
@@ -1199,7 +1321,7 @@ function renderLegend() {
   });
   mineWrap.appendChild(mineBtn);
 
-  bar.append(mineWrap, typesWrap, statusWrap, ownersWrap);
+  tools.before(mineWrap, typesWrap, statusWrap, ownersWrap);
 
   if (state.activeSnapshot === null) {
     const archWrap = document.createElement('div');
@@ -1218,8 +1340,9 @@ function renderLegend() {
         : t('archivedFilterLabel');
     archBtn.addEventListener('click', toggleShowArchived);
     archWrap.appendChild(archBtn);
-    bar.appendChild(archWrap);
+    tools.before(archWrap);
   }
+  renderLegendTools();
 }
 
 function syncGanttData() {
@@ -1799,6 +1922,10 @@ function bindTimelineAndBoardEvents() {
   $('btn-zoom-in').addEventListener('click', () => gantt.zoom(1));
   $('btn-zoom-fit').addEventListener('click', () => gantt.fitAll());
 
+  // Task search & saved views
+  $('inp-task-search').addEventListener('input', (e) => setSearchQuery(e.target.value));
+  $('sel-view').addEventListener('change', (e) => handleViewSelectChange(e.target.value));
+
   // History snapshot selection & date picker
   $('sel-snapshot').addEventListener('change', (e) => {
     enterSnapshotById(e.target.value);
@@ -2034,6 +2161,12 @@ function bindTimelineAndBoardEvents() {
       e.target?.isContentEditable ||
       e.target?.id === 'WR-splitter'
     ) {
+      return;
+    }
+
+    if (e.key === '/') {
+      e.preventDefault();
+      $('inp-task-search')?.focus();
       return;
     }
 

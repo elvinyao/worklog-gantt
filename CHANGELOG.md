@@ -6,6 +6,7 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 ### Added
 - English interface, selectable on the sign-in page and in Settings → Display.
+- Task-name search in the legend bar (`/` to focus, kept in the URL as `?q=`) and named saved views for filter combinations, stored per browser.
 - "Show all tasks" button (⤢) next to the zoom buttons: picks the scale and column width that fit the whole plan.
 - Reminder messages in Japanese, Chinese or English, chosen per notification channel (Japanese stays the default).
 

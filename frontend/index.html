@@ -333,7 +333,22 @@
     </div>
 
     <!-- Legend Bar -->
-    <div id="legend-bar" class="legend-bar"></div>
+    <div id="legend-bar" class="legend-bar">
+      <!-- Filter chips are rendered before this node; it stays in the DOM so typing keeps focus -->
+      <div id="legend-tools" class="legend-tools">
+        <input
+          id="inp-task-search"
+          type="search"
+          class="form-input form-input-xs legend-search"
+          maxlength="80"
+          autocomplete="off"
+          data-i18n-placeholder="searchPlaceholder"
+          data-i18n-aria-label="searchLabel"
+          data-i18n-title="searchLabel"
+        />
+        <select id="sel-view" class="form-select form-select-xs legend-view-select" data-i18n-aria-label="viewsLabel"></select>
+      </div>
+    </div>
 
     <!-- Main Gantt Workspace (#WR) -->
     <main id="WR" class="gantt-workspace">

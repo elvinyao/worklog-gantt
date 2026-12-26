@@ -487,8 +487,34 @@ export function normalizeLegendFilter(f) {
   const ownerId = f.ownerId !== null && f.ownerId !== undefined ? Number(f.ownerId) : null;
   // "Open only" hides done tasks, so it cannot be combined with the Done status chip.
   const openOnly = Boolean(f.openOnly) && status !== 'done';
-  if (typeId === null && status === null && ownerId === null && !openOnly) return null;
-  return { typeId, status, ownerId, openOnly };
+  const query = normalizeSearchQuery(f.query);
+  if (typeId === null && status === null && ownerId === null && !openOnly && !query) return null;
+  return { typeId, status, ownerId, openOnly, query };
+}
+
+export const MAX_SEARCH_QUERY_LENGTH = 80;
+
+// Task-name search text as stored in the filter: trimmed, single-spaced, length-capped.
+export function normalizeSearchQuery(raw) {
+  return String(raw ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_SEARCH_QUERY_LENGTH);
+}
+
+// Case- and width-insensitive (NFKC) folding so "ＡＰＩ" finds "api" and half-width kana match.
+function foldForSearch(text) {
+  return String(text ?? '').normalize('NFKC').toLowerCase();
+}
+
+// Every space-separated word of the query must occur in the task name.
+export function taskNameMatchesQuery(name, query) {
+  const q = normalizeSearchQuery(query);
+  if (!q) return true;
+  const hay = foldForSearch(name);
+  return foldForSearch(q)
+    .split(' ')
+    .every((word) => hay.includes(word));
 }
 
 // `children` are the task's child items when it is a group (ignored otherwise).
@@ -504,6 +530,7 @@ export function taskMatchesLegendFilter(task, children, filter) {
     if (hasStatus && item.status !== f.status) return false;
     if (hasOwner && item.owner_id !== f.ownerId) return false;
     if (f.openOnly && item.status === 'done') return false;
+    if (f.query && !taskNameMatchesQuery(item.name, f.query)) return false;
     return true;
   };
 
@@ -522,7 +549,13 @@ export function isMyOpenTasksFilter(filter, userId) {
 
 // One-click "my tasks": owner = me and not done. Clicking again clears those two dimensions only.
 export function toggleMyOpenTasksFilter(filter, userId) {
-  const cur = normalizeLegendFilter(filter) || { typeId: null, status: null, ownerId: null, openOnly: false };
+  const cur = normalizeLegendFilter(filter) || {
+    typeId: null,
+    status: null,
+    ownerId: null,
+    openOnly: false,
+    query: '',
+  };
   if (isMyOpenTasksFilter(cur, userId)) {
     return normalizeLegendFilter({ ...cur, ownerId: null, openOnly: false });
   }
@@ -532,6 +565,75 @@ export function toggleMyOpenTasksFilter(filter, userId) {
     openOnly: true,
     status: cur.status === 'done' ? null : cur.status,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Saved views: a named filter combination, stored as the filter part of the board URL
+// (`owner=member_a&open=1&q=api`) so applying a view is the same as opening that link.
+// ---------------------------------------------------------------------------
+export const VIEW_QUERY_KEYS = ['owner', 'status', 'type', 'open', 'q', 'archived'];
+export const MAX_SAVED_VIEWS = 20;
+export const MAX_VIEW_NAME_LENGTH = 40;
+
+// Keep only filter parameters, in a fixed order, so equal filters give equal strings.
+export function buildViewQuery(search) {
+  const src = new URLSearchParams(String(search ?? '').replace(/^\?/, ''));
+  const out = new URLSearchParams();
+  for (const key of VIEW_QUERY_KEYS) {
+    const val = src.get(key);
+    if (val !== null && val !== '') out.set(key, val);
+  }
+  return out.toString();
+}
+
+export function normalizeViewName(name) {
+  return String(name ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_VIEW_NAME_LENGTH);
+}
+
+// Accepts whatever localStorage held; drops malformed entries and duplicates (first wins).
+export function normalizeSavedViews(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const views = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const name = normalizeViewName(item.name);
+    const query = buildViewQuery(item.query);
+    if (!name || !query || seen.has(name)) continue;
+    seen.add(name);
+    views.push({ name, query });
+    if (views.length >= MAX_SAVED_VIEWS) break;
+  }
+  return views;
+}
+
+// Saving under an existing name replaces that view in place; a new name is appended.
+export function upsertSavedView(views, name, search) {
+  const cleanName = normalizeViewName(name);
+  const query = buildViewQuery(search);
+  const list = normalizeSavedViews(views);
+  if (!cleanName || !query) return list;
+  const idx = list.findIndex((v) => v.name === cleanName);
+  if (idx >= 0) {
+    list[idx] = { name: cleanName, query };
+    return list;
+  }
+  return normalizeSavedViews([...list, { name: cleanName, query }]);
+}
+
+export function removeSavedView(views, name) {
+  const cleanName = normalizeViewName(name);
+  return normalizeSavedViews(views).filter((v) => v.name !== cleanName);
+}
+
+// The saved view whose filter equals the current URL filter, if any.
+export function findActiveSavedView(views, search) {
+  const query = buildViewQuery(search);
+  if (!query) return null;
+  return normalizeSavedViews(views).find((v) => v.query === query) || null;
 }
 
 // What the signed-in user may edit in a task's detail dialog:

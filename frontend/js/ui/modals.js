@@ -5,6 +5,7 @@ export {
   hasOpenModal,
   openConfirmModal,
   openPasswordModal,
+  openPromptModal,
 } from './modals/shared.js';
 export { openTaskModal } from './modals/task_modal.js';
 export { openAdminModal } from './modals/admin_modal.js';
