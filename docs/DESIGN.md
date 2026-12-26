@@ -44,12 +44,15 @@ Semantic names only; never write a hex value outside the token blocks.
 | Text | `--text-primary`, `--text-secondary`, `--text-muted`, `--text-weekend`, `--text-holiday`, `--text-special-workday` |
 | Borders | `--border`, `--border-strong`, `--border-grid`, `--border-month`, `--group-border`, `--gap-weekend`, `--gap-holiday` |
 | Accent | `--accent`, `--accent-hover`, `--accent-soft`, `--accent-soft-text` |
+| Filled controls | `--accent-fill`, `--accent-fill-hover`, `--danger-fill`, `--danger-fill-hover` — backgrounds that carry `--on-accent` text (use these, not `--accent` / `--danger`, which are lighter in dark theme) |
 | Feedback | `--danger*`, `--success*`, `--warning`, `--warning-*`, `--today-line`, `--overdue-ring`, `--hit-amber`, `--progress-track`, `--progress-fill` |
 | On-color & inverse | `--on-accent` (text/knobs on accent, danger, toast fills), `--inverse-bg`, `--inverse-text` (drag date pill) |
 | Status | `--status-in-progress`, `--status-done` |
 | Milestone | `--milestone`, `--milestone-text`, `--milestone-pin-bg`, `--milestone-label-bg` |
 | Toast | `--toast-bg`, `--toast-success`, `--toast-error`, `--toast-info` |
 | Brand & fallbacks | `--brand-from`, `--brand-to`, `--owner-stripe-fallback`, `--group-stripe-fallback` |
+
+Text and filled-control pairs must reach **4.5:1** contrast in both themes; `tests/test_frontend_logic.mjs` computes this from the token blocks, so add any new text/background pair to that test. No font token goes below 10px at any scale.
 
 Task-type and owner colors are user data, not tokens. A color that differs between themes gets its dark value in `:root[data-theme="dark"]`; do not write per-component dark override rules for color alone.
 
@@ -59,7 +62,7 @@ Font stack: system UI with JA/ZH fallbacks (`-apple-system … "Hiragino Sans", 
 
 | Token | compact | standard | large | Use |
 | --- | --- | --- | --- | --- |
-| `--fs-3xs` | 9.5 | 11 | 11.5 | Dense badges, weekday labels |
+| `--fs-3xs` | 10 | 11 | 11.5 | Dense badges, weekday labels |
 | `--fs-2xs` | 10.5 | 12 | 13 | Secondary meta |
 | `--fs-xs` | 11.5 | 13 | 14 | Table cells, chips |
 | `--fs-sm` | 12 | 13.5 | 14.5 | Controls, labels |
@@ -168,6 +171,8 @@ Pointer targets: mouse density follows `--ctrl-h-*`. Target (Proposed — BACKLO
 ## Component States
 
 Live: a global `:focus-visible` rule gives buttons, links, selects, and `[tabindex]` elements a 2px `--accent` outline; text inputs keep their own border/shadow focus treatment. Do not add `outline: none` without providing an equally visible replacement.
+
+Live: every modal opened through `pushModal()` keeps Tab / Shift+Tab inside the top modal and returns focus to the element that opened it on close (`frontend/js/core/focus_trap.js`). Read-only values (`.static-value`) share the height of sibling inputs.
 
 Target (not yet audited per component): every interactive control defines rest, hover, `:focus-visible`, active/pressed, selected, and disabled (reduced opacity, `cursor: not-allowed`, no hover change). Read-only mode uses the disabled treatment for edit controls rather than hiding them, so layout does not shift when Edit Mode toggles.
 

@@ -717,3 +717,82 @@ test('makeCalendarSet supports special workdays overriding weekends and holidays
   );
   assert.match(report, /\[12\/24 - 12\/26\]/);
 });
+
+test('resolveTrapFocusIndex keeps Tab and Shift+Tab inside the open modal', async () => {
+  const { resolveTrapFocusIndex, TRAP_BLOCK, TRAP_NATIVE } = await import('../frontend/js/core/focus_trap.js');
+
+  // Focus is behind the overlay (e.g. on the header button that opened the modal): pull it inside.
+  assert.equal(resolveTrapFocusIndex({ count: 5, activeIndex: -1, shiftKey: false }), 0);
+  assert.equal(resolveTrapFocusIndex({ count: 5, activeIndex: -1, shiftKey: true }), 4);
+
+  // Wrap at both ends instead of escaping to the page.
+  assert.equal(resolveTrapFocusIndex({ count: 5, activeIndex: 4, shiftKey: false }), 0);
+  assert.equal(resolveTrapFocusIndex({ count: 5, activeIndex: 0, shiftKey: true }), 4);
+
+  // In the middle the browser's own tab order applies.
+  assert.equal(resolveTrapFocusIndex({ count: 5, activeIndex: 2, shiftKey: false }), TRAP_NATIVE);
+  assert.equal(resolveTrapFocusIndex({ count: 5, activeIndex: 4, shiftKey: true }), TRAP_NATIVE);
+  assert.equal(resolveTrapFocusIndex({ count: 5, activeIndex: 0, shiftKey: false }), TRAP_NATIVE);
+
+  // A single control keeps focus; a modal with nothing focusable swallows Tab entirely.
+  assert.equal(resolveTrapFocusIndex({ count: 1, activeIndex: 0, shiftKey: false }), 0);
+  assert.equal(resolveTrapFocusIndex({ count: 1, activeIndex: 0, shiftKey: true }), 0);
+  assert.equal(resolveTrapFocusIndex({ count: 0, activeIndex: -1, shiftKey: false }), TRAP_BLOCK);
+
+  // Stale or malformed indexes are treated as "outside".
+  assert.equal(resolveTrapFocusIndex({ count: 3, activeIndex: 7, shiftKey: false }), 0);
+  assert.equal(resolveTrapFocusIndex({ count: 3, activeIndex: undefined, shiftKey: true }), 2);
+});
+
+test('text and filled-control color tokens meet WCAG 4.5:1 contrast in light and dark themes', () => {
+  const blockOf = (selector) => {
+    const start = cssSrc.indexOf(`${selector} {`);
+    assert.ok(start !== -1, `Missing token block ${selector}`);
+    return cssSrc.slice(start, cssSrc.indexOf('\n}', start));
+  };
+  const light = blockOf(':root');
+  const dark = blockOf(':root[data-theme="dark"]');
+  const hexOf = (block, name) => block.match(new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})\\b`))?.[1];
+  // Dark theme inherits any token it does not override.
+  const token = (theme, name) => {
+    const value = (theme === 'dark' && hexOf(dark, name)) || hexOf(light, name);
+    assert.ok(value, `Token --${name} must be a 6-digit hex color`);
+    return value;
+  };
+  const luminance = (hex) => {
+    const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+
+  const pairs = [
+    ['text-primary', 'bg-surface'],
+    ['text-secondary', 'bg-surface'],
+    ['text-muted', 'bg-surface'],
+    ['text-muted', 'bg-app'],
+    ['text-muted', 'bg-subtle'],
+    ['text-holiday', 'bg-surface'],
+    ['status-in-progress', 'bg-surface'],
+    ['status-done', 'bg-surface'],
+    ['milestone-text', 'bg-surface'],
+    ['on-accent', 'accent-fill'],
+    ['on-accent', 'accent-fill-hover'],
+    ['on-accent', 'danger-fill'],
+    ['on-accent', 'danger-fill-hover'],
+    ['on-accent', 'toast-bg'],
+    ['on-accent', 'toast-success'],
+    ['on-accent', 'toast-error'],
+    ['on-accent', 'toast-info'],
+    ['inverse-text', 'inverse-bg'],
+  ];
+  for (const theme of ['light', 'dark']) {
+    for (const [fg, bg] of pairs) {
+      const ratio = contrast(token(theme, fg), token(theme, bg));
+      assert.ok(ratio >= 4.5, `${theme}: --${fg} on --${bg} is ${ratio.toFixed(2)}:1, needs 4.5:1`);
+    }
+  }
+});

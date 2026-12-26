@@ -24,7 +24,7 @@
 
   --text-primary: #0f172a;
   --text-secondary: #475569;
-  --text-muted: #64748b;
+  --text-muted: #5f6f86;
   --text-weekend: #64748b;
   --text-holiday: #e11d48;
   --text-special-workday: #1d4ed8;
@@ -41,6 +41,11 @@
 
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
+  /* Filled controls carrying --on-accent text; kept dark enough for 4.5:1 in both themes */
+  --accent-fill: #2563eb;
+  --accent-fill-hover: #1d4ed8;
+  --danger-fill: #dc2626;
+  --danger-fill-hover: #b91c1c;
   --accent-soft: #dbeafe;
   --accent-soft-text: #1e40af;
 
@@ -63,7 +68,7 @@
   --brand-from: #2563eb;
   --brand-to: #0ea5e9;
   --status-in-progress: #2563eb;
-  --status-done: #16a34a;
+  --status-done: #15803d;
   --owner-stripe-fallback: #0e9bd8;
   --group-stripe-fallback: #64748b;
   --milestone: #e11d48;
@@ -168,7 +173,7 @@
   --fs-sm: 12px;
   --fs-xs: 11.5px;
   --fs-2xs: 10.5px;
-  --fs-3xs: 9.5px;
+  --fs-3xs: 10px;
   --fs-title: 15px;
   --fs-modal-title: 15.5px;
   --fs-display: 18px;
@@ -419,11 +424,11 @@ body.is-col-resizing {
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--on-accent);
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--accent-fill-hover);
 }
 
 .btn-primary-soft {
@@ -454,11 +459,11 @@ body.is-col-resizing {
 }
 
 .btn-danger {
-  background: var(--danger);
+  background: var(--danger-fill);
   color: var(--on-accent);
 }
 .btn-danger:hover:not(:disabled) {
-  background: var(--danger-hover);
+  background: var(--danger-fill-hover);
 }
 
 .btn-danger-outline {
@@ -522,7 +527,7 @@ body.is-col-resizing {
 }
 .lang-btn.is-active,
 .scale-btn.is-active {
-  background: var(--accent);
+  background: var(--accent-fill);
   color: var(--on-accent);
 }
 
@@ -2693,6 +2698,10 @@ select.form-select-xs {
   border: 1px solid var(--border);
   color: var(--text-primary);
   font-size: var(--fs-xs);
+  /* Match sibling .form-input / .form-select height so read-only values share the row's key line */
+  display: flex;
+  align-items: center;
+  min-height: var(--ctrl-h-md);
 }
 
 .group-summary-box {

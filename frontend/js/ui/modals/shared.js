@@ -1,5 +1,6 @@
 // Shared modal stack, DOM helpers, popovers, Confirm & Password dialogs
 import { api } from '../../core/api.js';
+import { FOCUSABLE_SELECTOR, TRAP_BLOCK, TRAP_NATIVE, resolveTrapFocusIndex } from '../../core/focus_trap.js';
 import { t, translateError } from '../../core/i18n.js';
 
 export function el(tag, className, text) {
@@ -34,8 +35,12 @@ function getModalRoot() {
 
 export function pushModal(overlay, onClose) {
   const root = getModalRoot();
+  // Remember what had focus so closing the modal hands focus back to its trigger.
+  const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+    ? document.activeElement
+    : null;
   root.appendChild(overlay);
-  const entry = { overlay, onClose };
+  const entry = { overlay, onClose, opener };
   modalStack.push(entry);
 
   overlay.addEventListener('mousedown', (e) => {
@@ -51,10 +56,33 @@ function closeModal(entry, { silent = false } = {}) {
   setActivePopoverCloser(null);
   const idx = modalStack.indexOf(entry);
   if (idx !== -1) modalStack.splice(idx, 1);
+  const hadFocus = entry.overlay.contains(document.activeElement) || document.activeElement === document.body;
   entry.overlay.remove();
+  if (hadFocus && entry.opener?.isConnected && !entry.opener.disabled) {
+    entry.opener.focus({ preventScroll: true });
+  }
   if (!silent) {
     entry.onClose?.();
   }
+}
+
+function getVisibleFocusables(container) {
+  return [...container.querySelectorAll(FOCUSABLE_SELECTOR)].filter((node) => node.getClientRects().length > 0);
+}
+
+// Keep Tab / Shift+Tab inside the top modal so focus never reaches controls behind the overlay.
+function trapTabInTopModal(e) {
+  if (e.key !== 'Tab' || modalStack.length === 0 || activePopoverCloser) return;
+  const overlay = modalStack[modalStack.length - 1].overlay;
+  const focusables = getVisibleFocusables(overlay);
+  const target = resolveTrapFocusIndex({
+    count: focusables.length,
+    activeIndex: focusables.indexOf(document.activeElement),
+    shiftKey: e.shiftKey,
+  });
+  if (target === TRAP_NATIVE) return;
+  e.preventDefault();
+  if (target !== TRAP_BLOCK) focusables[target].focus();
 }
 
 export function closeAllModals({ silent = false } = {}) {
@@ -67,6 +95,8 @@ export function closeAllModals({ silent = false } = {}) {
 export function hasOpenModal() {
   return modalStack.length > 0;
 }
+
+window.addEventListener('keydown', trapTabInTopModal, true);
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {

@@ -28,7 +28,7 @@ worklog-gantt/
 │   ├── styles/main.css      # Light/Dark + 3-tier UI scale stylesheet (served at /static/styles/main.css)
 │   └── js/
 │       ├── app.js           # State orchestration, toolbar, URL filter/task sync, snapshots
-│       ├── core/            # Zero-DOM testable modules: api.js, calendar.js, gantt_helpers.js, i18n.js (100% JA/ZH), report.js, template_helpers.js
+│       ├── core/            # Zero-DOM testable modules: api.js, calendar.js, focus_trap.js, gantt_helpers.js, i18n.js (100% JA/ZH), report.js, template_helpers.js
 │       └── ui/              # gantt.js, modals.js (barrel) + modals/{shared,task_modal,templates_modal,recurring_modal,report_modal,admin_modal}.js
 ├── extension/               # Chromium extension for live Jira/Confluence browser-session preview (+ extension/tests/)
 ├── tests/                   # Pytest suite (isolated temp DATA_DIR per test) + Node frontend logic tests (*.mjs)
