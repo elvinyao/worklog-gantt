@@ -436,6 +436,29 @@ export function resolveVerticalMoveIntent({
 
 // Compute next day-column width for zoom buttons (+/-) without boundary inversion
 // when `currentWidth` sits below `steps[0]` (e.g. 16px reached via Ctrl+wheel).
+/**
+ * Pick the timeline scale and day width that show `columnCount` day columns inside
+ * `viewportWidth` ("zoom to all tasks"). Stays on the day scale while a column can be at least
+ * MIN_DAY_WIDTH wide; otherwise falls back to the finest coarser scale that fits.
+ * `coarseScales` is ordered finest first: [{ scale, dayWidth }].
+ */
+export function computeFitAllView({
+  columnCount,
+  viewportWidth,
+  coarseScales = [],
+  maxDayWidth = 58,
+}) {
+  const cols = Math.max(1, Math.round(Number(columnCount) || 1));
+  const vpW = Math.max(1, Number(viewportWidth) || 1);
+  const fitW = Math.floor(vpW / cols);
+  if (fitW >= MIN_DAY_WIDTH || !coarseScales.length) {
+    return { scale: 'day', dayWidth: clamp(fitW, MIN_DAY_WIDTH, Math.min(maxDayWidth, MAX_DAY_WIDTH)) };
+  }
+  const fitting = coarseScales.find((s) => s.dayWidth * cols <= vpW);
+  const chosen = fitting || coarseScales[coarseScales.length - 1];
+  return { scale: chosen.scale, dayWidth: chosen.dayWidth };
+}
+
 export function computeNextZoomWidth(
   currentWidth,
   direction,

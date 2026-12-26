@@ -70,6 +70,133 @@ STATUS_LABELS: dict[str, str] = {
     "done": "完了",
 }
 
+# Message language is a per-channel setting (`config.language`); the server has no "current
+# user" when a scheduled digest goes out. Japanese stays the default for existing channels.
+REMINDER_LANGUAGES = ("ja", "zh", "en")
+DEFAULT_REMINDER_LANGUAGE = "ja"
+
+_REMINDER_TEXT: dict[str, dict[str, str]] = {
+    "ja": {
+        "event.end_today": "終了日当日",
+        "event.before_end": "終了間近",
+        "event.overdue": "期限超過",
+        "event.start_today": "開始日当日",
+        "event.test": "テスト通知",
+        "short.overdue": "超過",
+        "short.end_today": "当日",
+        "short.before_end": "間近",
+        "short.start_today": "開始",
+        "short.test": "テスト",
+        "status.todo": "未着手",
+        "status.in_progress": "進行中",
+        "status.done": "完了",
+        "progress": "進捗 {pct}%",
+        "owner": "担当: {name}",
+        "memo": "メモ: {text}",
+        "links": "リンク: {text}",
+        "duration": "{n}日",
+        "title": "WBS リマインド",
+        "board": "ボード",
+        "open": "開く",
+        "col_kind": "区分",
+        "col_parent": "親タスク",
+        "col_task": "タスク",
+        "paren": "（{text}）",
+        "range_sep": "〜",
+    },
+    "zh": {
+        "event.end_today": "今天到期",
+        "event.before_end": "即将到期",
+        "event.overdue": "已逾期",
+        "event.start_today": "今天开始",
+        "event.test": "测试通知",
+        "short.overdue": "逾期",
+        "short.end_today": "今天",
+        "short.before_end": "临近",
+        "short.start_today": "开始",
+        "short.test": "测试",
+        "status.todo": "未开始",
+        "status.in_progress": "进行中",
+        "status.done": "已完成",
+        "progress": "进度 {pct}%",
+        "owner": "负责人: {name}",
+        "memo": "备注: {text}",
+        "links": "链接: {text}",
+        "duration": "{n}天",
+        "title": "WBS 提醒",
+        "board": "看板",
+        "open": "打开",
+        "col_kind": "类别",
+        "col_parent": "父任务",
+        "col_task": "任务",
+        "paren": "（{text}）",
+        "range_sep": "〜",
+    },
+    "en": {
+        "event.end_today": "Due today",
+        "event.before_end": "Due soon",
+        "event.overdue": "Overdue",
+        "event.start_today": "Starts today",
+        "event.test": "Test notification",
+        "short.overdue": "Overdue",
+        "short.end_today": "Today",
+        "short.before_end": "Soon",
+        "short.start_today": "Start",
+        "short.test": "Test",
+        "status.todo": "To do",
+        "status.in_progress": "In progress",
+        "status.done": "Done",
+        "progress": "Progress {pct}%",
+        "owner": "Owner: {name}",
+        "memo": "Note: {text}",
+        "links": "Links: {text}",
+        "duration": "{n}d",
+        "title": "WBS reminders",
+        "board": "Board",
+        "open": "Open",
+        "col_kind": "Type",
+        "col_parent": "Parent task",
+        "col_task": "Task",
+        "paren": " ({text})",
+        "range_sep": "–",
+    },
+}
+
+# Default single-reminder template per language. `DEFAULT_REMINDER_TEMPLATE` (Japanese) is what
+# channels store; a channel still on that default renders the default of its own language.
+LOCALIZED_DEFAULT_TEMPLATES: dict[str, str] = {
+    "ja": DEFAULT_REMINDER_TEMPLATE,
+    "zh": (
+        "**[{event}] {task_name}**\n"
+        "父任务: {parent_info} | 负责人: {owner_mention} | 期间: {start_date} 〜 {end_date}"
+        " | 进度: {progress}{reminder_note_line}{links_line}"
+    ),
+    "en": (
+        "**[{event}] {task_name}**\n"
+        "Parent: {parent_info} | Owner: {owner_mention} | {start_date} – {end_date} | Progress: {progress}"
+        "{reminder_note_line}{links_line}"
+    ),
+}
+
+
+def normalize_reminder_language(value: Any) -> str:
+    lang = str(value or "").strip().lower()
+    return lang if lang in REMINDER_LANGUAGES else DEFAULT_REMINDER_LANGUAGE
+
+
+def _rt(lang: str, key: str, **fmt: Any) -> str:
+    table = _REMINDER_TEXT.get(lang) or _REMINDER_TEXT[DEFAULT_REMINDER_LANGUAGE]
+    text = table.get(key)
+    if text is None:
+        return key.split(".", 1)[-1]
+    return text.format(**fmt) if fmt else text
+
+
+def _is_default_template(template_text: str | None) -> bool:
+    raw = (template_text or "").strip()
+    return not raw or any(raw == tpl.strip() for tpl in LOCALIZED_DEFAULT_TEMPLATES.values())
+
+
 _PLACEHOLDER_RE = re.compile(r"\{([a-z_]+)\}")
 _REMINDER_DISPATCH_LOCK = threading.Lock()
 
@@ -204,6 +331,7 @@ def _format_parent_info(
     parent_task: dict[str, Any] | None,
     users_by_id: dict[int, dict[str, Any]] | None,
     holidays: HolidaySpec | None,
+    lang: str = DEFAULT_REMINDER_LANGUAGE,
 ) -> str:
     if not parent_task:
         return "-"
@@ -211,14 +339,16 @@ def _format_parent_info(
     parts: list[str] = []
     if holidays is not None and parent_task.get("start_date"):
         _, p_end = task_span(parent_task, holidays)
-        parts.append(f"{parent_task['start_date']}〜{p_end.isoformat()}")
+        parts.append(f"{parent_task['start_date']}{_rt(lang, 'range_sep')}{p_end.isoformat()}")
     p_prog = int(parent_task.get("progress", 0))
-    parts.append(f"進捗 {p_prog}%")
+    parts.append(_rt(lang, "progress", pct=p_prog))
     if users_by_id is not None:
         p_owner = users_by_id.get(parent_task.get("owner_id", -1))
         if p_owner:
-            parts.append(f"担当: {p_owner.get('display_name') or p_owner.get('username') or ''}")
-    return f"{p_name}（{' · '.join(parts)}）" if parts else p_name
+            parts.append(
+                _rt(lang, "owner", name=p_owner.get("display_name") or p_owner.get("username") or "")
+            )
+    return f"{p_name}{_rt(lang, 'paren', text=' · '.join(parts))}" if parts else p_name
 
 
 def render_reminder_message(
@@ -232,12 +362,14 @@ def render_reminder_message(
     *,
     users_by_id: dict[int, dict[str, Any]] | None = None,
     holidays: HolidaySpec | None = None,
+    lang: str = DEFAULT_REMINDER_LANGUAGE,
 ) -> str:
+    lang = normalize_reminder_language(lang)
     end_str = end_date_val.isoformat() if isinstance(end_date_val, date) else str(end_date_val)
     owner_name = owner["display_name"] if owner else ""
     owner_mention = _format_owner_mention(owner)
     display_name = _format_task_display_name(task)
-    parent_info = _format_parent_info(parent_task, users_by_id, holidays)
+    parent_info = _format_parent_info(parent_task, users_by_id, holidays, lang)
 
     clean_board_url = str(board_url or "").strip()
     raw_task_id = str(task.get("id") or "")
@@ -249,7 +381,7 @@ def render_reminder_message(
     task_link = f"[{_escape_md_link_text(display_name)}]({task_url})" if task_url else f"**{display_name}**"
 
     reminder_note = (task.get("reminder_note") or "").strip()
-    reminder_note_line = f"\nメモ: {reminder_note}" if reminder_note else ""
+    reminder_note_line = f"\n{_rt(lang, 'memo', text=reminder_note)}" if reminder_note else ""
 
     url_links: list[str] = []
     for cf in task.get("custom_fields") or []:
@@ -259,12 +391,12 @@ def render_reminder_message(
                 label = _escape_md_link_text(str(cf.get("label") or "").strip() or val)
                 url_links.append(f"[{label}]({_encode_md_link_url(val)})")
     links = ", ".join(url_links)
-    links_line = f"\nリンク: {links}" if links else ""
+    links_line = f"\n{_rt(lang, 'links', text=links)}" if links else ""
 
     status_raw = str(task.get("status") or "todo")
     progress_pct = int(task.get("progress", 0))
     replacements = {
-        "event": EVENT_LABELS.get(event_type, event_type),
+        "event": _rt(lang, f"event.{event_type}"),
         "task_name": display_name,
         "task_link": task_link,
         "task_url": task_url or clean_board_url,
@@ -272,11 +404,11 @@ def render_reminder_message(
         "parent_info": parent_info,
         "owner": owner_name,
         "owner_mention": owner_mention,
-        "status": STATUS_LABELS.get(status_raw, status_raw),
+        "status": _rt(lang, f"status.{status_raw}"),
         "progress": f"{progress_pct}%",
         "start_date": str(task.get("start_date") or ""),
         "end_date": end_str,
-        "duration": f"{task.get('duration_days', 1)}日",
+        "duration": _rt(lang, "duration", n=task.get("duration_days", 1)),
         "reminder_note": reminder_note,
         "reminder_note_line": reminder_note_line,
         "links": links,
@@ -284,7 +416,9 @@ def render_reminder_message(
         "board_url": clean_board_url,
     }
 
-    template = template_text or DEFAULT_REMINDER_TEMPLATE
+    template = (
+        LOCALIZED_DEFAULT_TEMPLATES[lang] if _is_default_template(template_text) else str(template_text)
+    )
     return _PLACEHOLDER_RE.sub(lambda m: replacements.get(m.group(1), m.group(0)), template)
 
 
@@ -297,6 +431,7 @@ def render_daily_digest(
     *,
     board_url: str = "",
     template_text: str | None = None,
+    lang: str = DEFAULT_REMINDER_LANGUAGE,
 ) -> str:
     """Render all due reminders for the day as a single Mattermost digest post.
 
@@ -304,18 +439,19 @@ def render_daily_digest(
     (`区分 | 親タスク | タスク`), grouped first by parent task (`－` when none) and
     then ordered by urgency (`overdue` -> `end_today` -> `before_end` -> `start_today`).
     """
+    lang = normalize_reminder_language(lang)
     clean_board_url = str(board_url or "").strip()
-    raw_tpl = (template_text or "").strip()
-    use_custom_template = bool(raw_tpl) and raw_tpl != DEFAULT_REMINDER_TEMPLATE.strip()
+    use_custom_template = not _is_default_template(template_text)
+
+    header = f"### 📅 {_rt(lang, 'title')} ({today_iso})"
+    if clean_board_url:
+        header += f"  [{_rt(lang, 'board')}]({_encode_md_link_url(clean_board_url)})"
 
     if use_custom_template:
         grouped: dict[str, list[dict[str, Any]]] = {}
         for item in due_items:
             grouped.setdefault(item["event_type"], []).append(item)
 
-        header = f"### 📅 WBS リマインド ({today_iso})"
-        if clean_board_url:
-            header += f"  [ボード]({_encode_md_link_url(clean_board_url)})"
         lines: list[str] = [header]
 
         ordered_events = [ev for ev in EVENT_ORDER if ev in grouped] + [
@@ -324,7 +460,7 @@ def render_daily_digest(
         for ev in ordered_events:
             ev_items = grouped[ev]
             icon = EVENT_ICONS.get(ev, "•")
-            label = EVENT_LABELS.get(ev, ev)
+            label = _rt(lang, f"event.{ev}")
             lines.append("")
             lines.append(f"#### {icon} {label}")
             for item in ev_items:
@@ -346,21 +482,19 @@ def render_daily_digest(
                     board_url=clean_board_url,
                     users_by_id=users_by_id,
                     holidays=holidays,
+                    lang=lang,
                 )
                 item_lines = [ln for ln in rendered_item.splitlines() if ln.strip()]
                 if item_lines:
                     first_ln = item_lines[0]
                     if task_url and task_url not in rendered_item:
-                        first_ln = f"{first_ln}  [開く]({task_url})"
+                        first_ln = f"{first_ln}  [{_rt(lang, 'open')}]({task_url})"
                     lines.append(f"- {first_ln}")
                     for extra_ln in item_lines[1:]:
                         lines.append(f"  - {extra_ln}")
         return "\n".join(lines)
 
     # Default A2 layout: per-owner 3-column Markdown tables grouped by parent task then event urgency
-    header = f"### 📅 WBS リマインド ({today_iso})"
-    if clean_board_url:
-        header += f"  [ボード]({_encode_md_link_url(clean_board_url)})"
     lines = [header]
 
     by_owner: dict[Any, list[dict[str, Any]]] = {}
@@ -405,14 +539,14 @@ def render_daily_digest(
         lines.append("")
         lines.append(owner_heading)
         lines.append("")
-        lines.append("| 区分 | 親タスク | タスク |")
+        lines.append(f"| {_rt(lang, 'col_kind')} | {_rt(lang, 'col_parent')} | {_rt(lang, 'col_task')} |")
         lines.append("| :--- | :--- | :--- |")
 
         for item in owner_items:
             task = item["task"]
             ev = str(item.get("event_type") or "")
             icon = EVENT_ICONS.get(ev, "•")
-            short_label = EVENT_SHORT_LABELS.get(ev, EVENT_LABELS.get(ev, ev))
+            short_label = _rt(lang, f"short.{ev}")
             ev_cell = f"{icon} {short_label}"
 
             pid = task.get("parent_id")
@@ -435,7 +569,7 @@ def render_daily_digest(
 
             rem_note = _escape_md_table_cell(str(task.get("reminder_note") or ""))
             if rem_note:
-                task_cell = f"{task_cell}（{rem_note}）"
+                task_cell = f"{task_cell}{_rt(lang, 'paren', text=rem_note)}"
 
             lines.append(f"| {ev_cell} | {parent_cell} | {task_cell} |")
 
@@ -564,6 +698,7 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
             today_iso,
             board_url=board_url,
             template_text=ch.get("template_text"),
+            lang=normalize_reminder_language((ch["config"] or {}).get("language")),
         )
 
         try:

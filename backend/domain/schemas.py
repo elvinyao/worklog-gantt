@@ -424,6 +424,7 @@ class NotificationPreviewRequest(BaseModel):
     event_type: str | None = None
     template_text: str | None = None
     reminder_note: str | None = None
+    language: str | None = None
 
 
 class NotificationTestRequest(BaseModel):

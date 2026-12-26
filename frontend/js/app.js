@@ -1796,6 +1796,7 @@ function bindTimelineAndBoardEvents() {
   $('btn-nav-p3').addEventListener('click', () => gantt.shiftViewportMonths(3));
   $('btn-zoom-out').addEventListener('click', () => gantt.zoom(-1));
   $('btn-zoom-in').addEventListener('click', () => gantt.zoom(1));
+  $('btn-zoom-fit').addEventListener('click', () => gantt.fitAll());
 
   // History snapshot selection & date picker
   $('sel-snapshot').addEventListener('change', (e) => {

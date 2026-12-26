@@ -900,3 +900,38 @@ test('text and filled-control color tokens meet WCAG 4.5:1 contrast in light and
     }
   }
 });
+
+test('computeFitAllView keeps the day scale while columns fit, else falls back to a coarser scale', async () => {
+  const { computeFitAllView, MIN_DAY_WIDTH } = await import('../frontend/js/core/gantt_helpers.js');
+  const coarse = [
+    { scale: 'week', dayWidth: 10 },
+    { scale: 'month', dayWidth: 3.5 },
+    { scale: 'quarter', dayWidth: 1.4 },
+  ];
+  // 20 columns in 1000px: day scale, width capped so a short plan is not blown up
+  assert.deepEqual(computeFitAllView({ columnCount: 20, viewportWidth: 1000, coarseScales: coarse }), {
+    scale: 'day',
+    dayWidth: 50,
+  });
+  assert.equal(computeFitAllView({ columnCount: 3, viewportWidth: 1000, coarseScales: coarse }).dayWidth, 58);
+  // exactly at the minimum readable width stays on the day scale
+  assert.deepEqual(
+    computeFitAllView({ columnCount: 60, viewportWidth: 60 * MIN_DAY_WIDTH, coarseScales: coarse }),
+    { scale: 'day', dayWidth: MIN_DAY_WIDTH }
+  );
+  // one column more no longer fits: finest coarser scale that fits
+  assert.equal(
+    computeFitAllView({ columnCount: 61, viewportWidth: 60 * MIN_DAY_WIDTH, coarseScales: coarse }).scale,
+    'week'
+  );
+  assert.equal(computeFitAllView({ columnCount: 200, viewportWidth: 960, coarseScales: coarse }).scale, 'month');
+  assert.equal(computeFitAllView({ columnCount: 500, viewportWidth: 960, coarseScales: coarse }).scale, 'quarter');
+  // nothing fits: coarsest scale rather than an unusable width
+  assert.deepEqual(computeFitAllView({ columnCount: 5000, viewportWidth: 960, coarseScales: coarse }), {
+    scale: 'quarter',
+    dayWidth: 1.4,
+  });
+  // degenerate input never yields NaN or zero width
+  const odd = computeFitAllView({ columnCount: 0, viewportWidth: 0, coarseScales: coarse });
+  assert.ok(Number.isFinite(odd.dayWidth) && odd.dayWidth > 0);
+});

@@ -1350,7 +1350,19 @@ export function openAdminModal({
     userIn.value = cfg.username || '';
     userRow.appendChild(userIn);
 
-    cfgGrid.append(whRow, timeRow, chanRow, userRow);
+    // Message language is per channel: scheduled digests have no "current user" language.
+    const langRow = el('div', 'form-row');
+    langRow.appendChild(el('label', 'form-label', t('notifLanguage')));
+    const langSel = el('select', 'form-select form-select-sm');
+    for (const [code, name] of [['ja', '日本語'], ['zh', '中文'], ['en', 'English']]) {
+      const opt = el('option', null, name);
+      opt.value = code;
+      langSel.appendChild(opt);
+    }
+    langSel.value = ['ja', 'zh', 'en'].includes(cfg.language) ? cfg.language : 'ja';
+    langRow.appendChild(langSel);
+
+    cfgGrid.append(whRow, timeRow, chanRow, userRow, langRow);
     form.appendChild(cfgGrid);
 
     // Trigger Events
@@ -1439,6 +1451,7 @@ export function openAdminModal({
           const res = await api.previewNotification(ch.id, {
             template_text: tplArea.value,
             event_type: 'end_today',
+            language: langSel.value,
           });
           previewBox.textContent = res.rendered_text || '';
         } catch {
@@ -1447,6 +1460,7 @@ export function openAdminModal({
       }, 220);
     };
     tplArea.addEventListener('input', triggerPreview);
+    langSel.addEventListener('change', triggerPreview);
     triggerPreview();
 
     const collectPayload = () => {
@@ -1465,6 +1479,7 @@ export function openAdminModal({
           webhook_url: whIn.value.trim(),
           channel: chanIn.value.trim(),
           username: userIn.value.trim(),
+          language: langSel.value,
           board_url: cfg.board_url || window.location.origin,
         },
       };

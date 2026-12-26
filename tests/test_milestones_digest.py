@@ -767,3 +767,86 @@ def test_daily_digest_a2_per_owner_tables_grouped_by_parent_then_event():
     ]
     assert len(kang_rows) == 1
     assert kang_rows[0].startswith("| ⏳ 間近 | 指摘一括登録メッセージ改善 | [結合テスト]")
+
+
+def test_reminder_language_follows_channel_setting(admin_client: TestClient):
+    """I-07: digest and single-reminder wording follow the channel's language; ja stays default."""
+    from backend.domain.reminders import render_daily_digest, render_reminder_message
+
+    parent = {"id": "p", "kind": "group", "parent_id": None, "name": "Release", "progress": 40}
+    task = {
+        "id": "t",
+        "parent_id": "p",
+        "name": "Write notes",
+        "owner_id": 1,
+        "status": "in_progress",
+        "progress": 50,
+        "start_date": "2026-12-21",
+        "duration_days": 3,
+        "reminder_note": "bring logs",
+    }
+    users = {1: {"id": 1, "display_name": "Yao", "chat_handle": "yao"}}
+    due = [{"task": task, "event_type": "overdue", "end_date": "2026-12-23"}]
+    tasks = {"p": parent, "t": task}
+
+    ja = render_daily_digest(due, tasks, users, set(), "2026-12-24", board_url="https://wbs.local")
+    assert "WBS リマインド" in ja and "| 区分 | 親タスク | タスク |" in ja and "🚨 超過" in ja
+
+    en = render_daily_digest(due, tasks, users, set(), "2026-12-24", board_url="https://wbs.local", lang="en")
+    assert "### 📅 WBS reminders (2026-12-24)  [Board](https://wbs.local)" in en
+    assert "| Type | Parent task | Task |" in en
+    assert "🚨 Overdue" in en and " (bring logs)" in en
+    assert not any("\u3040" <= ch <= "\u30ff" for ch in en), "no kana may remain in an English digest"
+
+    zh = render_daily_digest(due, tasks, users, set(), "2026-12-24", lang="zh")
+    assert "WBS 提醒" in zh and "| 类别 | 父任务 | 任务 |" in zh and "🚨 逾期" in zh
+
+    # A channel still on the stored (Japanese) default template gets its own language's default.
+    from backend.core.db import DEFAULT_REMINDER_TEMPLATE
+
+    single = render_reminder_message(
+        DEFAULT_REMINDER_TEMPLATE,
+        task,
+        parent,
+        users[1],
+        "overdue",
+        "2026-12-23",
+        users_by_id=users,
+        lang="en",
+    )
+    assert single.startswith("**[Overdue] Write notes**\nParent: Release (Progress 40%) | Owner: @yao | ")
+    assert "Note: bring logs" in single
+
+    # A custom template is kept verbatim; only the placeholders are localized.
+    custom = render_reminder_message(
+        "{event} / {status} / {duration}", task, parent, users[1], "overdue", "x", lang="zh"
+    )
+    assert custom == "已逾期 / 进行中 / 3天"
+
+    # Unknown language falls back to Japanese instead of failing a scheduled send.
+    assert "WBS リマインド" in render_daily_digest(due, tasks, users, set(), "2026-12-24", lang="fr")
+
+    # The setting is stored per channel, validated, and used by the preview endpoint.
+    saved = admin_client.put(
+        "/api/notifications/channels/default_mattermost",
+        json={"config": {"webhook_url": "https://mm.example.com/hooks/abc", "language": "en"}},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["channel"]["config"]["language"] == "en"
+    preview = admin_client.post(
+        "/api/notifications/channels/default_mattermost/preview", json={"event_type": "end_today"}
+    )
+    assert preview.status_code == 200, preview.text
+    assert "[Due today]" in preview.json()["rendered_text"]
+    override = admin_client.post(
+        "/api/notifications/channels/default_mattermost/preview",
+        json={"event_type": "end_today", "language": "zh"},
+    )
+    assert "[今天到期]" in override.json()["rendered_text"]
+
+    bad = admin_client.put(
+        "/api/notifications/channels/default_mattermost",
+        json={"config": {"webhook_url": "https://mm.example.com/hooks/abc", "language": "xx"}},
+    )
+    assert bad.status_code == 400
+    assert bad.json()["error_code"] == "INVALID_NOTIFICATION_CONFIG"

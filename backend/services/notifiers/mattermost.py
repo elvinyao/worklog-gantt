@@ -91,6 +91,9 @@ class MattermostWebhookNotifier(NotifierPlugin):
         username = str(config.get("username") or "").strip()
         icon_emoji = str(config.get("icon_emoji") or "").strip()
         board_url = str(config.get("board_url") or "").strip()
+        language = str(config.get("language") or "ja").strip().lower()
+        if language not in ("ja", "zh", "en"):
+            raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "language must be one of ja, zh, en")
 
         if require_complete and not webhook_url:
             raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "webhook_url is required when enabled")
@@ -111,6 +114,7 @@ class MattermostWebhookNotifier(NotifierPlugin):
             "username": username,
             "icon_emoji": icon_emoji,
             "board_url": board_url,
+            "language": language,
         }
 
     def send(self, text: str, config: dict[str, Any]) -> tuple[bool, str]:

@@ -21,6 +21,7 @@ from backend.core.errors import AppError
 from backend.domain.holidays import load_working_calendar
 from backend.domain.reminders import (
     VALID_REMINDER_EVENTS_SET,
+    normalize_reminder_language,
     render_daily_digest,
     render_reminder_message,
     run_reminder_check,
@@ -249,6 +250,9 @@ def preview_channel_message(
         board_url=board_url,
         users_by_id=users_by_id,
         holidays=holidays,
+        lang=normalize_reminder_language(
+            (body.language if body and body.language else None) or (ch["config"] or {}).get("language")
+        ),
     )
     return {"rendered_text": rendered}
 
@@ -291,6 +295,7 @@ def test_channel(
         today_in_tz().isoformat(),
         board_url=board_url,
         template_text=ch["template_text"],
+        lang=normalize_reminder_language(validated_config.get("language")),
     )
 
     try:

@@ -2,6 +2,15 @@
 
 Notable changes per release. Versions follow [Semantic Versioning](https://semver.org/): a MAJOR bump means an upgrade needs manual steps, MINOR adds features, PATCH fixes bugs. Entries marked **Upgrade note** describe what an existing installation has to know; see [docs/UPGRADE.md](docs/UPGRADE.md) for the procedure.
 
+## [Unreleased]
+
+### Added
+- "Show all tasks" button (⤢) next to the zoom buttons: picks the scale and column width that fit the whole plan.
+- Reminder messages in Japanese, Chinese or English, chosen per notification channel (Japanese stays the default).
+
+### Fixed
+- Chinese report export used Japanese section headings.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

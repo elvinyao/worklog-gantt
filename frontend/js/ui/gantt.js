@@ -45,6 +45,7 @@ import {
   resolveViewPrefs,
   shouldActivateLeftReorderDrag,
   taskMatchesLegendFilter,
+  computeFitAllView,
 } from '../core/gantt_helpers.js';
 import {
   formatDays,
@@ -1684,6 +1685,53 @@ export class GanttView {
     } else {
       this.scrollToDayAtFraction(this.todayDay, 1 / 3);
     }
+  }
+
+  /** Zoom and scroll so every task on the board (first start to last end) is in view. */
+  fitAll() {
+    let minDay = null;
+    let maxDay = null;
+    for (const task of this.board.tasks) {
+      const s = parseIsoDay(task.start_date);
+      if (s === null) continue;
+      const e = endDay(s, task.duration_days, this.holidaySet);
+      if (minDay === null || s < minDay) minDay = s;
+      if (maxDay === null || e > maxDay) maxDay = e;
+    }
+    if (minDay === null) {
+      this.fitToday({ preserveSavedDayWidth: false });
+      return;
+    }
+    const PAD_DAYS = 2;
+    const spanDays = buildVisibleDays(minDay - PAD_DAYS, maxDay + PAD_DAYS, {
+      hideWeekends: this.hideWeekends,
+      hideHolidays: this.hideHolidays,
+      holidaySet: this.holidaySet,
+    });
+    const view = computeFitAllView({
+      columnCount: spanDays.length,
+      viewportWidth: this.dom.viewport.clientWidth || 960,
+      coarseScales: ['week', 'month', 'quarter'].map((scale) => ({
+        scale,
+        dayWidth: SCALE_PRESETS[scale].defaultWidth,
+      })),
+    });
+    const scaleChanged = view.scale !== this.scale;
+    this.scale = view.scale;
+    this.dayWidth = view.dayWidth;
+    if (view.scale === 'day') {
+      this.dayScaleWidth = view.dayWidth;
+      this.dayWidthCustomized = true;
+    }
+    this.rangeStart = addMonthsDay(minDay, -2);
+    this.rangeEnd = addMonthsDay(maxDay, 2);
+    this.cb.onViewPrefsChange?.(this.getViewPrefs());
+    if (scaleChanged) this.cb.onScaleChanged?.(this.scale);
+    this.render();
+    const col = findNearestColumnAtOrAfter(minDay - PAD_DAYS, this.visibleDays);
+    const vp = this.dom.viewport;
+    vp.scrollLeft = Math.max(0, Math.round(col * this.dayWidth));
+    this.dom.headWrap.scrollLeft = vp.scrollLeft;
   }
 
   shiftViewportMonths(deltaMonths) {
