@@ -6,6 +6,7 @@
 - **Actors**:
   - **Admins**: Trusted team leads who toggle Edit Mode to mutate board data, manage users/holidays/backups/webhooks, and inspect audit logs.
   - **Members**: Trusted teammates with read-only board access, plus value edits on tasks assigned to them: `status`, `progress`, `note`, and custom-field **values** only (`PATCH /api/tasks/{id}`; any other field, any other task, or a changed custom-field definition is `403 FORBIDDEN`). Scheduling, ownership, structure, archive/delete and every other write endpoint stay admin-only. Members may also change their own password/color and export reports.
+  - **Link holders (only when `SHARE_LINKS_ENABLED=true`; off by default)**: anyone holding a share link or calendar-feed address an administrator created. They are not authenticated and get exactly one thing: a read-only, trimmed copy of that link's board (`/share/<token>`, `GET /api/share/<token>/board`, `GET /api/ical/<token>.ics`). This is the only unauthenticated surface besides sign-in, setup, health and version; treat an address like a password and expose the server beyond the LAN only behind TLS.
   - **Untrusted Inputs**: Uploaded `.db` / `.json` / `.csv` files, external iCal feeds, webhook URLs, user-entered URLs/titles rendered into HTML, Markdown, or Confluence Wiki markup.
 
 ## Core Security Invariants
@@ -28,6 +29,15 @@
    - A custom holiday feed address may contain a private calendar token: it is returned to administrators only (`redact_sync_config_for`).
    - Enforce strict CSP (`script-src 'self'`), escape HTML/Markdown/Confluence Wiki output, and sanitize link URLs (`http:` / `https:` only).
    - Enforce bounded chunked upload/fetch limits (`MAX_DB_UPLOAD_BYTES`, `MAX_JSON_UPLOAD_BYTES`, `MAX_CSV_UPLOAD_BYTES`, `MAX_ICAL_BYTES` -> `413` / `502`).
+
+4. **Share Links (unauthenticated read-only access)**:
+   - Opt-in per deployment (`SHARE_LINKS_ENABLED`); with it off every public address answers `404` and links cannot be created, but existing ones can still be revoked.
+   - A token is 32 random bytes; the database and backups hold only its SHA-256 and first four characters. The address is shown once, when the link is created.
+   - A wrong, revoked, expired or wrong-kind token gets the same `404 SHARE_NOT_FOUND`. Requests are limited per client address (120 a minute, 20 wrong tokens a minute → `429 RATE_LIMITED`).
+   - Field trimming is an allow-list (`SHARED_TASK_FIELDS` in `backend/api/share.py`): no notes, custom fields, reminder settings, links, user names, chat handles, e-mail addresses, other boards, snapshots or archive. A new task field is not shared until it is added there on purpose.
+   - The share page is the normal app shell under the same strict CSP, served `no-store`, `noindex` and with `Referrer-Policy: no-referrer` so the token is not sent to other sites. It never calls a session endpoint.
+   - Every use bumps the link's counter and last-use time; the audit log gets `share_link_access` once per link, client address and day, plus `create_share_link` / `revoke_share_link`.
+   - Links are board-scoped, die with a JSON restore, and a `.db` restore brings back the links of that database (review them after restoring).
 
 ## Explicitly Out of Scope (Avoid Over-Engineering)
 

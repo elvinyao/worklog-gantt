@@ -26,4 +26,5 @@ services:
       COOKIE_SECURE: "${COOKIE_SECURE:-auto}"
       TRUST_PROXY_HEADERS: "${TRUST_PROXY_HEADERS:-false}"
       ALLOW_PRIVATE_WEBHOOKS: "${ALLOW_PRIVATE_WEBHOOKS:-false}"
+      SHARE_LINKS_ENABLED: "${SHARE_LINKS_ENABLED:-false}"
     restart: unless-stopped

@@ -83,7 +83,7 @@ Restoring a `.db` through **Admin Settings → Backup & Restore** also works for
   "status": "ok",
   "version": "0.2.0",
   "database": "ok",
-  "schema_version": 4,
+  "schema_version": 5,
   "loops": { "maintenance": "running", "reminders": "running" }
 }
 ```

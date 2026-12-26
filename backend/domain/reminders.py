@@ -19,6 +19,7 @@ from backend.core.db import (
     get_connection,
     row_to_notification_channel,
 )
+from backend.core.errors import AppError
 from backend.domain.holidays import load_working_calendar
 from backend.domain.scheduler import (
     HolidaySpec,
@@ -718,7 +719,12 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
     for ch in channels:
         if not force and now_hhmm < ch["schedule_time"]:
             continue
-        plugin = get_notifier(ch["plugin_type"])
+        try:
+            plugin = get_notifier(ch["plugin_type"])
+        except AppError:
+            # A channel of a type this release does not know (restored from elsewhere) is left
+            # alone; it must not stop the channels after it.
+            continue
         wanted_boards = normalize_channel_board_ids((ch["config"] or {}).get("board_ids"))
         ch_boards = [b for b in boards if not wanted_boards or b["id"] in wanted_boards]
         board_of_task: dict[str, int] = {}
@@ -844,6 +850,8 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
                 results = plugin.send_to(messages, ch["config"]) if messages else []
             except Exception as exc:
                 results = [(False, str(exc))] * len(messages)
+            # A plugin that answers for fewer messages than it was given did not deliver the rest.
+            results = list(results) + [(False, "no result")] * (len(messages) - len(results))
             for owner_items, (m_ok, m_err) in zip(message_items, results, strict=False):
                 deliveries.append((owner_items, bool(m_ok), str(m_err or "")))
         else:

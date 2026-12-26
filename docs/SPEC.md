@@ -19,7 +19,7 @@
          └─ core/*.js                      纯逻辑（Node 可单测）：calendar, gantt_helpers, report, i18n, api
         │  fetch /api/*（会话 cookie，expected_rev 乐观并发）
 FastAPI（backend/main.py：lifespan、安全头/CSP、统一错误、no-cache 静态资源）
-  api/      auth, board, boards, admin, backup, recurring, templates, notifications   薄路由
+  api/      auth, board, boards, admin, backup, recurring, templates, notifications, share   薄路由
   domain/   scheduler, holidays, jp_holidays, recurring, reminders, schemas    业务规则
   services/ backup, notifiers/{base,mattermost,webhooks,email,markup}                                备份与外部适配器
   core/     config, db（schema + 增量迁移）, errors, auth（会话、限流、RBAC）
@@ -47,6 +47,7 @@ SQLite 共 12 张表（`backend/core/db.py`）。
 | `recurring_rules` | `cron_expr`, `horizon_days`, `parent_id`, `owner_id`, `enabled` | 5 段 cron |
 | `task_templates` | `group_name`, `group_duration_days`, `children_json` | 父子模板 |
 | `notification_channels` | `plugin_type`, `config_json`, `schedule_time`, `days_before_end`, `events_json`, `template_text` | 通知频道 |
+| `share_links` | `kind` (`view` / `ical`), `board_id`, `owner_id`, `token_hash`, `expires_at`, `revoked_at`, `use_count` | 分享链接与日历订阅（只存令牌哈希） |
 | `notification_logs` | `channel_id`, `task_id`, `event_type`, `fire_date`, `status` | 发送日志与每日封印 |
 | `audit_logs` | `username`, `action`, `target_id`, `ip_address`, `detail_json` | 审计 |
 
@@ -142,8 +143,8 @@ API 分组（均在 `/api` 下）：
 
 ### 6.6 对外只读输出（`S`）
 
-- **iCal 订阅**：每块看板、每个负责人可生成带随机令牌的只读 `.ics` 地址（任务和里程碑作为全天事件）。
-- **只读分享链接**：带随机令牌的免登录看板视图，可设过期时间，可随时撤销；不暴露备注、自定义字段、审计信息以外的管理入口。
+- **iCal 订阅**：每块看板、每个负责人可生成带随机令牌的只读 `.ics` 地址（任务和里程碑作为全天事件）。**已实现（阶段 4）**：`GET /api/ical/<令牌>.ics`。
+- **只读分享链接**：带随机令牌的免登录看板视图，可设过期时间，可随时撤销；不暴露备注、自定义字段、审计信息以外的管理入口。**已实现（阶段 4）**：页面 `/share/<令牌>`，数据 `GET /api/share/<令牌>/board`；管理接口 `GET / POST / DELETE /api/share-links`（按看板）；整个功能由 `SHARE_LINKS_ENABLED` 控制，默认关闭；JSON 恢复后所有链接失效。
 - 令牌只存哈希；访问写审计日志；默认关闭，由管理员按看板开启。
 
 ## 7. 目标 Spec：成熟甘特产品的通用能力（`G`）

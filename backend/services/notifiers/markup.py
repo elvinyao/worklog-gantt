@@ -139,7 +139,12 @@ def to_slack_mrkdwn(text: str) -> str:
     def render(s: str) -> str:
         return _inline(
             s,
-            link=lambda label, url: f"<{url}|{_slack_escape(label).replace('|', '/')}>",
+            # `<!channel|x>` or `<@U123|x>` would ping people: only real web links become links.
+            link=lambda label, url: (
+                f"<{url}|{_slack_escape(label).replace('|', '/')}>"
+                if url.lower().startswith(("http://", "https://")) and ">" not in url and "|" not in url
+                else _slack_escape(label)
+            ),
             bold=lambda s: f"*{s}*",
             plain=_slack_escape,
         )

@@ -297,7 +297,7 @@ export function openTaskModal({
   }
 
   // Note
-  const noteRow = el('div', 'form-row');
+  const noteRow = el('div', 'form-row note-section');
   noteRow.appendChild(el('label', 'form-label', t('fieldNote')));
   const noteInput = el('textarea', 'form-textarea');
   noteInput.rows = 3;

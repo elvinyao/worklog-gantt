@@ -71,7 +71,8 @@ def normalize_email(value: Any, *, field: str = "email") -> str:
     email = value.strip()
     if not email:
         return ""
-    if len(email) > MAX_EMAIL_LEN or not _EMAIL_RE.match(email):
+    # ASCII only: most relays refuse other addresses, and that would fail on every run.
+    if len(email) > MAX_EMAIL_LEN or not email.isascii() or not _EMAIL_RE.match(email):
         raise AppError(400, "INVALID_INPUT", f"{field} is not a valid e-mail address")
     return email
 
@@ -469,6 +470,13 @@ class NotificationChannelCreateRequest(BaseModel):
     plugin_type: str
     name: str = ""
     language: str | None = None
+
+
+class ShareLinkCreateRequest(BaseModel):
+    kind: str
+    label: str = ""
+    owner_id: Any = None
+    expires_in_days: Any = None
 
 
 class NotificationPreviewRequest(BaseModel):

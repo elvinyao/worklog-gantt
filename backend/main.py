@@ -23,6 +23,7 @@ from backend.api.boards import router as boards_router
 from backend.api.notifications import router as notifications_router
 from backend.api.recurring import router as recurring_router
 from backend.api.setup import router as setup_router
+from backend.api.share import router as share_router
 from backend.api.task_import import router as task_import_router
 from backend.api.templates import router as templates_router
 from backend.api.undo import router as undo_router
@@ -272,6 +273,7 @@ app.include_router(setup_router)
 app.include_router(auth_router)
 app.include_router(board_router)
 app.include_router(task_import_router)
+app.include_router(share_router)
 app.include_router(boards_router)
 app.include_router(admin_router)
 app.include_router(backup_router)
@@ -293,6 +295,20 @@ def serve_index() -> FileResponse:
     return FileResponse(
         FRONTEND_DIR / "index.html",
         headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/share/{token}")
+def serve_share_view(token: str) -> FileResponse:
+    """The same app shell; it sees the `/share/` address and loads the board through the token.
+    Never cached or indexed, and the token is not sent on to other sites."""
+    return FileResponse(
+        FRONTEND_DIR / "index.html",
+        headers={
+            "Cache-Control": "no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+            "Referrer-Policy": "no-referrer",
+        },
     )
 
 

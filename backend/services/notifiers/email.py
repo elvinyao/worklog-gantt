@@ -10,7 +10,7 @@ import re
 import smtplib
 import ssl
 from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
+from email.utils import formataddr, formatdate, make_msgid
 from typing import Any
 
 from backend.core.errors import AppError
@@ -35,6 +35,8 @@ class SmtpEmailNotifier(NotifierPlugin):
     display_name = "E-mail (SMTP)"
     secret_fields = ("smtp_password",)
     per_owner = True
+    # The stored password belongs to this server and account: changing either needs it again.
+    secret_bound_fields = ("smtp_host", "smtp_port", "smtp_username")
 
     def validate_config(self, config: dict[str, Any], *, require_complete: bool = False) -> dict[str, Any]:
         common = validate_common_config(config)
@@ -107,8 +109,12 @@ class SmtpEmailNotifier(NotifierPlugin):
             if security == "starttls":
                 client.starttls(context=context)
             username = str(config.get("smtp_username") or "")
+            password = str(config.get("smtp_password") or "")
+            if password and security == "none":
+                # Also refused when saving; a restored backup can still carry such a config.
+                raise OSError("A password is not sent without encryption: choose STARTTLS or SSL/TLS")
             if username:
-                client.login(username, str(config.get("smtp_password") or ""))
+                client.login(username, password)
         except Exception:
             client.close()
             raise
@@ -119,7 +125,9 @@ class SmtpEmailNotifier(NotifierPlugin):
         from_name = _clean_header(str(config.get("from_name") or ""))
         msg = EmailMessage()
         msg["Subject"] = _clean_header(message.get("subject") or "WBS Gantt")
-        msg["From"] = f"{from_name} <{from_address}>" if from_name else from_address
+        # formataddr quotes a display name with commas, colons or quotes; pasted together
+        # by hand such a name would be read as several senders.
+        msg["From"] = formataddr((from_name, from_address)) if from_name else from_address
         msg["To"] = _clean_header(message["to"])
         msg["Date"] = formatdate(localtime=True)
         msg["Message-ID"] = make_msgid(domain=from_address.rsplit("@", 1)[-1] or None)
@@ -141,7 +149,7 @@ class SmtpEmailNotifier(NotifierPlugin):
                 try:
                     client.send_message(self.build_message(message, config))
                     results.append((True, ""))
-                except (smtplib.SMTPException, OSError, ValueError) as exc:
+                except Exception as exc:  # one bad message must not hide what was already delivered
                     results.append((False, f"{message['to']}: {exc}"))
         finally:
             try:

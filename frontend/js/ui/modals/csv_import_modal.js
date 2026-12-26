@@ -99,6 +99,9 @@ export function openCsvImportModal({ onImported, onConflict, onToast }) {
   // is the normal way through this dialog: forget the selection whenever the picker opens.
   fileIn.addEventListener('click', () => {
     fileIn.value = '';
+    // Closing the picker without a file leaves nothing chosen, so nothing can be imported.
+    chosen = null;
+    runCheck();
   });
   fileIn.addEventListener('change', () => {
     chosen = fileIn.files?.[0] || null;

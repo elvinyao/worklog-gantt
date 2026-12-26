@@ -95,6 +95,11 @@ def get_cookie_secure_mode() -> str:
     return "auto"
 
 
+def get_share_links_enabled() -> bool:
+    """Read-only share links and iCal feeds answer without a session, so they are opt-in."""
+    return os.environ.get("SHARE_LINKS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+
+
 def get_allow_private_webhooks() -> bool:
     return os.environ.get("ALLOW_PRIVATE_WEBHOOKS", "false").strip().lower() in ("1", "true", "yes", "on")
 

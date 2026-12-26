@@ -3,6 +3,7 @@
 // arrow-key scheduling, and Gantt coordination.
 
 import { api, getBoardId, setBoardId, setBoardObserver, setBoardRev } from './core/api.js';
+import { parseShareToken } from './core/share.js';
 import { createUndoHistory } from './core/undo_history.js';
 import {
   applyReorderPreview,
@@ -98,6 +99,8 @@ const savedPrefs = loadViewPrefs();
 
 const state = {
   user: null,
+  // Set on a `/share/<token>` address: the board is read through the link, without an account.
+  shareToken: parseShareToken(window.location.pathname),
   board: {
     tasks: [],
     archived_tasks: [],
@@ -546,6 +549,12 @@ function showToast(message, type = 'info', actions = null) {
 }
 
 function handleApiError(err, fallbackShowToast = true) {
+  if (state.shareToken) {
+    // No account behind a share link: a link that stopped working ends on its own page.
+    if (err?.status === 401 || err?.status === 403 || err?.status === 404) enterShareGone();
+    else if (fallbackShowToast) showToast(translateError(err), 'error');
+    return;
+  }
   if (err?.status === 401) {
     enterLoginScreen();
     return;
@@ -944,6 +953,28 @@ function logoutToLoginScreen() {
   enterLoginScreen();
 }
 
+function enterShareGone() {
+  closeAllModals({ silent: true });
+  $('app-shell').hidden = true;
+  $('login-screen').hidden = true;
+  $('share-gone').hidden = false;
+}
+
+// A share link shows one board, read-only, to someone who is not signed in.
+async function enterSharedView() {
+  state.user = { id: 0, username: '', display_name: '', role: 'viewer' };
+  state.editMode = false;
+  state.activeSnapshot = null;
+  state.showArchived = false;
+  document.body.classList.add('is-shared');
+  $('login-screen').hidden = true;
+  $('share-gone').hidden = true;
+  $('app-shell').hidden = false;
+  $('share-badge').hidden = false;
+  renderScaleControls();
+  await loadBoardAndSnapshots({ fitToToday: true });
+}
+
 async function enterAppShell(user) {
   if (user?.must_change_password) {
     // Password was handed out by an administrator: nothing else is reachable until it is replaced.
@@ -989,10 +1020,17 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
     if (!state.urlFiltersLoaded) {
       state.showArchived = parseShowArchivedFromUrl();
     }
-    const [boardRes, snapRes] = await Promise.all([
-      api.getBoard({ includeArchived: state.showArchived }),
-      api.listSnapshots(),
-    ]);
+    const [boardRes, snapRes] = state.shareToken
+      ? [await api.getSharedBoard(state.shareToken), { snapshots: [] }]
+      : await Promise.all([
+          api.getBoard({ includeArchived: state.showArchived }),
+          api.listSnapshots(),
+        ]);
+    if (state.shareToken) {
+      const nameEl = $('share-board-name');
+      nameEl.textContent = boardRes.board?.name || '';
+      nameEl.hidden = !nameEl.textContent;
+    }
     state.board = {
       tasks: boardRes.tasks || [],
       archived_tasks: state.showArchived ? boardRes.archived_tasks || [] : [],
@@ -1056,6 +1094,10 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
   } catch (err) {
     // Superseded by a board switch, which runs its own load.
     if (err?.error_code === 'BOARD_SWITCHED') return;
+    if (state.shareToken) {
+      handleApiError(err);
+      return;
+    }
     // A link to a board that is gone (or that a restore removed) falls back to the default board.
     if (err?.error_code === 'BOARD_NOT_FOUND' && getBoardId() !== null) {
       showToast(translateError(err), 'error');
@@ -1147,7 +1189,7 @@ function computeSnapshotChangedCount(snapshot) {
 }
 
 function renderHeader() {
-  if (!state.user) return;
+  if (!state.user || state.shareToken) return;
   $('hdr-user-name').textContent = state.user.display_name || state.user.username;
 
   const colorInput = $('hdr-my-color');
@@ -1793,6 +1835,7 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
   const board = getEffectiveBoard();
   let task = board.tasks.find((item) => item.id === taskId);
   let isArchived = false;
+  if (!task && state.shareToken) return;
   if (!task && state.activeSnapshot === null) {
     task = (state.board.archived_tasks || []).find((item) => item.id === taskId);
     if (!task) {
@@ -2703,6 +2746,11 @@ async function bootstrap() {
   renderScaleControls();
 
   bindEvents();
+
+  if (state.shareToken) {
+    await enterSharedView();
+    return;
+  }
 
   try {
     const res = await api.getMe();

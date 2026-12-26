@@ -43,6 +43,7 @@ const BOARD_SCOPED_PATHS = [
   /^\/api\/tasks(\/|$)/,
   /^\/api\/snapshots(\/|$)/,
   /^\/api\/recurring(\/|$)/,
+  /^\/api\/share-links(\/|$)/,
   /^\/api\/templates\/from-group\//,
   /^\/api\/templates\/[^/]+\/apply$/,
 ];
@@ -369,6 +370,12 @@ export const api = {
   listNotificationChannels: () => request('/api/notifications/channels'),
   createNotificationChannel: (payload) =>
     request('/api/notifications/channels', { method: 'POST', body: payload }),
+  // Read-only sharing. The board of a share link is read with the token alone (no session).
+  getSharedBoard: (token) => request(`/api/share/${encodeURIComponent(token)}/board`),
+  listShareLinks: () => request('/api/share-links'),
+  createShareLink: (payload) => request('/api/share-links', { method: 'POST', body: payload }),
+  revokeShareLink: (linkId) =>
+    request(`/api/share-links/${encodeURIComponent(linkId)}`, { method: 'DELETE' }),
   deleteNotificationChannel: (channelId) =>
     request(`/api/notifications/channels/${encodeURIComponent(channelId)}`, { method: 'DELETE' }),
   updateNotificationChannel: (channelId, payload) =>

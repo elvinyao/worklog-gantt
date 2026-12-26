@@ -56,9 +56,13 @@ def check_outbound_url(
     if not is_valid_http_url(url):
         return False, f"{field} must be a valid http:// or https:// URL"
     parsed = urllib.parse.urlsplit(url)
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except ValueError:
+        return False, f"{field} has an invalid port"
     return check_outbound_host(
         parsed.hostname or "",
-        parsed.port or (443 if parsed.scheme == "https" else 80),
+        port,
         resolve_dns=resolve_dns,
         field=field,
         kind=kind,

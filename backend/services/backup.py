@@ -59,6 +59,16 @@ _REQUIRED_TABLES = {"users", "task_types", "tasks", "snapshots"}
 _PRE_RESTORE_KEEP_MIN = 5
 
 
+def _restored_email(value: Any) -> str:
+    """An address from a backup file, or '' when it is not one (a backup can be edited by hand)."""
+    from backend.domain.schemas import normalize_email
+
+    try:
+        return normalize_email(value if isinstance(value, str) else "")
+    except AppError:
+        return ""
+
+
 def backup_sqlite_to_path(src_db: Path, dst_db: Path, *, scrub_sessions: bool = True) -> Path:
     dst_db.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=".backup-", suffix=".db.tmp", dir=str(dst_db.parent))
@@ -837,6 +847,8 @@ def restore_json_payload(
                 conn.execute("DELETE FROM tasks")
                 conn.execute("DELETE FROM task_types")
                 conn.execute("DELETE FROM sessions")
+                # Share links point at boards and users of the replaced data: none survive.
+                conn.execute("DELETE FROM share_links")
                 conn.execute("DELETE FROM users")
 
                 for u in users:
@@ -855,7 +867,7 @@ def restore_json_payload(
                             str(u["role"]),
                             str(u["color"]),
                             str(u.get("chat_handle") or "").strip().lstrip("@"),
-                            str(u.get("email") or "").strip()[:254],
+                            _restored_email(u.get("email")),
                             1 if u.get("must_change_password") is True else 0,
                             str(u.get("created_at") or now_iso),
                         ),

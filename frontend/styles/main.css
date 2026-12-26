@@ -3751,6 +3751,103 @@ select.form-select-xs {
   margin-top: var(--space-4);
 }
 
+/* Share links (settings) and the share view */
+.share-add-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.3fr) auto;
+  gap: var(--space-8);
+  align-items: center;
+}
+
+.share-created {
+  margin: var(--space-12) 0;
+  padding: var(--space-12);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+}
+
+.share-created-note {
+  margin: 0 0 var(--space-8);
+  font-size: var(--fs-xs);
+  color: var(--text-primary);
+}
+
+.share-created-row {
+  display: flex;
+  gap: var(--space-8);
+}
+
+.share-created-row .form-input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.share-row-off td {
+  color: var(--text-muted);
+}
+
+.share-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+}
+
+.share-board-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.share-gone-card {
+  text-align: center;
+}
+
+.share-gone-title {
+  margin: 0 0 var(--space-8);
+  font-size: var(--fs-title);
+}
+
+.share-gone-text {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-muted);
+}
+
+/* A share view has no account behind it: everything that edits, signs in or leaves the board is gone. */
+body.is-shared .user-pill,
+body.is-shared #btn-admin,
+body.is-shared #edit-mode-wrap,
+body.is-shared #btn-undo,
+body.is-shared #btn-redo,
+body.is-shared #btn-logout,
+body.is-shared #sel-board,
+body.is-shared #app-version,
+body.is-shared .tb-history-group,
+body.is-shared .tb-divider:has(+ .tb-history-group),
+body.is-shared #btn-report,
+body.is-shared #btn-repair,
+body.is-shared #push-group,
+body.is-shared #quick-add-bar,
+body.is-shared .note-section,
+body.is-shared .cf-section,
+body.is-shared .rem-section,
+body.is-shared .legend-mine-group,
+body.is-shared .legend-archived-group,
+body.is-shared #gantt-empty-actions {
+  display: none;
+}
+
 .notif-span-2 {
   grid-column: span 2;
 }
@@ -4372,6 +4469,7 @@ select.form-select-xs {
   .form-grid-3 {
     grid-template-columns: 1fr;
   }
+  .share-add-grid,
   .admin-add-grid,
   .admin-add-grid-users,
   .admin-add-grid-types,
@@ -4399,7 +4497,8 @@ select.form-select-xs {
   .header-left:has(.board-select:not([hidden])) .app-title {
     display: none;
   }
-  .app-version {
+  .app-version,
+  body.is-shared .app-title {
     display: none;
   }
   .header-right {

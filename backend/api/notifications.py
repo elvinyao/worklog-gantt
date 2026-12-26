@@ -294,7 +294,9 @@ def update_channel(
             if not isinstance(body.config, dict):
                 raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "config must be an object")
             incoming = dict(body.config)
+            secret_given = False
             for key in plugin.secret_fields:
+                secret_given = secret_given or bool(incoming.get(key)) or incoming.get(f"{key}_clear") is True
                 # The browser never holds a stored secret: an empty value means "unchanged".
                 # `<key>_clear: true` removes it.
                 if incoming.pop(f"{key}_clear", False) is True:
@@ -303,6 +305,19 @@ def update_channel(
                     incoming.pop(key, None)
                 incoming.pop(f"{key}_set", None)
             merged_config.update(incoming)
+            has_secret = any(current["config"].get(key) for key in plugin.secret_fields)
+            moved = [
+                key
+                for key in getattr(plugin, "secret_bound_fields", ())
+                if key in incoming
+                and str(incoming[key]).strip() != str(current["config"].get(key, "")).strip()
+            ]
+            if has_secret and moved and not secret_given:
+                raise AppError(
+                    400,
+                    "INVALID_NOTIFICATION_CONFIG",
+                    "Enter the password again when the server, port or user name changes",
+                )
         validated_config = plugin.validate_config(merged_config, require_complete=enabled)
         # Which boards the channel reports on is the same for every plugin, so it is kept here
         # rather than in each plugin's own validation. Empty = every active board.

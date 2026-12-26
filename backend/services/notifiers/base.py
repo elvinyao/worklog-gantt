@@ -14,6 +14,9 @@ class NotifierPlugin(ABC):
     secret_fields: tuple[str, ...] = ()
     # True when the plugin delivers one message per task owner (`send_to`) instead of one post.
     per_owner: bool = False
+    # Config keys a stored secret is tied to: when one changes, the secret must be sent again
+    # (otherwise a kept password could be pointed at another server).
+    secret_bound_fields: tuple[str, ...] = ()
 
     def default_config(self) -> dict[str, Any]:
         """Config of a newly created channel."""

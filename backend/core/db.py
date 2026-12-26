@@ -209,6 +209,24 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS share_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('view', 'ical')),
+    board_id INTEGER NOT NULL,
+    owner_id INTEGER NULL,
+    label TEXT NOT NULL DEFAULT '',
+    token_hash TEXT NOT NULL UNIQUE,
+    token_hint TEXT NOT NULL DEFAULT '',
+    created_by INTEGER NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NULL,
+    revoked_at TEXT NULL,
+    last_used_at TEXT NULL,
+    last_used_ip TEXT NOT NULL DEFAULT '',
+    use_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_share_links_board ON share_links(board_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_date ON snapshots(snapshot_date DESC, id DESC);
@@ -240,7 +258,7 @@ def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
 # Bump whenever `run_migrations()` changes the stored shape (new table, column, index, or data
 # rewrite). An existing database below this number gets a `pre-upgrade-*` backup before migrating;
 # one above it was written by a newer release and is refused (no silent downgrade).
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # The board every pre-multi-board database is migrated into; requests without a board land here.
 DEFAULT_BOARD_ID = 1

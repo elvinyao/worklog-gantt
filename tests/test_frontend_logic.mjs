@@ -1380,3 +1380,23 @@ test('i18n: language switch drives t(), date headers and the html lang attribute
     i18n.setLang(before);
   }
 });
+
+test("share links: address parsing, link state and local expiry day", async () => {
+  const share = await import("../frontend/js/core/share.js");
+  const token = "Ab3_-".repeat(9);
+  assert.equal(share.parseShareToken(`/share/${token}`), token);
+  assert.equal(share.parseShareToken(`/share/${token}/`), token);
+  for (const path of ["/", "/share/", "/share/short", `/share/${token}/board`, `/x/share/${token}`, `/share/${token}?a`]) {
+    assert.equal(share.parseShareToken(path), null, path);
+  }
+  assert.equal(share.buildShareUrl("https://wbs.example.com/", "/share/abc"), "https://wbs.example.com/share/abc");
+  const now = new Date("2026-12-27T00:00:00Z");
+  assert.equal(share.shareLinkStatus({ expires_at: null, revoked_at: null }, now), "active");
+  assert.equal(share.shareLinkStatus({ expires_at: "2026-12-27T00:00:01+00:00" }, now), "active");
+  assert.equal(share.shareLinkStatus({ expires_at: "2026-12-27T00:00:00+00:00" }, now), "expired");
+  // revoked wins over expired
+  assert.equal(share.shareLinkStatus({ expires_at: "2020-01-01T00:00:00+00:00", revoked_at: "2026-01-01" }, now), "revoked");
+  assert.equal(share.formatLocalDay(""), "");
+  assert.match(share.formatLocalDay("2026-12-27T12:00:00+00:00"), /^2026-12-2[78]$/);
+  assert.ok(share.SHARE_EXPIRY_CHOICES.includes(0));
+});

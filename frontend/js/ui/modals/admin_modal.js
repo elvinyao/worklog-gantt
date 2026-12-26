@@ -1,5 +1,11 @@
 // Settings / Admin Management Modal (Users, Task Types, Holidays, Templates, Recurring, Notifications, Archive, Backup, Display, Password, Audit)
 import { api } from '../../core/api.js';
+import {
+  SHARE_EXPIRY_CHOICES,
+  buildShareUrl,
+  formatLocalDay,
+  shareLinkStatus,
+} from '../../core/share.js';
 import { normalizeWorkWeek, parseIsoDay } from '../../core/calendar.js';
 import { regionLabel as regionLabelFor, splitKeywordList } from '../../core/holiday_helpers.js';
 import {
@@ -82,6 +88,7 @@ export function openAdminModal({
           label: t('navGroupSystem'),
           items: [
             { id: 'notifications', icon: '🔔', label: t('tabNotifications') },
+            { id: 'sharing', icon: '🔗', label: t('tabSharing') },
             { id: 'archive', icon: '📦', label: t('tabArchive') },
             { id: 'backup', icon: '💾', label: t('tabBackup') },
             { id: 'audit', icon: '🛡', label: t('tabAudit') },
@@ -230,6 +237,8 @@ export function openAdminModal({
       });
     } else if (activeTab === 'notifications') {
       await renderNotificationsTab();
+    } else if (activeTab === 'sharing') {
+      await renderSharingTab();
     } else if (activeTab === 'archive') {
       await renderArchiveTab();
     } else if (activeTab === 'backup') {
@@ -368,6 +377,195 @@ export function openAdminModal({
       }
     });
     tabContent.appendChild(form);
+  }
+
+  // --- Share links and calendar feeds of the board on screen ---
+  // The address of a link exists only in the answer that created it; it is kept here so it
+  // stays on screen until the dialog closes.
+  let createdShare = null;
+
+  async function renderSharingTab() {
+    try {
+      const res = await api.listShareLinks();
+      const links = res.links || [];
+      const users = board?.users || [];
+      setPageHeader({ count: links.filter((l) => shareLinkStatus(l) === 'active').length });
+
+      if (!res.enabled) {
+        tabContent.appendChild(el('p', 'admin-help share-off-note', t('shareDisabledNote')));
+      } else {
+        const form = el('form', 'share-add-grid');
+        const kindSel = el('select', 'form-select form-select-sm');
+        for (const [value, key] of [
+          ['view', 'shareKindView'],
+          ['ical', 'shareKindIcal'],
+        ]) {
+          const opt = el('option', '', t(key));
+          opt.value = value;
+          kindSel.appendChild(opt);
+        }
+        kindSel.setAttribute('aria-label', t('shareColType'));
+        const ownerSel = el('select', 'form-select form-select-sm');
+        const allOpt = el('option', '', t('shareOwnerAll'));
+        allOpt.value = '';
+        ownerSel.appendChild(allOpt);
+        for (const u of users) {
+          const opt = el('option', '', u.display_name || u.username);
+          opt.value = String(u.id);
+          ownerSel.appendChild(opt);
+        }
+        ownerSel.setAttribute('aria-label', t('colOwner'));
+        ownerSel.disabled = true;
+        kindSel.addEventListener('change', () => {
+          ownerSel.disabled = kindSel.value !== 'ical';
+          if (ownerSel.disabled) ownerSel.value = '';
+        });
+        const labelIn = el('input', 'form-input form-input-sm');
+        labelIn.maxLength = 60;
+        labelIn.placeholder = t('shareLabelPlaceholder');
+        labelIn.setAttribute('aria-label', t('shareColLabel'));
+        const expirySel = el('select', 'form-select form-select-sm');
+        for (const days of SHARE_EXPIRY_CHOICES) {
+          const opt = el(
+            'option',
+            '',
+            days ? t('shareExpiryDays', { count: days }) : t('shareExpiryNever')
+          );
+          opt.value = String(days);
+          expirySel.appendChild(opt);
+        }
+        expirySel.value = '30';
+        expirySel.setAttribute('aria-label', t('shareColExpires'));
+        const createBtn = el('button', 'btn btn-sm btn-primary', t('shareCreateBtn'));
+        createBtn.type = 'submit';
+        form.append(kindSel, ownerSel, labelIn, expirySel, createBtn);
+        form.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          setErr(null);
+          createBtn.disabled = true;
+          try {
+            const days = Number(expirySel.value);
+            const made = await api.createShareLink({
+              kind: kindSel.value,
+              label: labelIn.value.trim(),
+              owner_id: ownerSel.value ? Number(ownerSel.value) : null,
+              expires_in_days: days > 0 ? days : null,
+            });
+            createdShare = {
+              id: made.link?.id,
+              url: buildShareUrl(window.location.origin, made.path),
+            };
+            await renderActiveTab();
+          } catch (err) {
+            createBtn.disabled = false;
+            setErr(err);
+          }
+        });
+        tabContent.appendChild(form);
+        tabContent.appendChild(el('p', 'admin-help', t('shareHelp')));
+      }
+
+      const createdLive =
+        createdShare &&
+        links.some((l) => l.id === createdShare.id && shareLinkStatus(l) === 'active');
+      if (createdLive) {
+        const box = el('div', 'share-created');
+        box.appendChild(el('p', 'share-created-note', t('shareCreatedNote')));
+        const row = el('div', 'share-created-row');
+        const urlIn = el('input', 'form-input form-input-sm mono');
+        urlIn.readOnly = true;
+        urlIn.value = createdShare.url;
+        urlIn.setAttribute('aria-label', t('shareColLink'));
+        urlIn.addEventListener('focus', () => urlIn.select());
+        const copyBtn = el('button', 'btn btn-sm btn-secondary', t('shareCopyBtn'));
+        copyBtn.type = 'button';
+        copyBtn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(urlIn.value);
+          } catch {
+            urlIn.select();
+            document.execCommand('copy');
+          }
+          onToast?.(t('shareCopied'), 'success');
+        });
+        row.append(urlIn, copyBtn);
+        box.appendChild(row);
+        tabContent.appendChild(box);
+      }
+
+      if (links.length === 0) {
+        tabContent.appendChild(el('div', 'empty-state', t('shareEmpty')));
+        return;
+      }
+      const tableWrap = el('div', 'admin-table-wrap');
+      const table = el('table', 'admin-table');
+      const thead = el('thead');
+      const hr = el('tr');
+      for (const key of [
+        'shareColType',
+        'shareColLabel',
+        'shareColLink',
+        'shareColExpires',
+        'shareColLastUsed',
+        'shareColStatus',
+        'colActions',
+      ]) {
+        hr.appendChild(el('th', '', t(key)));
+      }
+      thead.appendChild(hr);
+      const tbody = el('tbody');
+      for (const link of links) {
+        const status = shareLinkStatus(link);
+        const tr = el('tr', status === 'active' ? '' : 'share-row-off');
+        const owner = users.find((u) => u.id === link.owner_id);
+        const kindText = t(link.kind === 'ical' ? 'shareKindIcal' : 'shareKindView');
+        tr.appendChild(
+          el('td', '', owner ? `${kindText} · ${owner.display_name || owner.username}` : kindText)
+        );
+        tr.appendChild(el('td', '', link.label || '—'));
+        const tdHint = el('td');
+        tdHint.appendChild(el('span', 'code-pill', `${link.token_hint}…`));
+        tr.appendChild(tdHint);
+        tr.appendChild(
+          el('td', 'mono', formatLocalDay(link.expires_at) || t('shareExpiryNever'))
+        );
+        const usedAt = String(link.last_used_at || '').replace('T', ' ').slice(0, 16);
+        const used = usedAt
+          ? `${usedAt} (${t('shareUseCount', { count: link.use_count })})`
+          : '—';
+        tr.appendChild(el('td', 'mono', used));
+        const statusKey = {
+          active: 'shareStatusActive',
+          expired: 'shareStatusExpired',
+          revoked: 'shareStatusRevoked',
+        }[status];
+        tr.appendChild(el('td', '', t(statusKey)));
+        const tdAct = el('td');
+        if (status !== 'revoked') {
+          const revokeBtn = el('button', 'btn btn-sm btn-danger-outline', t('shareRevokeBtn'));
+          revokeBtn.type = 'button';
+          revokeBtn.addEventListener('click', async () => {
+            const ok = await openConfirmModal({ message: t('shareRevokeMsg'), danger: true });
+            if (!ok) return;
+            setErr(null);
+            try {
+              await api.revokeShareLink(link.id);
+              await renderActiveTab();
+            } catch (err) {
+              setErr(err);
+            }
+          });
+          tdAct.appendChild(revokeBtn);
+        }
+        tr.appendChild(tdAct);
+        tbody.appendChild(tr);
+      }
+      table.append(thead, tbody);
+      tableWrap.appendChild(table);
+      tabContent.appendChild(tableWrap);
+    } catch (err) {
+      setErr(err);
+    }
   }
 
   async function renderAuditTab() {

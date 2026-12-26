@@ -128,6 +128,14 @@
   </div>
 
   <!-- Main App Shell -->
+  <!-- A share link that was revoked, expired or mistyped -->
+  <div id="share-gone" class="login-screen" hidden>
+    <div class="login-card share-gone-card">
+      <h1 class="share-gone-title" data-i18n="shareGoneTitle">このリンクは利用できません</h1>
+      <p class="share-gone-text" data-i18n="shareGoneText">共有リンクが取り消されたか、期限が切れています。</p>
+    </div>
+  </div>
+
   <div id="app-shell" class="app-shell" hidden>
     <!-- Top Header -->
     <header class="app-header">
@@ -139,6 +147,8 @@
         </div>
         <span class="app-title" data-i18n="appTitle">WBS ガント</span>
         <span id="app-version" class="app-version mono" hidden></span>
+        <span id="share-badge" class="share-badge" data-i18n="shareBadge" hidden>閲覧専用の共有ビュー</span>
+        <span id="share-board-name" class="share-board-name" hidden></span>
         <!-- Board switcher: shown once there is more than one board, and always to administrators -->
         <select id="sel-board" class="form-select form-select-xs board-select" data-i18n-title="boardLabel" data-i18n-aria-label="boardLabel" hidden></select>
       </div>
