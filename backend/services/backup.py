@@ -23,6 +23,8 @@ from backend.core.config import (
 )
 from backend.core.db import (
     DB_LOCK,
+    SchemaVersionError,
+    assert_schema_not_newer,
     ensure_db_ready,
     ensure_default_notification_channel,
     get_board_rev,
@@ -272,11 +274,13 @@ def export_full_json() -> dict[str, Any]:
                 "role": r["role"],
                 "color": r["color"],
                 "chat_handle": r["chat_handle"] or "",
+                "must_change_password": bool(r["must_change_password"]),
                 "created_at": r["created_at"],
             }
             for r in conn.execute(
                 """
-                SELECT id, username, display_name, password_hash, role, color, chat_handle, created_at
+                SELECT id, username, display_name, password_hash, role, color, chat_handle,
+                       must_change_password, created_at
                 FROM users
                 ORDER BY id ASC
                 """
@@ -492,6 +496,11 @@ def restore_db_bytes(
                 ]
                 if admin_cnt < 1:
                     raise AppError(400, "INVALID_BACKUP", "Backup must contain at least one admin user")
+                try:
+                    # A backup from a newer release must be refused before it replaces the live DB.
+                    assert_schema_not_newer(check_conn)
+                except SchemaVersionError as exc:
+                    raise AppError(400, "INVALID_BACKUP", str(exc)) from exc
             finally:
                 check_conn.close()
         except sqlite3.DatabaseError as exc:
@@ -719,8 +728,9 @@ def restore_json_payload(
                     conn.execute(
                         """
                         INSERT INTO users (
-                            id, username, display_name, password_hash, role, color, chat_handle, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            id, username, display_name, password_hash, role, color, chat_handle,
+                            must_change_password, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             int(u["id"]),
@@ -730,6 +740,7 @@ def restore_json_payload(
                             str(u["role"]),
                             str(u["color"]),
                             str(u.get("chat_handle") or "").strip().lstrip("@"),
+                            1 if u.get("must_change_password") is True else 0,
                             str(u.get("created_at") or now_iso),
                         ),
                     )

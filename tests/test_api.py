@@ -41,7 +41,11 @@ def _get_ids(admin_client: TestClient) -> tuple[dict[str, int], list[int]]:
 def test_health_and_static_assets(client: TestClient):
     resp = client.get("/api/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["database"] == "ok"
+    assert body["loops"] == {"maintenance": "running", "reminders": "running"}
+    assert "no-store" in resp.headers.get("cache-control", "")
 
     index_resp = client.get("/")
     assert index_resp.status_code == 200
@@ -74,22 +78,29 @@ def test_app_version_endpoint_and_precedence(
 ):
     import backend.core.config as cfg
 
-    # 1. Default format: vYYYY-MM-DD HH:MM with Cache-Control: no-cache
+    # 1. Default label: v<semver> (<build time>) with Cache-Control: no-cache
+    monkeypatch.setattr(cfg, "_BUILD_VERSION_FILE", tmp_path / "missing")
     resp = client.get("/api/version")
     assert resp.status_code == 200
     assert "no-cache" in resp.headers.get("cache-control", "").lower()
-    ver = resp.json()["version"]
-    assert re.match(r"^v\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", ver), f"Unexpected version format: {ver!r}"
+    body = resp.json()
+    assert re.match(r"^\d+\.\d+\.\d+$", body["semver"]), body
+    assert re.match(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$", body["build_time"]), body
+    assert body["version"] == f"v{body['semver']} ({body['build_time']})"
+    assert isinstance(body["schema_version"], int) and body["schema_version"] >= 1
 
-    # 2. `.build_version` file takes precedence over runtime fallback
+    # 2. `.build_version` file takes precedence over the process-start fallback; images built
+    #    before 0.2.0 wrote the stamp with a leading `v`, which is stripped
     fake_ver_file = tmp_path / ".build_version"
     fake_ver_file.write_text("v2026-12-24 10:15\n", encoding="utf-8")
     monkeypatch.setattr(cfg, "_BUILD_VERSION_FILE", fake_ver_file)
-    assert client.get("/api/version").json()["version"] == "v2026-12-24 10:15"
+    assert client.get("/api/version").json()["build_time"] == "2026-12-24 10:15"
 
     # 3. `APP_VERSION` env var overrides `.build_version`
-    monkeypatch.setenv("APP_VERSION", "v2026-12-24 10:30")
-    assert client.get("/api/version").json()["version"] == "v2026-12-24 10:30"
+    monkeypatch.setenv("APP_VERSION", "2026-12-24 10:30")
+    body = client.get("/api/version").json()
+    assert body["build_time"] == "2026-12-24 10:30"
+    assert body["version"] == f"v{body['semver']} (2026-12-24 10:30)"
 
 
 # ---------------------------------------------------------------------------

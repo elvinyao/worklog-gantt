@@ -26,7 +26,7 @@ NODE_RUN := $(NODE)
 endif
 
 COMPOSE_ENV = IMAGE_NAME=$(IMAGE_NAME) IMAGE_TAG=$(IMAGE_TAG) PORT=$(PORT)
-COMPOSE_BUILD_ENV = $(COMPOSE_ENV) APP_BUILD_TIME="v$$(TZ=$${TZ:-Asia/Tokyo} date '+%Y-%m-%d %H:%M')"
+COMPOSE_BUILD_ENV = $(COMPOSE_ENV) APP_BUILD_TIME="$$(TZ=$${TZ:-Asia/Tokyo} date '+%Y-%m-%d %H:%M')"
 
 .PHONY: help sync lint fmt fmt-check ty test test-js test-ext check dev \
 	pull build build-nocache run up stop restart logs ps status \

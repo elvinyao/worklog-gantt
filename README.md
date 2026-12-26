@@ -43,6 +43,10 @@ Passwords chosen in the app must be at least 8 characters and differ from the us
 
 An empty board shows three starting points for administrators: add the first task, create from a template, or restore a backup.
 
+## Versions, Upgrade & Rollback
+
+Releases use semantic versions; the page header and `GET /api/version` show `v<version> (<build time>)`, and changes per release are in [CHANGELOG.md](CHANGELOG.md). Upgrading is "replace the image, restart": the server copies the database to `./data/backups/pre-upgrade-*.db` before any schema change and refuses to start on a failed migration or on a database written by a newer release. `GET /api/health` reports database and background-loop state (`503` when unusable). Step-by-step upgrade, rollback and release instructions: [docs/UPGRADE.md](docs/UPGRADE.md).
+
 ## Data Persistence
 
 All runtime state is stored under `./data` (mounted at `/data` in the container):

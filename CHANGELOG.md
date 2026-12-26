@@ -1,0 +1,31 @@
+# Changelog
+
+Notable changes per release. Versions follow [Semantic Versioning](https://semver.org/): a MAJOR bump means an upgrade needs manual steps, MINOR adds features, PATCH fixes bugs. Entries marked **Upgrade note** describe what an existing installation has to know; see [docs/UPGRADE.md](docs/UPGRADE.md) for the procedure.
+
+## [0.2.0] - 2026-12-26
+
+### Added
+- First-run setup wizard: a fresh installation creates its administrator in the browser. `ADMIN_PASSWORD` still provisions the admin unattended.
+- Members can update status, progress, note and custom-field values of tasks assigned to them; a "my tasks" filter shows their unfinished tasks.
+- Empty boards offer three starting points to administrators: add the first task, create from a template, restore a backup.
+- Release version in the UI and API (`v0.2.0 (build time)`); `/api/version` also returns `semver`, `build_time` and `schema_version`.
+- `schema_version` recorded in the database. Before a schema upgrade the server writes `backups/pre-upgrade-*.db`; it refuses to start on a database from a newer release or when a migration fails.
+- `/api/health` reports database and background-loop state and answers `503` when the database is unusable or a loop has stopped.
+- Keyboard focus stays inside open dialogs and returns to the control that opened them.
+
+### Changed
+- Passwords set in the app need at least 8 characters. Accounts whose password an administrator set must choose a new one at next sign-in.
+- `SEED_DEMO_DATA` now defaults to `false`; the four default task types are created either way.
+- **Upgrade note**: the `APP_VERSION` environment variable (and the `APP_BUILD_TIME` build argument) now supplies only the build-time part of the label. A deployment that set `APP_VERSION=1.4.2` will show `v0.2.0 (1.4.2)`; unset it or set it to a timestamp.
+- Colours, spacing, font sizes and layers in the stylesheet come from design tokens; several text/background pairs were adjusted to meet WCAG AA contrast.
+
+### Removed
+- The built-in default passwords (`admin123` for the administrator). **Upgrade note**: existing accounts and their passwords are untouched; only brand-new installations are affected. Scripts that relied on the default must set `ADMIN_PASSWORD`.
+
+### Fixed
+- Pressing Escape to close a dialog no longer also clears the board filter.
+- The "no tasks yet" message was rendered below the visible area on an empty board.
+
+## [0.1.0] - 2026-12-24
+
+Baseline before versioned releases: Gantt board with working-day scheduling, snapshots, templates, recurring tasks, Mattermost reminders, backups, JA/ZH UI, and the Jira/Confluence preview extension. Builds were identified by build time only.

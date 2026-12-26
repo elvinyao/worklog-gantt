@@ -182,7 +182,8 @@ def patch_user(
         )
         conn.commit()
         updated = conn.execute(
-            "SELECT id, username, display_name, role, color, chat_handle FROM users WHERE id = ?",
+            "SELECT id, username, display_name, role, color, chat_handle, must_change_password "
+            "FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         return {"user": row_to_user(updated)}

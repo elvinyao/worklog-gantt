@@ -100,22 +100,34 @@ def get_allow_private_webhooks() -> bool:
 
 
 _BUILD_VERSION_FILE = Path(__file__).resolve().parent.parent.parent / ".build_version"
-_PROCESS_START_VERSION = f"v{datetime.now(get_tz()).strftime('%Y-%m-%d %H:%M')}"
+_PROCESS_START_TIME = datetime.now(get_tz()).strftime("%Y-%m-%d %H:%M")
+
+
+def get_semver() -> str:
+    """Release version (`MAJOR.MINOR.PATCH`) baked into the code."""
+    from backend import __version__
+
+    return __version__
+
+
+def get_build_time() -> str:
+    """Build time (`YYYY-MM-DD HH:MM`) from `APP_VERSION` env, the image's `.build_version`, or process start.
+
+    Older images wrote the stamp with a leading `v`; it is accepted and stripped.
+    """
+    raw = os.environ.get("APP_VERSION", "").strip()
+    if not raw:
+        try:
+            if _BUILD_VERSION_FILE.is_file():
+                raw = _BUILD_VERSION_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            raw = ""
+    return raw.removeprefix("v").strip() or _PROCESS_START_TIME
 
 
 def get_app_version() -> str:
-    """Return build version (`vYYYY-MM-DD HH:MM`) from env, image `.build_version`, or startup fallback."""
-    env_ver = os.environ.get("APP_VERSION", "").strip()
-    if env_ver:
-        return env_ver
-    try:
-        if _BUILD_VERSION_FILE.is_file():
-            file_ver = _BUILD_VERSION_FILE.read_text(encoding="utf-8").strip()
-            if file_ver:
-                return file_ver
-    except OSError:
-        pass
-    return _PROCESS_START_VERSION
+    """Label shown in the UI: `v<semver> (<build time>)`."""
+    return f"v{get_semver()} ({get_build_time()})"
 
 
 MAX_DB_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MiB

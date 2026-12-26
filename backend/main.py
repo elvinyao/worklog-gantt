@@ -23,8 +23,16 @@ from backend.api.notifications import router as notifications_router
 from backend.api.recurring import router as recurring_router
 from backend.api.setup import router as setup_router
 from backend.api.templates import router as templates_router
-from backend.core.config import get_app_version, get_backups_dir, today_in_tz
-from backend.core.db import DB_LOCK, ensure_daily_snapshot, get_connection, init_db
+from backend.core.config import get_app_version, get_backups_dir, get_build_time, get_semver, today_in_tz
+from backend.core.db import (
+    DB_LOCK,
+    SCHEMA_VERSION,
+    SchemaVersionError,
+    ensure_daily_snapshot,
+    get_connection,
+    init_db,
+    read_schema_version,
+)
 from backend.core.errors import AppError
 from backend.domain.recurring import materialize_recurring_rules
 from backend.domain.reminders import run_reminder_check
@@ -52,6 +60,11 @@ def _materialize_on_startup() -> None:
         conn.commit()
 
 
+# Background loop bookkeeping for /api/health: the asyncio task plus whether its latest pass raised.
+_LOOP_TASKS: dict[str, asyncio.Task[None]] = {}
+_LOOP_LAST_FAILED: dict[str, bool] = {}
+
+
 async def _daily_backup_loop() -> None:
     # Delay first check so fast test runs don't race with background backups, while
     # long-running deployments reliably produce daily rolling backups & recurring tasks.
@@ -59,9 +72,11 @@ async def _daily_backup_loop() -> None:
     while True:
         try:
             await asyncio.to_thread(_run_daily_maintenance)
+            _LOOP_LAST_FAILED["maintenance"] = False
         except asyncio.CancelledError:
             raise
         except Exception:
+            _LOOP_LAST_FAILED["maintenance"] = True
             logger.exception("Daily maintenance loop failed")
         await asyncio.sleep(3600)
 
@@ -72,27 +87,52 @@ async def _reminder_loop() -> None:
     while True:
         try:
             await asyncio.to_thread(run_reminder_check, force=False)
+            _LOOP_LAST_FAILED["reminders"] = False
         except asyncio.CancelledError:
             raise
         except Exception:
+            _LOOP_LAST_FAILED["reminders"] = True
             logger.exception("Reminder check loop failed")
         await asyncio.sleep(60)
 
 
+def loop_status(name: str) -> str:
+    """`running`, `failing` (alive but the latest pass raised), `stopped`, or `not_started`."""
+    task = _LOOP_TASKS.get(name)
+    if task is None:
+        return "not_started"
+    if task.done():
+        return "stopped"
+    return "failing" if _LOOP_LAST_FAILED.get(name) else "running"
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
-    init_db()
+    try:
+        init_db()
+    except SchemaVersionError as exc:
+        # Refuse to serve on a newer or half-migrated database; the message names the rollback copy.
+        logger.critical("Startup aborted: %s", exc)
+        raise
     _materialize_on_startup()
-    backup_task = asyncio.create_task(_daily_backup_loop())
-    reminder_task = asyncio.create_task(_reminder_loop())
+    # Own tasks stay local: several lifespans can overlap in one process (tests start the app
+    # from multiple threads), and each must cancel only the tasks of its own event loop.
+    own = {
+        "maintenance": asyncio.create_task(_daily_backup_loop()),
+        "reminders": asyncio.create_task(_reminder_loop()),
+    }
+    _LOOP_TASKS.update(own)
     try:
         yield
     finally:
-        backup_task.cancel()
-        reminder_task.cancel()
-        for t in (backup_task, reminder_task):
+        for name, task in own.items():
+            if _LOOP_TASKS.get(name) is task:
+                del _LOOP_TASKS[name]
+                _LOOP_LAST_FAILED.pop(name, None)
+            task.cancel()
+        for task in own.values():
             with suppress(asyncio.CancelledError):
-                await t
+                await task
 
 
 app = FastAPI(title="WBS Gantt Kanban", lifespan=lifespan)
@@ -178,14 +218,47 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok"}
+def health() -> JSONResponse:
+    """Liveness + readiness: 503 when the database is unusable or a background loop has died."""
+    database = "ok"
+    schema_version: int | None = None
+    try:
+        with get_connection() as conn:
+            schema_version = read_schema_version(conn)
+            conn.execute("SELECT COUNT(*) FROM tasks").fetchone()
+    except Exception as exc:
+        # One line, no traceback: this endpoint is unauthenticated and probed every 30s.
+        logger.warning("Health check: database unavailable (%s)", type(exc).__name__)
+        database = "error"
+    loops = {name: loop_status(name) for name in ("maintenance", "reminders")}
+    if database != "ok" or "stopped" in loops.values():
+        status, code = "error", 503
+    elif "failing" in loops.values():
+        status, code = "degraded", 200
+    else:
+        status, code = "ok", 200
+    return JSONResponse(
+        status_code=code,
+        content={
+            "status": status,
+            "version": get_semver(),
+            "database": database,
+            "schema_version": schema_version,
+            "loops": loops,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/api/version")
 def app_version() -> JSONResponse:
     return JSONResponse(
-        content={"version": get_app_version()},
+        content={
+            "version": get_app_version(),
+            "semver": get_semver(),
+            "build_time": get_build_time(),
+            "schema_version": SCHEMA_VERSION,
+        },
         headers={"Cache-Control": "no-cache"},
     )
 

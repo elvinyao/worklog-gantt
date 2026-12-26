@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import sqlite3
 import threading
 import uuid
@@ -17,6 +18,7 @@ from backend.core.config import (
     get_backups_dir,
     get_db_path,
     get_seed_demo_data,
+    get_semver,
     get_trust_proxy_headers,
     get_tz,
     now_iso_in_tz,
@@ -26,6 +28,7 @@ from backend.core.errors import AppError
 from backend.domain.holidays import ensure_holidays_file, load_holidays_data, load_working_calendar
 from backend.domain.scheduler import compact_board, prev_working_day, shift_working_days, validate_board
 
+logger = logging.getLogger(__name__)
 DB_LOCK = threading.RLock()
 _INITIALIZED_PATHS: set[Path] = set()
 
@@ -223,8 +226,62 @@ def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
         )
 
 
+# Bump whenever `run_migrations()` changes the stored shape (new table, column, index, or data
+# rewrite). An existing database below this number gets a `pre-upgrade-*` backup before migrating;
+# one above it was written by a newer release and is refused (no silent downgrade).
+SCHEMA_VERSION = 1
+
+
+class SchemaVersionError(RuntimeError):
+    """The database cannot be opened by this release (newer schema, or a migration failed)."""
+
+
+def read_schema_version(conn: sqlite3.Connection) -> int | None:
+    """Stored schema version; 0 for a pre-versioning database, None for an empty file."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "users" not in tables:
+        return None
+    if "meta" not in tables:
+        return 0
+    row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+    if row is None:
+        return 0
+    try:
+        version = int(row[0])
+    except (TypeError, ValueError):
+        version = -1
+    if version < 0:
+        # Never guess: treating an unreadable stamp as "legacy" would migrate (and re-stamp) a
+        # database this release may not understand.
+        raise SchemaVersionError(
+            f"Database has an unreadable schema_version ({row[0]!r}); refusing to open it. "
+            "Restore a backup, or fix the value in the meta table."
+        )
+    return version
+
+
+def _stored_app_version(conn: sqlite3.Connection) -> str:
+    try:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'app_version'").fetchone()
+    except sqlite3.Error:
+        return ""
+    return str(row[0]) if row else ""
+
+
+def assert_schema_not_newer(conn: sqlite3.Connection) -> None:
+    stored = read_schema_version(conn)
+    if stored is not None and stored > SCHEMA_VERSION:
+        written_by = _stored_app_version(conn)
+        raise SchemaVersionError(
+            f"Database schema version {stored} is newer than this release supports ({SCHEMA_VERSION})"
+            + (f"; it was last opened by v{written_by}" if written_by else "")
+            + ". Start the newer release again, or restore a backup taken before the upgrade."
+        )
+
+
 def run_migrations(conn: sqlite3.Connection) -> None:
     """Non-destructive schema upgrades for existing databases."""
+    assert_schema_not_newer(conn)
     conn.executescript(SCHEMA_SQL)
 
     user_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -290,6 +347,86 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         (DEFAULT_REMINDER_TEMPLATE, _LEGACY_DEFAULT_REMINDER_TEMPLATE),
     )
     sync_parent_progress(conn)
+    # Stamp last: a migration that raised above leaves the old version in place, so the next
+    # start retries (and the pre-upgrade backup stays the rollback point).
+    conn.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
+    )
+    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('app_version', ?)", (get_semver(),))
+
+
+_PRE_UPGRADE_KEEP = 5
+
+
+_UPGRADE_MARKER = ".upgrade-in-progress"
+
+
+def validate_env_admin_password(password: str) -> None:
+    """Raise ValueError when ADMIN_PASSWORD is below the floor the app enforces for its own users."""
+    if len(password) < 8:
+        raise ValueError("shorter than 8 characters")
+    if len(set(password)) < 3:
+        raise ValueError("fewer than 3 distinct characters")
+
+
+def _pending_upgrade_backup(from_version: int) -> Path | None:
+    """Rollback copy of an upgrade that started but never finished (failed migration, crash)."""
+    marker = get_backups_dir() / _UPGRADE_MARKER
+    try:
+        name = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    candidate = get_backups_dir() / name
+    if name.startswith(f"pre-upgrade-s{from_version}-to-s{SCHEMA_VERSION}-") and candidate.is_file():
+        return candidate
+    return None
+
+
+def _clear_upgrade_marker() -> None:
+    (get_backups_dir() / _UPGRADE_MARKER).unlink(missing_ok=True)
+
+
+def _write_pre_upgrade_backup(db_path: Path, from_version: int) -> Path:
+    """Copy the database (sessions scrubbed) to backups/ before a schema upgrade touches it.
+
+    A retry of an unfinished upgrade reuses the first copy: a failed migration can leave the
+    database half-migrated, and a container restart loop must neither overwrite the only clean
+    copy with half-migrated ones nor prune it away.
+    """
+    backups_dir = get_backups_dir()
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    pending = _pending_upgrade_backup(from_version)
+    if pending is not None:
+        return pending
+    ts = datetime.now(get_tz()).strftime("%Y%m%d-%H%M%S")
+    target = backups_dir / f"pre-upgrade-s{from_version}-to-s{SCHEMA_VERSION}-{ts}.db"
+    tmp = target.with_name(f".{target.name}.tmp")
+    try:
+        src = sqlite3.connect(str(db_path), timeout=30.0)
+        try:
+            dst = sqlite3.connect(str(tmp), timeout=30.0)
+            try:
+                src.backup(dst)
+                has_sessions = dst.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'"
+                ).fetchone()
+                if has_sessions is not None:
+                    dst.execute("DELETE FROM sessions")
+                    dst.commit()
+            finally:
+                dst.close()
+        finally:
+            src.close()
+        tmp.replace(target)
+        (backups_dir / _UPGRADE_MARKER).write_text(target.name + "\n", encoding="utf-8")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    # Keep only the newest few; each upgrade adds one and they are full copies of the database.
+    old = sorted(backups_dir.glob("pre-upgrade-s*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for stale in old[_PRE_UPGRADE_KEEP:]:
+        stale.unlink(missing_ok=True)
+    return target
 
 
 def _open_raw_connection(db_path: Path) -> sqlite3.Connection:
@@ -1190,14 +1327,61 @@ def init_db() -> None:
     db_path = get_db_path()
     resolved = db_path.resolve()
     with DB_LOCK:
+        if db_path.exists() and db_path.stat().st_size > 0:
+            # Refuse a newer database before this release creates or changes anything in the data
+            # directory; the check opens the file read-only.
+            probe = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=30.0)
+            try:
+                assert_schema_not_newer(probe)
+            except sqlite3.DatabaseError as exc:
+                raise SchemaVersionError(f"{db_path.name} is not a readable SQLite database: {exc}") from exc
+            finally:
+                probe.close()
+
         db_path.parent.mkdir(parents=True, exist_ok=True)
         get_backups_dir().mkdir(parents=True, exist_ok=True)
         ensure_holidays_file()
 
         conn = _open_raw_connection(db_path)
         try:
+            stored_version = read_schema_version(conn)
+            backup_name = ""
+            if stored_version is not None and stored_version < SCHEMA_VERSION:
+                try:
+                    backup_name = _write_pre_upgrade_backup(db_path, stored_version).name
+                except Exception as exc:
+                    raise SchemaVersionError(
+                        f"Could not write the pre-upgrade backup ({exc}); the database was not changed. "
+                        "Check free space and permissions of the backups directory."
+                    ) from exc
+                logger.warning(
+                    "Upgrading database schema %s -> %s; rollback copy is backups/%s",
+                    stored_version,
+                    SCHEMA_VERSION,
+                    backup_name,
+                )
             conn.execute("PRAGMA journal_mode = WAL")
-            run_migrations(conn)
+            try:
+                run_migrations(conn)
+                conn.commit()
+            except SchemaVersionError:
+                raise
+            except Exception as exc:
+                # Any failure, not just SQLite errors: a malformed legacy row can raise ValueError.
+                conn.rollback()
+                hint = (
+                    f" Roll back by restoring backups/{backup_name} over {db_path.name} "
+                    "and starting the previous release."
+                    if backup_name
+                    else ""
+                )
+                raise SchemaVersionError(f"Database migration failed: {exc}.{hint}") from exc
+            _clear_upgrade_marker()
+            if get_admin_password() and is_setup_required(conn):
+                try:
+                    validate_env_admin_password(get_admin_password())
+                except ValueError as exc:
+                    logger.warning("ADMIN_PASSWORD is weak (%s); change it after first sign-in", exc)
             # Unattended install: ADMIN_PASSWORD creates the first admin. Without it the database
             # stays empty and the UI shows the first-run setup wizard (POST /api/setup).
             if is_setup_required(conn) and get_admin_password():

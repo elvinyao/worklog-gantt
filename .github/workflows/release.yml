@@ -1,0 +1,70 @@
+# Publishes a prebuilt image to GHCR when a release tag (vMAJOR.MINOR.PATCH) is pushed.
+# The tag must equal backend.__version__; the quality gate runs first.
+name: release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.14.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Tag matches the code version
+        run: |
+          code_version="$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' backend/__init__.py)"
+          if [ "v${code_version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match backend.__version__ (${code_version})" >&2
+            exit 1
+          fi
+      - run: uv sync --frozen
+      - run: uv run ruff check backend tests
+      - run: uv run ruff format --check backend tests
+      - run: uv run ty check backend tests
+      - run: uv run pytest -q
+      - run: node --test tests/*.mjs
+      - run: node --test extension/tests/*.test.mjs
+
+  image:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - id: stamp
+        run: echo "time=$(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M')" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            APP_BUILD_TIME=${{ steps.stamp.outputs.time }}

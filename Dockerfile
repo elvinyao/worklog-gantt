@@ -24,9 +24,11 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY backend ./backend
 COPY frontend ./frontend
 
+# Build time shown next to the release version (`v0.2.0 (2026-12-26 10:15)`); the release
+# version itself lives in backend/__init__.py.
 ARG APP_BUILD_TIME=""
 RUN if [ -n "$APP_BUILD_TIME" ]; then printf '%s\n' "$APP_BUILD_TIME" > /app/.build_version; \
-    else date '+v%Y-%m-%d %H:%M' > /app/.build_version; fi \
+    else date '+%Y-%m-%d %H:%M' > /app/.build_version; fi \
     && mkdir -p /data && chown -R appuser:appuser /app /data
 VOLUME ["/data"]
 

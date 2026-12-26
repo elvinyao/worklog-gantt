@@ -120,6 +120,7 @@ API 分组（均在 `/api` 下）：
 - 发布预构建镜像和 `CHANGELOG.md`，升级步骤固定为「拉镜像、重启」。
 - `meta` 记录 `schema_version`。启动迁移前自动做一次 `pre-upgrade` 备份；迁移失败时拒绝启动并提示用该备份回滚。
 - 数据库版本高于程序版本（降级）时拒绝启动。
+- 以上四条**已实现**（0.2.0）：版本号在 `backend/__init__.py`，`SCHEMA_VERSION` 在 `backend/core/db.py`；`GET /api/health` 返回数据库与两个后台循环的状态，数据库不可用或循环停止时回 `503`。操作步骤见 [UPGRADE.md](./UPGRADE.md)。
 
 ### 6.4 去掉只适合单一团队的硬编码（`I`）
 
