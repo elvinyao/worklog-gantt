@@ -2,7 +2,8 @@
 // multi-scale view prefs, bilingual/theme switching, searchable quick-add combobox,
 // arrow-key scheduling, and Gantt coordination.
 
-import { api, setBoardRev } from './core/api.js';
+import { api, setBoardObserver, setBoardRev } from './core/api.js';
+import { createUndoHistory } from './core/undo_history.js';
 import {
   applyReorderPreview,
   computeKeyboardMove,
@@ -133,6 +134,55 @@ const state = {
 
 let gantt = null;
 let keyboardMovePending = false;
+
+// Session undo / redo (administrators, edit mode, live board). api.js reports every board
+// response to the history, so individual edit handlers do not have to.
+const undoHistory = createUndoHistory();
+let undoBusy = false;
+setBoardObserver((event) => {
+  undoHistory.observe(event);
+  updateUndoButtons();
+});
+
+function updateUndoButtons() {
+  const undoBtn = document.getElementById('btn-undo');
+  const redoBtn = document.getElementById('btn-redo');
+  if (!undoBtn || !redoBtn) return;
+  undoBtn.hidden = !canEditBoard();
+  redoBtn.hidden = !canEditBoard();
+  const usable = canEditBoard() && !undoBusy;
+  undoBtn.disabled = !(usable && undoHistory.canUndo());
+  redoBtn.disabled = !(usable && undoHistory.canRedo());
+}
+
+async function runUndo(direction) {
+  if (!canEditBoard() || undoBusy) return;
+  const step = direction === 'redo' ? undoHistory.nextRedo() : undoHistory.nextUndo();
+  if (!step) return;
+  undoBusy = true;
+  updateUndoButtons();
+  try {
+    const res = await api.restoreBoardState({ ...step, direction });
+    undoHistory.applied(direction, res.tasks, res.board_rev);
+    state.board.tasks = res.tasks;
+    state.board.board_rev = res.board_rev;
+    if (Number.isInteger(res.archived_count)) state.board.archived_count = res.archived_count;
+    if (state.selectedTaskId && !res.tasks.some((x) => x.id === state.selectedTaskId)) {
+      state.selectedTaskId = null;
+      syncQuickAddTargetForSelection(null);
+    }
+    renderAll();
+    updateSelectionButtons();
+    showToast(t(direction === 'redo' ? 'redoDone' : 'undoDone'), 'info');
+  } catch (err) {
+    // Whatever went wrong, the saved states no longer line up with the server.
+    undoHistory.invalidate();
+    handleApiError(err);
+  } finally {
+    undoBusy = false;
+    updateUndoButtons();
+  }
+}
 
 // Combobox transient state
 const combo = {
@@ -966,6 +1016,7 @@ function updateSelectionButtons() {
     state.armedArchiveTaskId = null;
   }
   if (editBtn) editBtn.disabled = !hasSelection;
+  updateUndoButtons();
   if (delBtn) {
     delBtn.disabled = !hasSelection || !editable;
     const armed =
@@ -1922,6 +1973,9 @@ function bindTimelineAndBoardEvents() {
   $('btn-zoom-in').addEventListener('click', () => gantt.zoom(1));
   $('btn-zoom-fit').addEventListener('click', () => gantt.fitAll());
 
+  $('btn-undo').addEventListener('click', () => runUndo('undo'));
+  $('btn-redo').addEventListener('click', () => runUndo('redo'));
+
   // Task search & saved views
   $('inp-task-search').addEventListener('input', (e) => setSearchQuery(e.target.value));
   $('sel-view').addEventListener('change', (e) => handleViewSelectChange(e.target.value));
@@ -2151,7 +2205,6 @@ function bindTimelineAndBoardEvents() {
   // Global keyboard shortcuts (Enter, Delete/Backspace, Escape, Arrow-key scheduling A2)
   window.addEventListener('keydown', (e) => {
     if (!state.user || hasOpenModal() || combo.open || e.defaultPrevented) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     const tag = e.target?.tagName?.toLowerCase();
     if (
@@ -2161,8 +2214,21 @@ function bindTimelineAndBoardEvents() {
       e.target?.isContentEditable ||
       e.target?.id === 'WR-splitter'
     ) {
+      return; // text fields keep their own Ctrl+Z
+    }
+
+    // Ctrl/Cmd+Z undo, Ctrl/Cmd+Shift+Z or Ctrl+Y redo
+    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+      const key = e.key.toLowerCase();
+      const redo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey);
+      const undo = key === 'z' && !e.shiftKey;
+      if ((undo || redo) && canEditBoard()) {
+        e.preventDefault();
+        runUndo(redo ? 'redo' : 'undo');
+      }
       return;
     }
+    if (e.altKey) return;
 
     if (e.key === '/') {
       e.preventDefault();

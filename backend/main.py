@@ -23,6 +23,7 @@ from backend.api.notifications import router as notifications_router
 from backend.api.recurring import router as recurring_router
 from backend.api.setup import router as setup_router
 from backend.api.templates import router as templates_router
+from backend.api.undo import router as undo_router
 from backend.core.config import get_app_version, get_backups_dir, get_build_time, get_semver, today_in_tz
 from backend.core.db import (
     DB_LOCK,
@@ -270,6 +271,7 @@ app.include_router(admin_router)
 app.include_router(backup_router)
 app.include_router(recurring_router)
 app.include_router(templates_router)
+app.include_router(undo_router)
 app.include_router(notifications_router)
 
 

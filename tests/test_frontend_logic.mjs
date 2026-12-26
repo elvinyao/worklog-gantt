@@ -1027,6 +1027,97 @@ test('saved views: stored as the filter part of the URL, upsert / remove / activ
   assert.equal(normalizeSavedViews([{ name: 'n'.repeat(100), query: 'q=1' }])[0].name.length, 40);
 });
 
+test('undo history: records own edits, steps back and forward, forgets on foreign changes', async () => {
+  const { createUndoHistory, isUndoableRequest } = await import('../frontend/js/core/undo_history.js');
+
+  assert.ok(isUndoableRequest('POST', '/api/tasks'));
+  assert.ok(isUndoableRequest('patch', '/api/tasks/abc-1'));
+  assert.ok(isUndoableRequest('DELETE', '/api/tasks/abc-1?x=1'));
+  assert.ok(isUndoableRequest('PUT', '/api/board/tasks/move'));
+  assert.ok(isUndoableRequest('PUT', '/api/board/tasks/reorder'));
+  assert.ok(isUndoableRequest('POST', '/api/templates/3/apply'));
+  assert.ok(!isUndoableRequest('POST', '/api/tasks/abc-1/archive'), 'archiving is outside undo');
+  assert.ok(!isUndoableRequest('POST', '/api/tasks/abc-1/unarchive'));
+  assert.ok(!isUndoableRequest('POST', '/api/snapshots/4/restore'));
+  assert.ok(!isUndoableRequest('GET', '/api/tasks'));
+
+  const s = (label) => [{ id: label }];
+  const h = createUndoHistory({ limit: 3 });
+  assert.equal(h.canUndo(), false);
+  assert.equal(h.nextUndo(), null);
+
+  h.observe({ method: 'GET', path: '/api/board?include_archived=true', tasks: s('A'), rev: 10 });
+  h.observe({ method: 'PATCH', path: '/api/tasks/t1', tasks: s('B'), rev: 11 });
+  h.observe({ method: 'PUT', path: '/api/board/tasks/move', tasks: s('C'), rev: 12 });
+  assert.equal(h.canUndo(), true);
+  assert.equal(h.canRedo(), false);
+
+  // undo sends the state before the last edit, guarded by the newest revision
+  assert.deepEqual(h.nextUndo(), { tasks: s('B'), expectedRev: 12 });
+  h.observe({ method: 'PUT', path: '/api/board/state', tasks: s('B'), rev: 13 }); // ignored: reported via applied()
+  h.applied('undo', s('B'), 13);
+  assert.deepEqual(h.nextUndo(), { tasks: s('A'), expectedRev: 13 });
+  assert.deepEqual(h.nextRedo(), { tasks: s('C'), expectedRev: 13 });
+  h.applied('redo', s('C'), 14);
+  assert.equal(h.canRedo(), false);
+  assert.deepEqual(h.nextUndo(), { tasks: s('B'), expectedRev: 14 });
+
+  // a new edit after an undo drops the redo branch
+  h.applied('undo', s('B'), 15);
+  h.observe({ method: 'POST', path: '/api/tasks', tasks: s('D'), rev: 16 });
+  assert.equal(h.canRedo(), false);
+  assert.deepEqual(h.nextUndo(), { tasks: s('B'), expectedRev: 16 });
+
+  // reloading the same revision keeps the history; a newer one (someone else's edit) empties it
+  h.observe({ method: 'GET', path: '/api/board', tasks: s('D'), rev: 16 });
+  assert.equal(h.canUndo(), true);
+  h.observe({ method: 'GET', path: '/api/board', tasks: s('E'), rev: 17 });
+  assert.equal(h.canUndo(), false);
+
+  // only the newest `limit` steps are kept
+  for (let i = 0; i < 5; i += 1) h.observe({ method: 'PATCH', path: '/api/tasks/t', tasks: s(`n${i}`), rev: 18 + i });
+  let steps = 0;
+  let rev = 22;
+  while (h.canUndo()) {
+    h.applied('undo', h.nextUndo().tasks, (rev += 1));
+    steps += 1;
+  }
+  assert.equal(steps, 3);
+
+  // things undo cannot reverse empty the history: archive, a write with no task list, a conflict, a rev gap
+  const fresh = () => {
+    const x = createUndoHistory();
+    x.observe({ method: 'GET', path: '/api/board', tasks: s('A'), rev: 1 });
+    x.observe({ method: 'PATCH', path: '/api/tasks/t', tasks: s('B'), rev: 2 });
+    assert.equal(x.canUndo(), true);
+    return x;
+  };
+  let x = fresh();
+  x.observe({ method: 'POST', path: '/api/tasks/t/archive', tasks: s('C'), rev: 3 });
+  assert.equal(x.canUndo(), false);
+  x.observe({ method: 'PATCH', path: '/api/tasks/t', tasks: s('D'), rev: 4 });
+  assert.deepEqual(x.nextUndo(), { tasks: s('C'), expectedRev: 4 }, 'history resumes after the archive');
+
+  x = fresh();
+  x.observe({ method: 'DELETE', path: '/api/task-types/2', tasks: null, rev: 3 });
+  assert.equal(x.canUndo(), false);
+  x.observe({ method: 'PATCH', path: '/api/tasks/t', tasks: s('D'), rev: 4 });
+  assert.equal(x.canUndo(), false, 'no known starting point until the board is loaded again');
+
+  x = fresh();
+  x.observe({ conflict: true });
+  assert.equal(x.canUndo(), false);
+
+  x = fresh();
+  x.observe({ method: 'PATCH', path: '/api/tasks/t', tasks: s('C'), rev: 5 });
+  assert.equal(x.canUndo(), false, 'a revision jump means an edit we did not see');
+
+  // other GETs that happen to carry a revision do not disturb anything
+  x = fresh();
+  x.observe({ method: 'GET', path: '/api/snapshots', tasks: null, rev: 2 });
+  assert.equal(x.canUndo(), true);
+});
+
 test('i18n: ja / zh / en have identical keys, placeholders and no empty strings', async () => {
   const i18n = await import('../frontend/js/core/i18n.js');
   const { dict, errors } = i18n.getDictionaries();

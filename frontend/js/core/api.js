@@ -25,6 +25,23 @@ export function getBoardRev() {
   return currentBoardRev;
 }
 
+// One listener that hears every response carrying a board revision, and every board conflict.
+// The undo history uses it so no call site has to remember to report its edits.
+let boardObserver = null;
+
+export function setBoardObserver(fn) {
+  boardObserver = typeof fn === 'function' ? fn : null;
+}
+
+function notifyBoardObserver(event) {
+  if (!boardObserver) return;
+  try {
+    boardObserver(event);
+  } catch (err) {
+    console.error('board observer failed', err);
+  }
+}
+
 async function request(path, options = {}) {
   const opts = {
     method: options.method || 'GET',
@@ -94,13 +111,19 @@ async function request(path, options = {}) {
     // reload/close stale UI state and then call setBoardRev(err.data.board_rev),
     // preventing a second submit from silently overwriting concurrent server edits.
     if (errorCode === 'BOARD_CONFLICT') {
-      throw new ApiError(res.status, errorCode, detail || res.statusText, data);
+      notifyBoardObserver({ conflict: true });
     }
     throw new ApiError(res.status, errorCode, detail || res.statusText, data);
   }
 
   if (data && Number.isInteger(data.board_rev)) {
     currentBoardRev = data.board_rev;
+    notifyBoardObserver({
+      method: opts.method,
+      path,
+      rev: data.board_rev,
+      tasks: Array.isArray(data.tasks) ? data.tasks : null,
+    });
   }
 
   return data;
@@ -162,6 +185,12 @@ export const api = {
     }),
   repairBoard: () =>
     request('/api/board/repair', { method: 'POST', sendRev: true }),
+  // Undo / redo: put the active tasks back to a list this browser saw earlier
+  restoreBoardState: ({ tasks, expectedRev, direction }) =>
+    request('/api/board/state', {
+      method: 'PUT',
+      body: { tasks, expected_rev: expectedRev, direction },
+    }),
 
   // Snapshots & Restore
   listSnapshots: () => request('/api/snapshots'),

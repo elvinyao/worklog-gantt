@@ -1224,7 +1224,7 @@ select.form-select-xs {
 
 /* Narrow until used, so chips + tools stay on one row at 1280px with a small team */
 .legend-search {
-  width: 5.5em;
+  width: 5em;
   position: relative;
   transition:
     width var(--motion-fast) ease,
@@ -1235,7 +1235,7 @@ select.form-select-xs {
 .legend-search:focus,
 .legend-search:not(:placeholder-shown) {
   width: 13em;
-  margin-left: -7.5em;
+  margin-left: -8em;
   z-index: var(--z-raise);
 }
 

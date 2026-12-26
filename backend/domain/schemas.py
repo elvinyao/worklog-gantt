@@ -298,6 +298,14 @@ class TaskReorderRequest(BaseModel):
     expected_rev: int | None = None
 
 
+class BoardStateRequest(BaseModel):
+    """Undo / redo: the active task list to put back (see backend/api/undo.py)."""
+
+    tasks: list[Any]
+    expected_rev: int | None = None
+    direction: str = "undo"
+
+
 class SnapshotCreateRequest(BaseModel):
     memo: str = ""
 

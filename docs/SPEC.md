@@ -83,7 +83,7 @@ API 分组（均在 `/api` 下）：
 | 分组 | 端点 |
 | --- | --- |
 | 认证 | `POST auth/login`、`POST auth/logout`、`GET auth/me`、`PATCH users/me/color`、`PATCH users/me/password` |
-| 看板 | `GET board`、`POST board/repair`、`PUT board/tasks/move`、`PUT board/tasks/reorder` |
+| 看板 | `GET board`、`POST board/repair`、`PUT board/tasks/move`、`PUT board/tasks/reorder`、`PUT board/state`（撤销 / 重做：把未归档任务恢复到浏览器之前看到的状态；必须带 `expected_rev`，期间有他人改动则 409） |
 | 任务 | `POST tasks`、`PATCH/DELETE tasks/{id}`、`POST tasks/{id}/archive`、`POST tasks/{id}/unarchive`、`GET tasks/archived` |
 | 快照 | `GET/POST snapshots`、`GET snapshots/by-date`、`GET snapshots/{id}`、`POST snapshots/{id}/restore`、`POST snapshots/{id}/restore-task/{task_id}` |
 | 管理 | `users`、`task-types`、`holidays`（含 `import-csv`、`sync-google`）、`admin/audit-logs` |
