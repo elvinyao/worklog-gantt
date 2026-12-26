@@ -107,6 +107,9 @@ window.addEventListener('keydown', (e) => {
       return;
     }
     if (modalStack.length > 0) {
+      // Mark the key as handled so the board's own Escape shortcut (clear filter / selection)
+      // does not also fire for the same keypress.
+      e.preventDefault();
       closeModal(modalStack[modalStack.length - 1]);
     }
   }

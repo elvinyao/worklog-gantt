@@ -1,6 +1,7 @@
 // Task Detail / Edit Modal (Focalboard-style custom fields & per-task reminders)
 import { api } from '../../core/api.js';
 import { endIso, makeCalendarSet, parseIsoDay } from '../../core/calendar.js';
+import { buildMemberTaskPatch } from '../../core/gantt_helpers.js';
 import {
   getKindLabel,
   getStatusInfo,
@@ -25,6 +26,8 @@ export function openTaskModal({
   task,
   board,
   canEdit,
+  // Members editing a task they own: status / progress / note / custom field values only.
+  canEditValues = canEdit,
   isAdminUser = false,
   isArchived = false,
   onClose,
@@ -57,7 +60,7 @@ export function openTaskModal({
   const header = el('div', 'modal-header');
   const titleWrap = el('div', 'modal-title-wrap');
   titleWrap.appendChild(
-    el('h3', 'modal-title', canEdit ? t('taskEditTitle') : t('taskDetailTitle'))
+    el('h3', 'modal-title', canEditValues ? t('taskEditTitle') : t('taskDetailTitle'))
   );
   const kindPill = el('span', 'badge badge-neutral', getKindLabel(task.kind, task.parent_id));
   titleWrap.appendChild(kindPill);
@@ -150,7 +153,7 @@ export function openTaskModal({
   const statusCol = el('div', 'form-row');
   statusCol.appendChild(el('label', 'form-label', t('fieldStatus')));
   const statusSelect = el('select', 'form-select');
-  statusSelect.disabled = !canEdit;
+  statusSelect.disabled = !canEditValues;
   for (const st of ['todo', 'in_progress', 'done']) {
     const info = getStatusInfo(st);
     const opt = el('option', '', `${info.icon} ${info.label}`);
@@ -178,7 +181,7 @@ export function openTaskModal({
   progressRange.max = '100';
   progressRange.step = '5';
   progressRange.value = String(initProg);
-  progressRange.disabled = !canEdit || progressAuto;
+  progressRange.disabled = !canEditValues || progressAuto;
 
   const progressInput = el('input', 'form-input progress-num-input');
   progressInput.type = 'number';
@@ -186,7 +189,7 @@ export function openTaskModal({
   progressInput.max = '100';
   progressInput.step = '1';
   progressInput.value = String(initProg);
-  progressInput.disabled = !canEdit || progressAuto;
+  progressInput.disabled = !canEditValues || progressAuto;
 
   progressRange.addEventListener('input', () => {
     progressInput.value = progressRange.value;
@@ -299,7 +302,7 @@ export function openTaskModal({
   const noteInput = el('textarea', 'form-textarea');
   noteInput.rows = 3;
   noteInput.value = task.note || '';
-  noteInput.disabled = !canEdit;
+  noteInput.disabled = !canEditValues;
   noteRow.appendChild(noteInput);
   body.appendChild(noteRow);
 
@@ -423,6 +426,8 @@ export function openTaskModal({
       const existing = cf.options.find((o) => o.label === label);
       if (existing) {
         cf.value = existing.label;
+      } else if (!canEdit) {
+        return; // value-only editors pick from existing options
       } else {
         const nextColor = CF_TAG_COLORS[cf.options.length % CF_TAG_COLORS.length];
         cf.options.push({ id: genCfId('opt'), label, color: nextColor });
@@ -477,7 +482,8 @@ export function openTaskModal({
           popApi.reposition();
         });
 
-        optRow.append(pickBtn, moreBtn);
+        optRow.append(pickBtn);
+        if (canEdit) optRow.append(moreBtn);
         rowWrap.appendChild(optRow);
 
         if (editingOptId === opt.id) {
@@ -548,7 +554,7 @@ export function openTaskModal({
 
       const exactExists =
         Boolean(q) && cf.options.some((o) => o.label === q);
-      if (q && !exactExists && cf.options.length < 50) {
+      if (canEdit && q && !exactExists && cf.options.length < 50) {
         const createBtn = el(
           'button',
           'cf-pop-menu-item cf-select-create-btn',
@@ -621,7 +627,7 @@ export function openTaskModal({
 
       if (cf.type === 'select') {
         const matchedOpt = (cf.options || []).find((o) => o.label === cf.value);
-        if (canEdit) {
+        if (canEditValues) {
           const trigger = el('div', 'cf-select-trigger');
           trigger.tabIndex = 0;
           trigger.setAttribute('role', 'button');
@@ -673,7 +679,7 @@ export function openTaskModal({
           valIn.placeholder = t('cfEmptyVal');
         }
         valIn.value = cf.value;
-        valIn.disabled = !canEdit;
+        valIn.disabled = !canEditValues;
         valCol.appendChild(valIn);
 
         if (cf.type === 'url') {
@@ -780,7 +786,14 @@ export function openTaskModal({
   const footerLeft = el('div', 'modal-footer-group');
   const footerRight = el('div', 'modal-footer-group');
 
-  if (canEdit) {
+  if (canEditValues && !canEdit) {
+    const cancelBtn = el('button', 'btn btn-secondary', t('cancelBtn'));
+    cancelBtn.type = 'button';
+    cancelBtn.addEventListener('click', () => close());
+    const saveBtn = el('button', 'btn btn-primary', t('saveBtn'));
+    saveBtn.type = 'submit';
+    footerRight.append(cancelBtn, saveBtn);
+  } else if (canEdit) {
     const archiveBtn = el('button', 'btn btn-danger-outline', t('archiveBtn'));
     archiveBtn.type = 'button';
     let armed = false;
@@ -903,8 +916,38 @@ export function openTaskModal({
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!canEdit) return;
+    if (!canEditValues) return;
     clearErr();
+
+    if (!canEdit) {
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const res = await api.updateTask(
+          task.id,
+          buildMemberTaskPatch({
+            status: statusSelect.value,
+            progress: progressAuto ? null : progressInput.value,
+            note: noteInput.value,
+            originalFields: task.custom_fields || [],
+            editedFields: cfState,
+          })
+        );
+        close();
+        onSaved?.(res.tasks, res.task);
+        onToast?.(t('taskUpdated'), 'success');
+      } catch (err) {
+        if (err?.error_code === 'BOARD_CONFLICT') {
+          close();
+          onBoardConflict?.(err);
+          return;
+        }
+        showErr(err);
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+      return;
+    }
 
     const name = nameInput.value.trim();
     if (!name) {
@@ -986,6 +1029,8 @@ export function openTaskModal({
 
   if (canEdit) {
     nameInput.focus();
+  } else if (canEditValues) {
+    statusSelect.focus();
   }
 }
 

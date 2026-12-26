@@ -5,7 +5,7 @@
 - **Environment**: Self-hosted inside a private LAN or localhost (`BIND_HOST=127.0.0.1` default in `docker-compose.yml`), running as non-root `appuser` with `no-new-privileges`.
 - **Actors**:
   - **Admins**: Trusted team leads who toggle Edit Mode to mutate board data, manage users/holidays/backups/webhooks, and inspect audit logs.
-  - **Members**: Trusted teammates with read-only board access (may change own password/color and export reports).
+  - **Members**: Trusted teammates with read-only board access, plus value edits on tasks assigned to them: `status`, `progress`, `note`, and custom-field **values** only (`PATCH /api/tasks/{id}`; any other field, any other task, or a changed custom-field definition is `403 FORBIDDEN`). Scheduling, ownership, structure, archive/delete and every other write endpoint stay admin-only. Members may also change their own password/color and export reports.
   - **Untrusted Inputs**: Uploaded `.db` / `.json` / `.csv` files, external iCal feeds, webhook URLs, user-entered URLs/titles rendered into HTML, Markdown, or Confluence Wiki markup.
 
 ## Core Security Invariants

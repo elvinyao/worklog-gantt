@@ -203,6 +203,20 @@ def validate_custom_fields(raw: Any) -> list[dict[str, Any]]:
     return cleaned
 
 
+# Fields a non-admin member may send to PATCH /api/tasks/{id} for a task they own (decision D-1).
+MEMBER_EDITABLE_TASK_FIELDS = frozenset({"status", "progress", "note", "custom_fields", "expected_rev"})
+
+
+def same_custom_field_definitions(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> bool:
+    """True when two validated custom-field lists differ only in their values."""
+
+    def definition(field: dict[str, Any]) -> tuple[Any, ...]:
+        options = tuple((o.get("id"), o.get("label"), o.get("color")) for o in (field.get("options") or []))
+        return (field.get("id"), field.get("label"), field.get("type"), options)
+
+    return [definition(f) for f in before] == [definition(f) for f in after]
+
+
 class ExpectedRevRequest(BaseModel):
     expected_rev: int | None = None
 

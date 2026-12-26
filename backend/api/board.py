@@ -50,6 +50,7 @@ from backend.domain.scheduler import (
     validate_tasks_scoped,
 )
 from backend.domain.schemas import (
+    MEMBER_EDITABLE_TASK_FIELDS,
     VALID_KINDS,
     ExpectedRevRequest,
     SnapshotCreateRequest,
@@ -57,6 +58,7 @@ from backend.domain.schemas import (
     TaskMoveRequest,
     TaskPatchRequest,
     TaskReorderRequest,
+    same_custom_field_definitions,
     validate_custom_fields,
     validate_progress,
     validate_status,
@@ -368,9 +370,15 @@ def patch_task(
     task_id: str,
     request: Request,
     body: TaskPatchRequest,
-    _admin: dict[str, Any] = Depends(require_admin),
+    _admin: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
+    is_member = _admin["role"] != "admin"
+    if is_member:
+        # Members may only touch the value fields of tasks they own (checked below).
+        forbidden = sorted(fields - MEMBER_EDITABLE_TASK_FIELDS)
+        if forbidden:
+            raise AppError(403, "FORBIDDEN", f"Members cannot change: {', '.join(forbidden)}")
     expected_rev = _resolve_expected_rev(request, body.expected_rev)
     now_iso = now_iso_in_tz()
     holidays = load_working_calendar()
@@ -383,6 +391,8 @@ def patch_task(
         target = next((t for t in tasks if t["id"] == task_id), None)
         if target is None:
             raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
+        if is_member and target["owner_id"] != _admin["id"]:
+            raise AppError(403, "FORBIDDEN", "Members can only update tasks assigned to them")
 
         if "parent_id" in fields and body.parent_id != target["parent_id"]:
             raise AppError(400, "PARENT_IMMUTABLE", "Cannot change parent_id of an existing task")
@@ -451,6 +461,14 @@ def patch_task(
         custom_fields = target.get("custom_fields", [])
         if "custom_fields" in fields:
             custom_fields = validate_custom_fields(body.custom_fields)
+            if is_member and not same_custom_field_definitions(
+                target.get("custom_fields", []), custom_fields
+            ):
+                raise AppError(
+                    403,
+                    "FORBIDDEN",
+                    "Members can only change custom field values, not add, remove or redefine fields",
+                )
 
         if "duration_days" in fields and body.duration_days is not None:
             dur_val = validate_duration(body.duration_days)

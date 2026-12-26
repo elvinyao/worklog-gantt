@@ -81,6 +81,8 @@ const DICT = {
     statusDone: '完了',
     archivedFilterLabel: 'アーカイブ済み',
     archivedFilterTooltip: 'アーカイブ済みタスクを表示/非表示',
+    myTasksFilterLabel: '自分のタスク',
+    myTasksFilterTooltip: '自分が担当する未完了タスクを強調表示',
     archivedSectionTitle: 'アーカイブ済み',
     // Table & Gantt
     colTask: 'タスク',
@@ -408,6 +410,8 @@ const DICT = {
     statusDone: '已完成',
     archivedFilterLabel: '已归档',
     archivedFilterTooltip: '显示/隐藏已归档任务',
+    myTasksFilterLabel: '我的任务',
+    myTasksFilterTooltip: '高亮我负责的未完成任务',
     archivedSectionTitle: '已归档',
     // Table & Gantt
     colTask: '任务',

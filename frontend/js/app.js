@@ -8,6 +8,12 @@ import {
   computeKeyboardMove,
   makeCalendarSet,
 } from './core/calendar.js';
+import {
+  isMyOpenTasksFilter,
+  normalizeLegendFilter,
+  resolveTaskEditScope,
+  toggleMyOpenTasksFilter,
+} from './core/gantt_helpers.js';
 import { GanttView } from './ui/gantt.js';
 import {
   getLang,
@@ -738,8 +744,8 @@ function renderHeader() {
   const editChk = $('chk-edit-mode');
   const editLbl = $('edit-mode-label');
   if (editWrap && editChk && editLbl) {
-    const showToggle = isAdmin();
-    editWrap.hidden = !showToggle;
+    // Members get the toggle too: it unlocks value edits on tasks assigned to them.
+    editWrap.hidden = false;
     editChk.checked = state.editMode;
     editChk.disabled = false;
     editWrap.classList.toggle('is-active', editChk.checked);
@@ -894,15 +900,6 @@ function updateSelectionButtons() {
 
 const VALID_FILTER_STATUSES = new Set(['todo', 'in_progress', 'done']);
 
-function normalizeLegendFilter(f) {
-  if (!f) return null;
-  const typeId = f.typeId !== null && f.typeId !== undefined ? Number(f.typeId) : null;
-  const status = f.status && VALID_FILTER_STATUSES.has(f.status) ? f.status : null;
-  const ownerId = f.ownerId !== null && f.ownerId !== undefined ? Number(f.ownerId) : null;
-  if (typeId === null && status === null && ownerId === null) return null;
-  return { typeId, status, ownerId };
-}
-
 function parseShowArchivedFromUrl() {
   const raw = new URLSearchParams(window.location.search).get('archived');
   return raw === '1' || raw === 'true';
@@ -942,7 +939,10 @@ function parseFilterFromUrl(board) {
     }
   }
 
-  return normalizeLegendFilter({ typeId, status, ownerId });
+  const rawOpen = params.get('open');
+  const openOnly = rawOpen === '1' || rawOpen === 'true';
+
+  return normalizeLegendFilter({ typeId, status, ownerId, openOnly });
 }
 
 function syncFilterToUrl() {
@@ -971,6 +971,12 @@ function syncFilterToUrl() {
     params.set('type', String(f.typeId));
   } else {
     params.delete('type');
+  }
+
+  if (f?.openOnly) {
+    params.set('open', '1');
+  } else {
+    params.delete('open');
   }
 
   if (state.showArchived) {
@@ -1007,13 +1013,16 @@ function getEffectiveFilter(board = getEffectiveBoard()) {
 }
 
 function toggleLegendFilter(dim, value) {
-  const cur = state.legendFilter || { typeId: null, status: null, ownerId: null };
+  const cur = state.legendFilter || { typeId: null, status: null, ownerId: null, openOnly: false };
   const next = {
     typeId: cur.typeId ?? null,
     status: cur.status ?? null,
     ownerId: cur.ownerId ?? null,
+    openOnly: Boolean(cur.openOnly),
   };
   next[dim] = next[dim] === value ? null : value;
+  // Picking the Done chip leaves "my open tasks" mode instead of silently matching nothing.
+  if (dim === 'status' && next.status === 'done') next.openOnly = false;
   state.legendFilter = normalizeLegendFilter(next);
   syncFilterToUrl();
   renderLegend();
@@ -1112,7 +1121,26 @@ function renderLegend() {
     ownersWrap.appendChild(chip);
   }
 
-  bar.append(typesWrap, statusWrap, ownersWrap);
+  const mineWrap = document.createElement('div');
+  mineWrap.className = 'legend-group legend-mine-group';
+  const mineActive = isMyOpenTasksFilter(activeFilter, state.user?.id);
+  const mineBtn = document.createElement('button');
+  mineBtn.type = 'button';
+  mineBtn.id = 'btn-filter-mine';
+  mineBtn.className = `legend-item legend-filter-btn${mineActive ? ' is-active' : ''}`;
+  mineBtn.dataset.filterKind = 'mine';
+  mineBtn.setAttribute('aria-pressed', String(mineActive));
+  mineBtn.title = t('myTasksFilterTooltip');
+  mineBtn.textContent = t('myTasksFilterLabel');
+  mineBtn.addEventListener('click', () => {
+    state.legendFilter = toggleMyOpenTasksFilter(state.legendFilter, state.user?.id);
+    syncFilterToUrl();
+    renderLegend();
+    gantt?.setLegendFilter(getEffectiveFilter());
+  });
+  mineWrap.appendChild(mineBtn);
+
+  bar.append(mineWrap, typesWrap, statusWrap, ownersWrap);
 
   if (state.activeSnapshot === null) {
     const archWrap = document.createElement('div');
@@ -1273,10 +1301,18 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
   }
 
   syncTaskToUrl(task.id);
+  const editScope = resolveTaskEditScope({
+    user: state.user,
+    task,
+    editMode: state.editMode,
+    isSnapshot: state.activeSnapshot !== null,
+    isArchived,
+  });
   openTaskModal({
     task,
     board,
-    canEdit: !isArchived && canEditBoard(),
+    canEdit: editScope === 'full',
+    canEditValues: editScope !== 'none',
     isAdminUser: canEditBoard(),
     isArchived,
     onClose: () => {
@@ -1595,10 +1631,6 @@ function bindEvents() {
   const chkEditMode = $('chk-edit-mode');
   if (chkEditMode) {
     chkEditMode.addEventListener('change', (e) => {
-      if (!isAdmin()) {
-        e.target.checked = false;
-        return;
-      }
       state.editMode = Boolean(e.target.checked);
       renderAll();
     });
@@ -1872,7 +1904,7 @@ function bindEvents() {
 
   // Global keyboard shortcuts (Enter, Delete/Backspace, Escape, Arrow-key scheduling A2)
   window.addEventListener('keydown', (e) => {
-    if (!state.user || hasOpenModal() || combo.open) return;
+    if (!state.user || hasOpenModal() || combo.open || e.defaultPrevented) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     const tag = e.target?.tagName?.toLowerCase();

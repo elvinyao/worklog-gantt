@@ -44,6 +44,7 @@ import {
   resolveVerticalMoveIntent,
   resolveViewPrefs,
   shouldActivateLeftReorderDrag,
+  taskMatchesLegendFilter,
 } from '../core/gantt_helpers.js';
 import {
   formatDays,
@@ -2407,32 +2408,7 @@ export class GanttView {
   }
 
   _isTaskMatchingFilter(task, childrenByParent) {
-    const f = this.legendFilter;
-    if (!f) return true;
-    const hasType = f.typeId !== null && f.typeId !== undefined;
-    const hasStatus = Boolean(f.status);
-    const hasOwner = f.ownerId !== null && f.ownerId !== undefined;
-    if (!hasType && !hasStatus && !hasOwner) return true;
-
-    const matchesLeaf = (item) => {
-      if (hasType && item.type_id !== f.typeId) return false;
-      if (hasStatus && item.status !== f.status) return false;
-      if (hasOwner && item.owner_id !== f.ownerId) return false;
-      return true;
-    };
-
-    if (task.kind === 'group') {
-      const kids = childrenByParent.get(task.id) || [];
-      if (kids.some(matchesLeaf)) return true;
-      if (!hasType) {
-        if (hasStatus && task.status !== f.status) return false;
-        if (hasOwner && task.owner_id !== f.ownerId) return false;
-        return true;
-      }
-      return false;
-    }
-
-    return matchesLeaf(task);
+    return taskMatchesLegendFilter(task, childrenByParent.get(task.id) || [], this.legendFilter);
   }
 
   _renderBody(tasks, opts = {}) {

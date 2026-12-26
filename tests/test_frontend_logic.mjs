@@ -744,6 +744,110 @@ test('resolveTrapFocusIndex keeps Tab and Shift+Tab inside the open modal', asyn
   assert.equal(resolveTrapFocusIndex({ count: 3, activeIndex: undefined, shiftKey: true }), 2);
 });
 
+test('legend filter: "my open tasks" matches own unfinished work and toggles without losing other dimensions', async () => {
+  const {
+    isMyOpenTasksFilter,
+    normalizeLegendFilter,
+    taskMatchesLegendFilter,
+    toggleMyOpenTasksFilter,
+  } = await import('../frontend/js/core/gantt_helpers.js');
+
+  const mine = toggleMyOpenTasksFilter(null, 7);
+  assert.deepEqual(mine, { typeId: null, status: null, ownerId: 7, openOnly: true });
+  assert.equal(isMyOpenTasksFilter(mine, 7), true);
+  assert.equal(isMyOpenTasksFilter(mine, 8), false);
+  assert.equal(isMyOpenTasksFilter({ ownerId: 7 }, 7), false, 'owner chip alone is not "my open tasks"');
+
+  const leaf = (over) => ({ kind: 'task', type_id: 1, status: 'todo', owner_id: 7, ...over });
+  assert.equal(taskMatchesLegendFilter(leaf({}), [], mine), true);
+  assert.equal(taskMatchesLegendFilter(leaf({ status: 'in_progress' }), [], mine), true);
+  assert.equal(taskMatchesLegendFilter(leaf({ status: 'done' }), [], mine), false);
+  assert.equal(taskMatchesLegendFilter(leaf({ owner_id: 8 }), [], mine), false);
+
+  // A group matches through any matching child, or through its own owner/status when no type filter is set.
+  const group = { kind: 'group', type_id: null, status: 'in_progress', owner_id: 1 };
+  assert.equal(taskMatchesLegendFilter(group, [leaf({ owner_id: 8 }), leaf({})], mine), true);
+  assert.equal(taskMatchesLegendFilter(group, [leaf({ status: 'done' })], mine), false);
+  assert.equal(taskMatchesLegendFilter({ ...group, owner_id: 7 }, [], mine), true);
+  assert.equal(taskMatchesLegendFilter({ ...group, owner_id: 7, status: 'done' }, [], mine), false);
+  assert.equal(taskMatchesLegendFilter({ ...group, owner_id: 7 }, [], { ...mine, typeId: 1 }), false);
+
+  // Existing dimensions keep their old behavior, and no filter matches everything.
+  assert.equal(taskMatchesLegendFilter(leaf({ status: 'done' }), [], null), true);
+  assert.equal(taskMatchesLegendFilter(leaf({ type_id: 2 }), [], { typeId: 1 }), false);
+  assert.equal(taskMatchesLegendFilter(leaf({ status: 'done' }), [], { status: 'done' }), true);
+
+  // Toggling off clears only owner + open-only; a Done status chip is dropped when switching on.
+  assert.deepEqual(toggleMyOpenTasksFilter({ ...mine, typeId: 3 }, 7), {
+    typeId: 3,
+    status: null,
+    ownerId: null,
+    openOnly: false,
+  });
+  assert.equal(toggleMyOpenTasksFilter(mine, 7), null);
+  assert.deepEqual(toggleMyOpenTasksFilter({ status: 'done', typeId: 3 }, 7), {
+    typeId: 3,
+    status: null,
+    ownerId: 7,
+    openOnly: true,
+  });
+  assert.equal(normalizeLegendFilter({ status: 'done', openOnly: true }).openOnly, false);
+  assert.equal(normalizeLegendFilter({ status: 'bogus' }), null);
+});
+
+test('member edit scope and PATCH body are limited to values of own tasks', async () => {
+  const { buildMemberTaskPatch, resolveTaskEditScope } = await import('../frontend/js/core/gantt_helpers.js');
+
+  const admin = { id: 1, role: 'admin' };
+  const member = { id: 7, role: 'user' };
+  const own = { id: 't1', owner_id: 7 };
+  const other = { id: 't2', owner_id: 8 };
+
+  assert.equal(resolveTaskEditScope({ user: admin, task: other, editMode: true }), 'full');
+  assert.equal(resolveTaskEditScope({ user: member, task: own, editMode: true }), 'values');
+  assert.equal(resolveTaskEditScope({ user: member, task: other, editMode: true }), 'none');
+  assert.equal(resolveTaskEditScope({ user: member, task: own, editMode: false }), 'none');
+  assert.equal(resolveTaskEditScope({ user: admin, task: own, editMode: false }), 'none');
+  assert.equal(resolveTaskEditScope({ user: member, task: own, editMode: true, isSnapshot: true }), 'none');
+  assert.equal(resolveTaskEditScope({ user: admin, task: own, editMode: true, isArchived: true }), 'none');
+  assert.equal(resolveTaskEditScope({ user: null, task: own, editMode: true }), 'none');
+
+  const originalFields = [
+    { id: 'a', label: 'Ticket', type: 'text', value: 'AUTH-1' },
+    {
+      id: 'b',
+      label: 'Risk',
+      type: 'select',
+      value: 'Low',
+      options: [
+        { id: 'o1', label: 'Low', color: '#dbeafe' },
+        { id: 'o2', label: 'High', color: '#fee2e2' },
+      ],
+    },
+  ];
+  const patch = buildMemberTaskPatch({
+    status: 'in_progress',
+    progress: '140',
+    note: 'n',
+    originalFields,
+    // UI state that drifted from the stored definitions must not leak into the request.
+    editedFields: [
+      { id: 'b', label: 'Renamed', type: 'text', value: ' High ', options: [] },
+      { id: 'zzz', label: 'Injected', type: 'text', value: 'x' },
+    ],
+  });
+  assert.deepEqual(Object.keys(patch).sort(), ['custom_fields', 'note', 'progress', 'status']);
+  assert.equal(patch.progress, 100);
+  assert.deepEqual(patch.custom_fields, [
+    originalFields[0],
+    { ...originalFields[1], value: 'High' },
+  ]);
+
+  // Groups with children have auto progress: the key is omitted entirely.
+  const autoProgress = buildMemberTaskPatch({ status: 'todo', progress: null, note: '', originalFields: [] });
+  assert.equal('progress' in autoProgress, false);
+});
+
 test('text and filled-control color tokens meet WCAG 4.5:1 contrast in light and dark themes', () => {
   const blockOf = (selector) => {
     const start = cssSrc.indexOf(`${selector} {`);

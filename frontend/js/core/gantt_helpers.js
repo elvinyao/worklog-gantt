@@ -451,3 +451,89 @@ export function computeNextZoomWidth(
   }
   return clamp(cur - 6, MIN_DAY_WIDTH, MAX_DAY_WIDTH);
 }
+
+// ---------------------------------------------------------------------------
+// Legend filter (type / status / owner / open-only) and member edit scope
+// ---------------------------------------------------------------------------
+const LEGEND_FILTER_STATUSES = new Set(['todo', 'in_progress', 'done']);
+
+export function normalizeLegendFilter(f) {
+  if (!f) return null;
+  const typeId = f.typeId !== null && f.typeId !== undefined ? Number(f.typeId) : null;
+  const status = f.status && LEGEND_FILTER_STATUSES.has(f.status) ? f.status : null;
+  const ownerId = f.ownerId !== null && f.ownerId !== undefined ? Number(f.ownerId) : null;
+  // "Open only" hides done tasks, so it cannot be combined with the Done status chip.
+  const openOnly = Boolean(f.openOnly) && status !== 'done';
+  if (typeId === null && status === null && ownerId === null && !openOnly) return null;
+  return { typeId, status, ownerId, openOnly };
+}
+
+// `children` are the task's child items when it is a group (ignored otherwise).
+export function taskMatchesLegendFilter(task, children, filter) {
+  const f = normalizeLegendFilter(filter);
+  if (!f) return true;
+  const hasType = f.typeId !== null;
+  const hasStatus = f.status !== null;
+  const hasOwner = f.ownerId !== null;
+
+  const matchesOwnFields = (item, { checkType }) => {
+    if (checkType && hasType && item.type_id !== f.typeId) return false;
+    if (hasStatus && item.status !== f.status) return false;
+    if (hasOwner && item.owner_id !== f.ownerId) return false;
+    if (f.openOnly && item.status === 'done') return false;
+    return true;
+  };
+
+  if (task.kind === 'group') {
+    if ((children || []).some((kid) => matchesOwnFields(kid, { checkType: true }))) return true;
+    // Groups carry no type, so a type filter only ever matches through children.
+    return hasType ? false : matchesOwnFields(task, { checkType: false });
+  }
+  return matchesOwnFields(task, { checkType: true });
+}
+
+export function isMyOpenTasksFilter(filter, userId) {
+  const f = normalizeLegendFilter(filter);
+  return Boolean(f) && userId !== null && userId !== undefined && f.ownerId === Number(userId) && f.openOnly;
+}
+
+// One-click "my tasks": owner = me and not done. Clicking again clears those two dimensions only.
+export function toggleMyOpenTasksFilter(filter, userId) {
+  const cur = normalizeLegendFilter(filter) || { typeId: null, status: null, ownerId: null, openOnly: false };
+  if (isMyOpenTasksFilter(cur, userId)) {
+    return normalizeLegendFilter({ ...cur, ownerId: null, openOnly: false });
+  }
+  return normalizeLegendFilter({
+    ...cur,
+    ownerId: Number(userId),
+    openOnly: true,
+    status: cur.status === 'done' ? null : cur.status,
+  });
+}
+
+// What the signed-in user may edit in a task's detail dialog:
+// 'full' (admin), 'values' (member on a task they own: status / progress / note / custom field values), or 'none'.
+export function resolveTaskEditScope({ user, task, editMode, isSnapshot = false, isArchived = false }) {
+  if (!user || !task || !editMode || isSnapshot || isArchived) return 'none';
+  if (user.role === 'admin') return 'full';
+  return task.owner_id === user.id ? 'values' : 'none';
+}
+
+// PATCH body for a 'values' edit. Field definitions (id / label / type / options) are copied from the
+// stored task so only values can differ — the server rejects anything else with 403.
+export function buildMemberTaskPatch({ status, progress, note, originalFields = [], editedFields = [] }) {
+  const editedById = new Map((editedFields || []).map((cf) => [cf.id, cf]));
+  const payload = {
+    status,
+    note: note ?? '',
+    custom_fields: (originalFields || []).map((cf) => {
+      const edited = editedById.get(cf.id);
+      return { ...cf, value: String((edited ? edited.value : cf.value) ?? '').trim() };
+    }),
+  };
+  if (progress !== null && progress !== undefined) {
+    const pVal = parseInt(progress, 10);
+    payload.progress = Number.isInteger(pVal) ? clamp(pVal, 0, 100) : 0;
+  }
+  return payload;
+}
