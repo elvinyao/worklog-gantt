@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 
 from backend.core.auth import get_current_user, require_admin
+from backend.core.boards import resolve_board_id
 from backend.core.config import now_iso_in_tz, today_in_tz
 from backend.core.db import (
     DB_LOCK,
@@ -15,6 +16,7 @@ from backend.core.db import (
     get_connection,
     persist_task_layout,
     record_audit_log,
+    require_board,
     row_to_recurring_rule,
 )
 from backend.core.errors import AppError
@@ -52,10 +54,16 @@ def _rule_with_preview(rule: dict[str, Any], holidays: HolidaySpec) -> dict[str,
 
 
 @router.get("")
-def list_recurring_rules(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def list_recurring_rules(
+    _user: dict[str, Any] = Depends(get_current_user),
+    board_id: int = Depends(resolve_board_id),
+) -> dict[str, Any]:
     holidays = load_working_calendar()
     with get_connection() as conn:
-        rows = conn.execute("SELECT * FROM recurring_rules ORDER BY created_at DESC, id DESC").fetchall()
+        require_board(conn, board_id)
+        rows = conn.execute(
+            "SELECT * FROM recurring_rules WHERE board_id = ? ORDER BY created_at DESC, id DESC", (board_id,)
+        ).fetchall()
         rules = [_rule_with_preview(row_to_recurring_rule(r), holidays) for r in rows]
     return {"rules": rules}
 
@@ -83,9 +91,12 @@ def preview_recurring(
 def trigger_materialize(
     request: Request,
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        require_board(conn, board_id)
+        # Fills every active board; the response describes the board the caller is looking at.
         created = materialize_recurring_rules(conn)
         if created:
             record_audit_log(
@@ -98,8 +109,8 @@ def trigger_materialize(
         conn.commit()
         return {
             "created_count": len(created),
-            "tasks": fetch_all_tasks(conn),
-            "board_rev": get_board_rev(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
+            "board_rev": get_board_rev(conn, board_id),
         }
 
 
@@ -108,6 +119,7 @@ def create_recurring_rule(
     request: Request,
     body: RecurringCreateRequest,
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     name = body.name.strip()
     if not name:
@@ -120,6 +132,7 @@ def create_recurring_rule(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        require_board(conn, board_id, writable=True)
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (body.owner_id,)).fetchone() is None:
             raise AppError(404, "NOT_FOUND", f"Owner user {body.owner_id} not found")
         if (
@@ -129,8 +142,8 @@ def create_recurring_rule(
             raise AppError(404, "NOT_FOUND", f"Task type {body.type_id} not found")
         if body.parent_id is not None:
             prow = conn.execute(
-                "SELECT kind FROM tasks WHERE id = ? AND archived_at IS NULL",
-                (body.parent_id,),
+                "SELECT kind FROM tasks WHERE id = ? AND board_id = ? AND archived_at IS NULL",
+                (body.parent_id, board_id),
             ).fetchone()
             if prow is None:
                 raise AppError(404, "NOT_FOUND", f"Parent group {body.parent_id} not found")
@@ -141,11 +154,12 @@ def create_recurring_rule(
         conn.execute(
             """
                 INSERT INTO recurring_rules (
-                    id, name, parent_id, type_id, owner_id, duration_days, note,
+                    board_id, id, name, parent_id, type_id, owner_id, duration_days, note,
                     cron_expr, horizon_days, enabled, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             (
+                board_id,
                 rule_id,
                 name,
                 body.parent_id,
@@ -175,8 +189,8 @@ def create_recurring_rule(
         return {
             "rule": _rule_with_preview(row_to_recurring_rule(row), holidays),
             "created_tasks": created_tasks,
-            "tasks": fetch_all_tasks(conn),
-            "board_rev": get_board_rev(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
+            "board_rev": get_board_rev(conn, board_id),
         }
 
 
@@ -186,6 +200,7 @@ def patch_recurring_rule(
     request: Request,
     body: RecurringPatchRequest,
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     now_iso = now_iso_in_tz()
@@ -193,7 +208,10 @@ def patch_recurring_rule(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT * FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
+        require_board(conn, board_id, writable=True)
+        row = conn.execute(
+            "SELECT * FROM recurring_rules WHERE id = ? AND board_id = ?", (rule_id, board_id)
+        ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Recurring rule {rule_id} not found")
         current = row_to_recurring_rule(row)
@@ -208,8 +226,8 @@ def patch_recurring_rule(
         if "parent_id" in fields:
             if body.parent_id is not None:
                 prow = conn.execute(
-                    "SELECT kind FROM tasks WHERE id = ? AND archived_at IS NULL",
-                    (body.parent_id,),
+                    "SELECT kind FROM tasks WHERE id = ? AND board_id = ? AND archived_at IS NULL",
+                    (body.parent_id, board_id),
                 ).fetchone()
                 if prow is None:
                     raise AppError(404, "NOT_FOUND", f"Parent group {body.parent_id} not found")
@@ -287,8 +305,8 @@ def patch_recurring_rule(
         updated = conn.execute("SELECT * FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
         return {
             "rule": _rule_with_preview(row_to_recurring_rule(updated), holidays),
-            "tasks": fetch_all_tasks(conn),
-            "board_rev": get_board_rev(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
+            "board_rev": get_board_rev(conn, board_id),
         }
 
 
@@ -298,13 +316,17 @@ def delete_recurring_rule(
     request: Request,
     archive_future: bool = Query(default=False),
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     now_iso = now_iso_in_tz()
     today_str = today_in_tz().isoformat()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT id, name FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone()
+        require_board(conn, board_id, writable=True)
+        row = conn.execute(
+            "SELECT id, name FROM recurring_rules WHERE id = ? AND board_id = ?", (rule_id, board_id)
+        ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Recurring rule {rule_id} not found")
 
@@ -322,9 +344,9 @@ def delete_recurring_rule(
                 (now_iso, batch_id, now_iso, rule_id, today_str),
             )
             if cur.rowcount > 0:
-                remaining = compact_board(fetch_all_tasks(conn))
+                remaining = compact_board(fetch_all_tasks(conn, board_id))
                 persist_task_layout(conn, remaining, now_iso)
-                bump_board_rev(conn)
+                bump_board_rev(conn, board_id)
 
         conn.execute("DELETE FROM recurring_rules WHERE id = ?", (rule_id,))
         record_audit_log(
@@ -339,6 +361,6 @@ def delete_recurring_rule(
         conn.commit()
         return {
             "ok": True,
-            "tasks": fetch_all_tasks(conn),
-            "board_rev": get_board_rev(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
+            "board_rev": get_board_rev(conn, board_id),
         }

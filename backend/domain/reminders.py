@@ -11,9 +11,11 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from backend.core.config import get_tz, now_iso_in_tz
 from backend.core.db import (
     DB_LOCK,
+    DEFAULT_BOARD_ID,
     DEFAULT_REMINDER_TEMPLATE,
     fetch_all_tasks,
     fetch_all_users,
+    fetch_boards,
     get_connection,
     row_to_notification_channel,
 )
@@ -260,6 +262,29 @@ def _seal_daily_digest(
         sent_keys.add(digest_key)
 
 
+def normalize_channel_board_ids(value: Any) -> list[int]:
+    """Boards a channel reports on (`config.board_ids`). An empty list means every active board."""
+    if not isinstance(value, list):
+        return []
+    ids: list[int] = []
+    for item in value:
+        if isinstance(item, int) and not isinstance(item, bool) and item > 0 and item not in ids:
+            ids.append(item)
+    return ids
+
+
+def _build_board_url(board_url: str, board_id: int | None) -> str:
+    """The configured board address pointing at one board (the default board needs no parameter)."""
+    clean = str(board_url or "").strip()
+    if not clean or board_id is None:
+        return clean
+    parts = urlsplit(clean)
+    query_pairs = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "board"]
+    if board_id != DEFAULT_BOARD_ID:
+        query_pairs.append(("board", str(board_id)))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query_pairs), parts.fragment))
+
+
 def _build_task_board_url(board_url: str, task_id: str) -> str:
     clean = str(board_url or "").strip()
     if not clean:
@@ -432,8 +457,12 @@ def render_daily_digest(
     board_url: str = "",
     template_text: str | None = None,
     lang: str = DEFAULT_REMINDER_LANGUAGE,
+    board_name: str | None = None,
 ) -> str:
     """Render all due reminders for the day as a single Mattermost digest post.
+
+    With `board_name` the result is one board's section of a multi-board digest: a board
+    heading instead of the dated title (`render_multi_board_digest` adds the title once).
 
     Default layout (A2): per-owner sections with a compact 3-column Markdown table
     (`区分 | 親タスク | タスク`), grouped first by parent task (`－` when none) and
@@ -443,7 +472,10 @@ def render_daily_digest(
     clean_board_url = str(board_url or "").strip()
     use_custom_template = not _is_default_template(template_text)
 
-    header = f"### 📅 {_rt(lang, 'title')} ({today_iso})"
+    if board_name is not None:
+        header = f"#### 📋 {_escape_md_link_text(board_name)}"
+    else:
+        header = f"### 📅 {_rt(lang, 'title')} ({today_iso})"
     if clean_board_url:
         header += f"  [{_rt(lang, 'board')}]({_encode_md_link_url(clean_board_url)})"
 
@@ -576,6 +608,53 @@ def render_daily_digest(
     return "\n".join(lines)
 
 
+def render_multi_board_digest(
+    sections: list[dict[str, Any]],
+    users_by_id: dict[int, dict[str, Any]],
+    holidays: HolidaySpec,
+    today_iso: str,
+    *,
+    board_url: str = "",
+    template_text: str | None = None,
+    lang: str = DEFAULT_REMINDER_LANGUAGE,
+) -> str:
+    """One digest post for several boards.
+
+    `sections` is a list of `{board_id, board_name, items, tasks_by_id}`. A single section renders
+    exactly like the one-board digest (links carry the board); several get one dated title and a
+    headed part per board.
+    """
+    lang = normalize_reminder_language(lang)
+    if len(sections) == 1:
+        only = sections[0]
+        return render_daily_digest(
+            only["items"],
+            only["tasks_by_id"],
+            users_by_id,
+            holidays,
+            today_iso,
+            board_url=_build_board_url(board_url, only["board_id"]),
+            template_text=template_text,
+            lang=lang,
+        )
+    parts = [f"### 📅 {_rt(lang, 'title')} ({today_iso})"]
+    for section in sections:
+        parts.append(
+            render_daily_digest(
+                section["items"],
+                section["tasks_by_id"],
+                users_by_id,
+                holidays,
+                today_iso,
+                board_url=_build_board_url(board_url, section["board_id"]),
+                template_text=template_text,
+                lang=lang,
+                board_name=str(section["board_name"]),
+            )
+        )
+    return "\n\n".join(parts)
+
+
 def run_reminder_check(*, force: bool = False, today_override: str | None = None) -> dict[str, int]:
     """Evaluate enabled notification channels and dispatch a single daily digest per channel."""
     with _REMINDER_DISPATCH_LOCK:
@@ -595,7 +674,10 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
         if not channel_rows:
             return {"sent": 0, "failed": 0, "skipped": 0}
         channels = [row_to_notification_channel(r) for r in channel_rows]
-        tasks = fetch_all_tasks(conn)
+        # Archived boards send nothing. Each board keeps its own task list: ids of parents are
+        # only looked up inside the board the task lives on.
+        boards = fetch_boards(conn, include_archived=False)
+        tasks_by_board = {b["id"]: fetch_all_tasks(conn, b["id"]) for b in boards}
         users_by_id = {u["id"]: u for u in fetch_all_users(conn)}
         sent_keys = {
             (r[0], r[1], r[2])
@@ -621,7 +703,6 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
         for cid, f_sent_at in failed_digest_rows:
             failed_digests_by_channel.setdefault(str(cid), []).append(str(f_sent_at or ""))
 
-    tasks_by_id = {t["id"]: t for t in tasks}
     sent = 0
     failed = 0
     skipped = 0
@@ -630,13 +711,21 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
         if not force and now_hhmm < ch["schedule_time"]:
             continue
         plugin = get_notifier(ch["plugin_type"])
-        due_items = evaluate_due_reminders(
-            tasks,
-            holidays,
-            today_iso,
-            ch["events"],
-            int(ch["days_before_end"]),
-        )
+        wanted_boards = normalize_channel_board_ids((ch["config"] or {}).get("board_ids"))
+        ch_boards = [b for b in boards if not wanted_boards or b["id"] in wanted_boards]
+        board_of_task: dict[str, int] = {}
+        due_items: list[dict[str, Any]] = []
+        for board in ch_boards:
+            board_due = evaluate_due_reminders(
+                tasks_by_board[board["id"]],
+                holidays,
+                today_iso,
+                ch["events"],
+                int(ch["days_before_end"]),
+            )
+            for item in board_due:
+                board_of_task[item["task"]["id"]] = board["id"]
+            due_items.extend(board_due)
         # Scheduled runs fire at most once per day per channel (prevents fragmented follow-ups)
         digest_key = (ch["id"], DAILY_DIGEST_TASK_ID, DAILY_DIGEST_EVENT)
         if not force and digest_key in sent_keys:
@@ -690,9 +779,17 @@ def _run_reminder_check_locked(*, force: bool = False, today_override: str | Non
             continue
 
         board_url = str((ch["config"] or {}).get("board_url") or "")
-        digest_text = render_daily_digest(
-            pending_items,
-            tasks_by_id,
+        sections = [
+            {
+                "board_id": board["id"],
+                "board_name": board["name"],
+                "items": [i for i in pending_items if board_of_task[i["task"]["id"]] == board["id"]],
+                "tasks_by_id": {t["id"]: t for t in tasks_by_board[board["id"]]},
+            }
+            for board in ch_boards
+        ]
+        digest_text = render_multi_board_digest(
+            [s for s in sections if s["items"]],
             users_by_id,
             holidays,
             today_iso,

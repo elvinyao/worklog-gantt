@@ -610,7 +610,7 @@ def test_concurrent_auth_board_writes_and_json_export_no_db_lock_errors(app):
 
     def _export_worker(_i: int) -> dict[str, Any]:
         payload = export_full_json()
-        assert payload["format_version"] == 2
+        assert payload["format_version"] == 3
         assert isinstance(payload["tasks"], list)
         return payload
 

@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS boards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    archived_at TEXT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE,
@@ -229,7 +239,13 @@ def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
 # Bump whenever `run_migrations()` changes the stored shape (new table, column, index, or data
 # rewrite). An existing database below this number gets a `pre-upgrade-*` backup before migrating;
 # one above it was written by a newer release and is refused (no silent downgrade).
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+# The board every pre-multi-board database is migrated into; requests without a board land here.
+DEFAULT_BOARD_ID = 1
+DEFAULT_BOARD_NAME = "Main"
+MAX_BOARD_NAME_LEN = 60
+MAX_BOARDS = 50
 
 
 class SchemaVersionError(RuntimeError):
@@ -312,6 +328,29 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     if "kind" not in snap_cols:
         conn.execute("ALTER TABLE snapshots ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'")
 
+    # Multiple boards (schema 2): everything that existed before belongs to the default board,
+    # which also inherits the old instance-wide revision counter.
+    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
+    if conn.execute("SELECT 1 FROM boards WHERE id = ?", (DEFAULT_BOARD_ID,)).fetchone() is None:
+        legacy_rev = conn.execute("SELECT value FROM meta WHERE key = 'board_rev'").fetchone()
+        try:
+            rev = max(1, int(legacy_rev[0])) if legacy_rev is not None else 1
+        except (TypeError, ValueError):
+            rev = 1
+        stamp = now_iso_in_tz()
+        conn.execute(
+            "INSERT INTO boards (id, name, rev, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+            (DEFAULT_BOARD_ID, DEFAULT_BOARD_NAME, rev, stamp, stamp),
+        )
+    rule_cols = {row[1] for row in conn.execute("PRAGMA table_info(recurring_rules)").fetchall()}
+    for table, cols in (("tasks", task_cols), ("snapshots", snap_cols), ("recurring_rules", rule_cols)):
+        if "board_id" not in cols:
+            conn.execute(
+                f"ALTER TABLE {table} ADD COLUMN board_id INTEGER NOT NULL DEFAULT {DEFAULT_BOARD_ID}"
+            )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_board ON tasks(board_id, archived_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_board ON snapshots(board_id, snapshot_date DESC)")
+
     tpl_cols = {row[1] for row in conn.execute("PRAGMA table_info(task_templates)").fetchall()}
     for col_name, col_def in (
         ("group_reminder_enabled", "INTEGER NOT NULL DEFAULT 1"),
@@ -336,7 +375,6 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         WHERE status = 'sent' AND event_type != 'test'
         """
     )
-    conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
     ensure_default_notification_channel(conn)
     conn.execute(
         """
@@ -583,6 +621,7 @@ def row_to_template(row: sqlite3.Row) -> dict[str, Any]:
 def row_to_recurring_rule(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
+        "board_id": int(row["board_id"]) if "board_id" in row.keys() else DEFAULT_BOARD_ID,  # noqa: SIM118
         "name": row["name"],
         "parent_id": row["parent_id"],
         "type_id": int(row["type_id"]) if row["type_id"] is not None else None,
@@ -791,8 +830,51 @@ def fetch_all_task_types(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [row_to_task_type(r) for r in rows]
 
 
-def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-    """Fetch all active (non-archived) tasks ordered deterministically."""
+def row_to_board(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "rev": int(row["rev"]),
+        "sort_order": int(row["sort_order"]),
+        "archived": row["archived_at"] is not None,
+        "archived_at": row["archived_at"],
+        "is_default": int(row["id"]) == DEFAULT_BOARD_ID,
+    }
+
+
+def fetch_boards(conn: sqlite3.Connection, *, include_archived: bool = True) -> list[dict[str, Any]]:
+    where = "" if include_archived else "WHERE archived_at IS NULL"
+    rows = conn.execute(
+        f"SELECT id, name, rev, sort_order, archived_at FROM boards {where} ORDER BY sort_order ASC, id ASC"
+    ).fetchall()
+    return [row_to_board(r) for r in rows]
+
+
+def fetch_active_board_ids(conn: sqlite3.Connection) -> list[int]:
+    """Boards that background jobs (snapshots, recurring tasks, reminders) still work on."""
+    rows = conn.execute("SELECT id FROM boards WHERE archived_at IS NULL ORDER BY sort_order ASC, id ASC")
+    return [int(r[0]) for r in rows.fetchall()]
+
+
+def fetch_board(conn: sqlite3.Connection, board_id: int) -> dict[str, Any] | None:
+    row = conn.execute(
+        "SELECT id, name, rev, sort_order, archived_at FROM boards WHERE id = ?", (board_id,)
+    ).fetchone()
+    return row_to_board(row) if row is not None else None
+
+
+def require_board(conn: sqlite3.Connection, board_id: int, *, writable: bool = False) -> dict[str, Any]:
+    """The board, or 404. With `writable`, an archived board answers 409 BOARD_ARCHIVED."""
+    board = fetch_board(conn, board_id)
+    if board is None:
+        raise AppError(404, "BOARD_NOT_FOUND", f"Board {board_id} not found")
+    if writable and board["archived"]:
+        raise AppError(409, "BOARD_ARCHIVED", "This board is archived and cannot be changed")
+    return board
+
+
+def fetch_all_tasks(conn: sqlite3.Connection, board_id: int) -> list[dict[str, Any]]:
+    """Fetch one board's active (non-archived) tasks ordered deterministically."""
     rows = conn.execute(
         """
         SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
@@ -800,15 +882,16 @@ def fetch_all_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                recurring_rule_id, occurrence_date,
                reminder_enabled, reminder_note, custom_fields_json
         FROM tasks
-        WHERE archived_at IS NULL
+        WHERE archived_at IS NULL AND board_id = ?
         ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END,
                  row_index ASC, lane_index ASC, start_date ASC, id ASC
-        """
+        """,
+        (board_id,),
     ).fetchall()
     return compute_group_progress([row_to_task(r) for r in rows])
 
 
-def fetch_archived_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def fetch_archived_tasks(conn: sqlite3.Connection, board_id: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         """
         SELECT id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
@@ -817,64 +900,67 @@ def fetch_archived_tasks(conn: sqlite3.Connection) -> list[dict[str, Any]]:
                reminder_enabled, reminder_note, custom_fields_json,
                archived_at, archive_batch_id
         FROM tasks
-        WHERE archived_at IS NOT NULL
+        WHERE archived_at IS NOT NULL AND board_id = ?
         ORDER BY archived_at DESC, id ASC
-        """
+        """,
+        (board_id,),
     ).fetchall()
     return [row_to_archived_task(r) for r in rows]
 
 
-def count_archived_tasks(conn: sqlite3.Connection) -> int:
-    return int(conn.execute("SELECT COUNT(*) FROM tasks WHERE archived_at IS NOT NULL").fetchone()[0])
-
-
-def get_board_rev(conn: sqlite3.Connection) -> int:
-    row = conn.execute("SELECT value FROM meta WHERE key = 'board_rev'").fetchone()
-    if row is None:
-        conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('board_rev', '1')")
-        return 1
-    try:
-        return int(row[0])
-    except ValueError:
-        return 1
-
-
-def bump_board_rev(conn: sqlite3.Connection) -> int:
-    new_rev = get_board_rev(conn) + 1
-    conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', ?)",
-        (str(new_rev),),
+def count_archived_tasks(conn: sqlite3.Connection, board_id: int) -> int:
+    return int(
+        conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE archived_at IS NOT NULL AND board_id = ?", (board_id,)
+        ).fetchone()[0]
     )
+
+
+def get_board_rev(conn: sqlite3.Connection, board_id: int) -> int:
+    """Each board has its own revision counter: an edit on one never conflicts with another."""
+    row = conn.execute("SELECT rev FROM boards WHERE id = ?", (board_id,)).fetchone()
+    if row is None:
+        raise AppError(404, "BOARD_NOT_FOUND", f"Board {board_id} not found")
+    return int(row[0])
+
+
+def bump_board_rev(conn: sqlite3.Connection, board_id: int) -> int:
+    new_rev = get_board_rev(conn, board_id) + 1
+    conn.execute("UPDATE boards SET rev = ? WHERE id = ?", (new_rev, board_id))
     return new_rev
 
 
-def check_expected_rev(conn: sqlite3.Connection, expected_rev: int | None) -> int:
-    current_rev = get_board_rev(conn)
+def check_expected_rev(conn: sqlite3.Connection, board_id: int, expected_rev: int | None) -> int:
+    """Gate of every board write: the board must exist, be active and be at the caller's revision."""
+    require_board(conn, board_id, writable=True)
+    current_rev = get_board_rev(conn, board_id)
     if expected_rev is not None and expected_rev != current_rev:
         raise AppError(
             409,
             "BOARD_CONFLICT",
             "Board was modified by another session",
-            extra={"board_rev": current_rev, "tasks": fetch_all_tasks(conn)},
+            extra={"board_rev": current_rev, "tasks": fetch_all_tasks(conn, board_id)},
         )
     return current_rev
 
 
-def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
-    """Create today's automatic daily snapshot if none exists yet and active tasks changed."""
+def ensure_daily_snapshot(conn: sqlite3.Connection, board_id: int) -> int | None:
+    """Create today's automatic daily snapshot of one board if none exists yet and its tasks changed."""
     today = today_in_tz().isoformat()
     exists = conn.execute(
-        "SELECT 1 FROM snapshots WHERE kind = 'daily' AND snapshot_date = ? LIMIT 1",
-        (today,),
+        "SELECT 1 FROM snapshots WHERE kind = 'daily' AND snapshot_date = ? AND board_id = ? LIMIT 1",
+        (today, board_id),
     ).fetchone()
     if exists is not None:
         return None
 
-    active_tasks = fetch_all_tasks(conn)
+    active_tasks = fetch_all_tasks(conn, board_id)
     if not active_tasks:
         return None
 
-    latest = conn.execute("SELECT payload_json FROM snapshots ORDER BY id DESC LIMIT 1").fetchone()
+    latest = conn.execute(
+        "SELECT payload_json FROM snapshots WHERE board_id = ? ORDER BY id DESC LIMIT 1", (board_id,)
+    ).fetchone()
     if latest is not None:
         try:
             prev_tasks = json.loads(latest["payload_json"]).get("tasks", [])
@@ -896,10 +982,11 @@ def ensure_daily_snapshot(conn: sqlite3.Connection) -> int | None:
     cur = conn.execute(
         """
         INSERT INTO snapshots (
-            created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
-        ) VALUES (?, ?, NULL, 'System', ?, 'daily', ?)
+            board_id, created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
+        ) VALUES (?, ?, ?, NULL, 'System', ?, 'daily', ?)
         """,
         (
+            board_id,
             now_iso_in_tz(),
             today,
             f"daily-{today}",
@@ -1289,7 +1376,7 @@ def create_initial_admin(
     snap_date = snap_dt.date().isoformat()
     snap_created_at = snap_dt.isoformat(timespec="seconds")
 
-    snap_tasks = copy.deepcopy(fetch_all_tasks(conn))
+    snap_tasks = copy.deepcopy(fetch_all_tasks(conn, DEFAULT_BOARD_ID))
     for st in snap_tasks:
         st["status"] = "in_progress" if st["id"] == t_auth_1_id else "todo"
         st["progress"] = 50 if st["id"] == t_auth_1_id else 0

@@ -23,6 +23,10 @@ from backend.core.config import (
 )
 from backend.core.db import (
     DB_LOCK,
+    DEFAULT_BOARD_ID,
+    DEFAULT_BOARD_NAME,
+    MAX_BOARD_NAME_LEN,
+    MAX_BOARDS,
     SchemaVersionError,
     assert_schema_not_newer,
     ensure_db_ready,
@@ -264,7 +268,19 @@ def export_full_json() -> dict[str, Any]:
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN")
         hol_data = load_holidays_data()
-        board_rev = get_board_rev(conn)
+        board_rev = get_board_rev(conn, DEFAULT_BOARD_ID)
+        boards = [
+            {
+                "id": int(r["id"]),
+                "name": r["name"],
+                "rev": int(r["rev"]),
+                "sort_order": int(r["sort_order"]),
+                "archived_at": r["archived_at"],
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in conn.execute("SELECT * FROM boards ORDER BY id ASC").fetchall()
+        ]
         users = [
             {
                 "id": int(r["id"]),
@@ -305,6 +321,7 @@ def export_full_json() -> dict[str, Any]:
         tasks = [
             {
                 "id": r["id"],
+                "board_id": int(r["board_id"]),
                 "kind": r["kind"],
                 "parent_id": r["parent_id"],
                 "name": r["name"],
@@ -335,7 +352,7 @@ def export_full_json() -> dict[str, Any]:
                        start_date, duration_days, row_index, lane_index, lanes,
                        archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                        reminder_enabled, reminder_note, custom_fields_json,
-                       created_at, updated_at
+                       created_at, updated_at, board_id
                 FROM tasks
                 ORDER BY CASE WHEN parent_id IS NULL THEN 0 ELSE 1 END, row_index ASC, lane_index ASC, id ASC
                 """
@@ -344,6 +361,7 @@ def export_full_json() -> dict[str, Any]:
         snapshots = [
             {
                 "id": int(r["id"]),
+                "board_id": int(r["board_id"]),
                 "created_at": r["created_at"],
                 "snapshot_date": r["snapshot_date"],
                 "created_by": int(r["created_by"]) if r["created_by"] is not None else None,
@@ -354,7 +372,8 @@ def export_full_json() -> dict[str, Any]:
             }
             for r in conn.execute(
                 """
-                SELECT id, created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
+                SELECT id, board_id, created_at, snapshot_date, created_by, created_by_name, memo, kind,
+                       payload_json
                 FROM snapshots
                 ORDER BY id ASC
                 """
@@ -363,6 +382,7 @@ def export_full_json() -> dict[str, Any]:
         recurring_rules = [
             {
                 "id": r["id"],
+                "board_id": int(r["board_id"]),
                 "name": r["name"],
                 "parent_id": r["parent_id"],
                 "type_id": int(r["type_id"]) if r["type_id"] is not None else None,
@@ -405,9 +425,12 @@ def export_full_json() -> dict[str, Any]:
         ]
 
     return {
-        "format_version": 2,
+        # v3: `boards`, and `board_id` on tasks / snapshots / recurring rules. `meta.board_rev`
+        # stays as the default board's revision for anything still reading the v2 field.
+        "format_version": 3,
         "exported_at": now_iso_in_tz(),
         "meta": {"board_rev": board_rev},
+        "boards": boards,
         "users": users,
         "task_types": task_types,
         "tasks": tasks,
@@ -543,12 +566,12 @@ def _validate_json_backup(
     list[dict] | None,
     list[dict],
     dict[str, Any],
-    int,
+    list[dict],
 ]:
     if not isinstance(payload, dict):
         raise AppError(400, "INVALID_BACKUP", "Backup JSON must be an object")
     fmt_ver = payload.get("format_version")
-    if fmt_ver not in (1, 2):
+    if fmt_ver not in (1, 2, 3):
         raise AppError(400, "INVALID_BACKUP", "Unsupported or missing format_version")
 
     for key in ("users", "task_types", "tasks", "snapshots"):
@@ -674,6 +697,69 @@ def _validate_json_backup(
         except (TypeError, ValueError):
             board_rev = 1
 
+    # Boards: v3 lists them; an older backup is one board, restored as the default board.
+    stamp = now_iso_in_tz()
+    if fmt_ver == 3:
+        raw_boards = payload.get("boards")
+        if not isinstance(raw_boards, list) or not raw_boards or len(raw_boards) > MAX_BOARDS:
+            raise AppError(400, "INVALID_BACKUP", "Missing or invalid list field: boards")
+        boards: list[dict] = []
+        for b in raw_boards:
+            if not isinstance(b, dict):
+                raise AppError(400, "INVALID_BACKUP", "Invalid board entry in backup")
+            bid, name = b.get("id"), b.get("name")
+            if isinstance(bid, bool) or not isinstance(bid, int) or bid < 1:
+                raise AppError(400, "INVALID_BACKUP", "Board missing a valid id")
+            if not isinstance(name, str) or not name.strip() or len(name) > MAX_BOARD_NAME_LEN:
+                raise AppError(400, "INVALID_BACKUP", "Board missing a valid name")
+            try:
+                rev = max(1, int(b.get("rev") or 1))
+                sort_order = int(b.get("sort_order") or 0)
+            except (TypeError, ValueError) as exc:
+                raise AppError(400, "INVALID_BACKUP", "Invalid board revision or order") from exc
+            boards.append(
+                {
+                    "id": bid,
+                    "name": name.strip(),
+                    "rev": rev,
+                    "sort_order": sort_order,
+                    "archived_at": b.get("archived_at") if isinstance(b.get("archived_at"), str) else None,
+                    "created_at": str(b.get("created_at") or stamp),
+                    "updated_at": str(b.get("updated_at") or stamp),
+                }
+            )
+        board_ids = {b["id"] for b in boards}
+        if len(board_ids) != len(boards):
+            raise AppError(400, "INVALID_BACKUP", "Duplicate board id in backup")
+        default_board = next((b for b in boards if b["id"] == DEFAULT_BOARD_ID), None)
+        if default_board is None or default_board["archived_at"] is not None:
+            raise AppError(400, "INVALID_BACKUP", "Backup must contain an active default board")
+    else:
+        boards = [
+            {
+                "id": DEFAULT_BOARD_ID,
+                "name": DEFAULT_BOARD_NAME,
+                "rev": board_rev,
+                "sort_order": 0,
+                "archived_at": None,
+                "created_at": stamp,
+                "updated_at": stamp,
+            }
+        ]
+        board_ids = {DEFAULT_BOARD_ID}
+    for label, items in (("Task", tasks), ("Snapshot", snapshots), ("Recurring rule", recurring_rules)):
+        for item in items:
+            bid = item.get("board_id", DEFAULT_BOARD_ID)
+            if isinstance(bid, bool) or not isinstance(bid, int) or bid not in board_ids:
+                raise AppError(400, "INVALID_BACKUP", f"{label} belongs to an unknown board")
+    board_of_task = {str(t["id"]): t.get("board_id", DEFAULT_BOARD_ID) for t in tasks}
+    for t in tasks:
+        pid = t.get("parent_id")
+        if pid is not None and board_of_task.get(str(pid), t.get("board_id", DEFAULT_BOARD_ID)) != t.get(
+            "board_id", DEFAULT_BOARD_ID
+        ):
+            raise AppError(400, "INVALID_BACKUP", "A child task is on a different board than its parent")
+
     return (
         users,
         task_types,
@@ -684,7 +770,7 @@ def _validate_json_backup(
         notification_channels,
         audit_logs,
         hol_parsed,
-        board_rev,
+        boards,
     )
 
 
@@ -704,7 +790,7 @@ def restore_json_payload(
         notification_channels,
         audit_logs,
         hol_parsed,
-        board_rev,
+        boards,
     ) = _validate_json_backup(payload)
     ensure_db_ready()
     now_iso = now_iso_in_tz()
@@ -715,6 +801,26 @@ def restore_json_payload(
             conn.execute("PRAGMA foreign_keys = OFF")
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                # Never reuse a revision number: a browser still holding a pre-restore board (and
+                # its undo history) must get a conflict, not a match with the restored one.
+                live_revs = {int(r[0]): int(r[1]) for r in conn.execute("SELECT id, rev FROM boards")}
+                conn.execute("DELETE FROM boards")
+                for b in boards:
+                    conn.execute(
+                        """
+                        INSERT INTO boards (id, name, rev, sort_order, archived_at, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            b["id"],
+                            b["name"],
+                            max(b["rev"], live_revs.get(b["id"], 0)) + 1,
+                            b["sort_order"],
+                            b["archived_at"],
+                            b["created_at"],
+                            b["updated_at"],
+                        ),
+                    )
                 conn.execute("DELETE FROM audit_logs")
                 conn.execute("DELETE FROM task_templates")
                 conn.execute("DELETE FROM recurring_rules")
@@ -781,8 +887,8 @@ def restore_json_payload(
                             is_milestone, note, start_date, duration_days, row_index, lane_index, lanes,
                             archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                             reminder_enabled, reminder_note, custom_fields_json,
-                            created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            created_at, updated_at, board_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(t["id"]),
@@ -809,6 +915,7 @@ def restore_json_payload(
                             cf_json,
                             str(t.get("created_at") or now_iso),
                             str(t.get("updated_at") or now_iso),
+                            int(t.get("board_id", DEFAULT_BOARD_ID)),
                         ),
                     )
 
@@ -821,11 +928,12 @@ def restore_json_payload(
                     conn.execute(
                         """
                         INSERT INTO snapshots (
-                            id, created_at, snapshot_date, created_by, created_by_name, memo, kind,
+                            board_id, id, created_at, snapshot_date, created_by, created_by_name, memo, kind,
                             payload_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
+                            int(s.get("board_id", DEFAULT_BOARD_ID)),
                             int(s["id"]),
                             str(s["created_at"]),
                             str(s["snapshot_date"]),
@@ -841,11 +949,12 @@ def restore_json_payload(
                     conn.execute(
                         """
                         INSERT INTO recurring_rules (
-                            id, name, parent_id, type_id, owner_id, duration_days, note,
+                            board_id, id, name, parent_id, type_id, owner_id, duration_days, note,
                             cron_expr, horizon_days, enabled, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
+                            int(rr.get("board_id", DEFAULT_BOARD_ID)),
                             str(rr["id"]),
                             str(rr["name"]),
                             rr.get("parent_id"),
@@ -934,6 +1043,29 @@ def restore_json_payload(
                         )
                     ensure_default_notification_channel(conn)
 
+                # Channels (restored or kept) must not stay bound to boards the restore removed:
+                # a channel bound only to missing boards would silently stop sending.
+                restored_board_ids = {b["id"] for b in boards}
+                for ch_row in conn.execute("SELECT id, config_json FROM notification_channels").fetchall():
+                    try:
+                        ch_cfg = json.loads(ch_row["config_json"] or "{}")
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(ch_cfg, dict) or "board_ids" not in ch_cfg:
+                        continue
+                    raw_ids = ch_cfg["board_ids"] if isinstance(ch_cfg["board_ids"], list) else []
+                    kept_ids = [
+                        i
+                        for i in raw_ids
+                        if isinstance(i, int) and not isinstance(i, bool) and i in restored_board_ids
+                    ]
+                    if kept_ids != ch_cfg["board_ids"]:
+                        ch_cfg["board_ids"] = kept_ids
+                        conn.execute(
+                            "UPDATE notification_channels SET config_json = ? WHERE id = ?",
+                            (json.dumps(ch_cfg, ensure_ascii=False), ch_row["id"]),
+                        )
+
                 sync_parent_progress(conn)
 
                 for lg in audit_logs:
@@ -960,18 +1092,6 @@ def restore_json_payload(
                             str(lg.get("created_at") or now_iso),
                         ),
                     )
-
-                # Never reuse a revision number: a browser still holding the pre-restore board
-                # (and its undo history) must get a conflict, not a match with the restored one.
-                rev_row = conn.execute("SELECT value FROM meta WHERE key = 'board_rev'").fetchone()
-                try:
-                    live_rev = int(rev_row[0]) if rev_row is not None else 0
-                except (TypeError, ValueError):
-                    live_rev = 0
-                conn.execute(
-                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', ?)",
-                    (str(max(board_rev, live_rev) + 1),),
-                )
 
                 _preserve_admin_session(conn, session_token, current_user)
 

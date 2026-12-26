@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from backend.core.auth import require_admin
+from backend.core.boards import resolve_board_id
 from backend.core.config import now_iso_in_tz
 from backend.core.db import (
     DB_LOCK,
@@ -132,7 +133,7 @@ def _clean_task(raw: Any) -> dict[str, Any]:
     }
 
 
-def _recurring_link(conn: sqlite3.Connection, task: dict[str, Any]) -> tuple[Any, Any]:
+def _recurring_link(conn: sqlite3.Connection, board_id: int, task: dict[str, Any]) -> tuple[Any, Any]:
     """A re-created task keeps its recurring-series link only if that link is still valid and free."""
     rule_id, occurrence = task.get("recurring_rule_id"), task.get("occurrence_date")
     if not isinstance(rule_id, str) or not rule_id or len(rule_id) > 64 or not isinstance(occurrence, str):
@@ -141,7 +142,10 @@ def _recurring_link(conn: sqlite3.Connection, task: dict[str, Any]) -> tuple[Any
         parse_date(occurrence)
     except AppError:
         return None, None
-    if conn.execute("SELECT 1 FROM recurring_rules WHERE id = ?", (rule_id,)).fetchone() is None:
+    known = conn.execute(
+        "SELECT 1 FROM recurring_rules WHERE id = ? AND board_id = ?", (rule_id, board_id)
+    ).fetchone()
+    if known is None:
         return None, None
     taken = conn.execute(
         "SELECT 1 FROM tasks WHERE recurring_rule_id = ? AND occurrence_date = ?",
@@ -177,6 +181,7 @@ def restore_board_state(
     request: Request,
     body: BoardStateRequest,
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     if body.expected_rev is None:
         raise AppError(400, "INVALID_INPUT", "expected_rev is required")
@@ -194,9 +199,9 @@ def restore_board_state(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, body.expected_rev)
+        check_expected_rev(conn, board_id, body.expected_rev)
 
-        current = {t["id"]: t for t in fetch_all_tasks(conn)}
+        current = {t["id"]: t for t in fetch_all_tasks(conn, board_id)}
         user_ids = {int(r["id"]) for r in conn.execute("SELECT id FROM users")}
         type_ids = {int(r["id"]) for r in conn.execute("SELECT id FROM task_types")}
 
@@ -255,7 +260,7 @@ def restore_board_state(
             changed += 1
 
         for task in sorted(to_insert, key=lambda t: t["parent_id"] is not None):  # parents first
-            rule_id, occurrence = _recurring_link(conn, task)
+            rule_id, occurrence = _recurring_link(conn, board_id, task)
             conn.execute(
                 """
                 INSERT INTO tasks (
@@ -263,23 +268,23 @@ def restore_board_state(
                     start_date, duration_days, row_index, lane_index, lanes, reminder_enabled,
                     reminder_note, custom_fields_json,
                     id, archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)
+                    created_at, updated_at, board_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)
                 """,
-                (*_columns(task), task["id"], rule_id, occurrence, now_iso, now_iso),
+                (*_columns(task), task["id"], rule_id, occurrence, now_iso, now_iso, board_id),
             )
             changed += 1
 
-        compacted = compact_board(fetch_all_tasks(conn))
+        compacted = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, compacted, now_iso)
         sync_parent_progress(conn)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(conn, admin, request, action, detail={"changed_count": changed})
         conn.commit()
         return {
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "board_rev": board_rev,
-            "archived_count": count_archived_tasks(conn),
+            "archived_count": count_archived_tasks(conn, board_id),
             "changed_count": changed,
         }

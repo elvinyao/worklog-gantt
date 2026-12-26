@@ -25,6 +25,44 @@ export function getBoardRev() {
   return currentBoardRev;
 }
 
+// Which board the board-scoped requests address. null = the server's default board, so an
+// address without `?board=` keeps working.
+let currentBoardId = null;
+
+export function setBoardId(id) {
+  currentBoardId = Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function getBoardId() {
+  return currentBoardId;
+}
+
+// Requests that read or change one board's tasks, snapshots or recurring rules.
+const BOARD_SCOPED_PATHS = [
+  /^\/api\/board(\/|$)/,
+  /^\/api\/tasks(\/|$)/,
+  /^\/api\/snapshots(\/|$)/,
+  /^\/api\/recurring(\/|$)/,
+  /^\/api\/templates\/from-group\//,
+  /^\/api\/templates\/[^/]+\/apply$/,
+];
+
+export function isBoardScopedPath(path) {
+  const bare = String(path || '').split('?')[0];
+  return BOARD_SCOPED_PATHS.some((re) => re.test(bare));
+}
+
+// The path with `board=<id>` added when it addresses a board and one is selected.
+export function withBoardParam(path, boardId) {
+  if (!Number.isInteger(boardId) || boardId <= 0 || !isBoardScopedPath(path)) return path;
+  return `${path}${String(path).includes('?') ? '&' : '?'}board=${boardId}`;
+}
+
+// True when a board-scoped answer belongs to a board other than the one now selected.
+export function isStaleBoardResponse(path, sentBoardId, boardIdNow) {
+  return isBoardScopedPath(path) && sentBoardId !== boardIdNow;
+}
+
 // One listener that hears every response carrying a board revision, and every board conflict.
 // The undo history uses it so no call site has to remember to report its edits.
 let boardObserver = null;
@@ -62,11 +100,17 @@ async function request(path, options = {}) {
     }
   }
 
+  const sentBoardId = currentBoardId;
   let res;
   try {
-    res = await fetch(path, opts);
+    res = await fetch(withBoardParam(path, sentBoardId), opts);
   } catch (err) {
     throw new ApiError(0, 'NETWORK_ERROR', err?.message || 'Network error');
+  }
+  // The user moved to another board while this was in flight: the answer describes a board
+  // that is no longer on screen, so it must not reach the page, the revision or the undo history.
+  if (isStaleBoardResponse(path, sentBoardId, currentBoardId)) {
+    throw new ApiError(0, 'BOARD_SWITCHED', 'The board was switched while the request was in flight');
   }
 
   let data = null;
@@ -150,6 +194,16 @@ export const api = {
     request('/api/users/me/password', {
       method: 'PATCH',
       body: { current_password, new_password },
+    }),
+
+  // Boards (list: everyone; create / rename / archive: administrators)
+  listBoards: () => request('/api/boards'),
+  createBoard: (name) => request('/api/boards', { method: 'POST', body: { name } }),
+  renameBoard: (boardId, name) =>
+    request(`/api/boards/${encodeURIComponent(boardId)}`, { method: 'PATCH', body: { name } }),
+  setBoardArchived: (boardId, archived) =>
+    request(`/api/boards/${encodeURIComponent(boardId)}/${archived ? 'archive' : 'unarchive'}`, {
+      method: 'POST',
     }),
 
   // Board & Tasks (send X-Board-Rev on board mutations for optimistic concurrency)

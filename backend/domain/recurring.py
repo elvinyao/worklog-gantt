@@ -207,8 +207,6 @@ def materialize_recurring_rules(
 
     rules = [row_to_recurring_rule(r) for r in rows]
     holidays = load_working_calendar()
-    today = today_in_tz()
-    now_iso = now_iso_in_tz()
 
     # Include archived tasks when checking existing pairs so dismissed occurrences are never re-spawned
     existing_pairs = {
@@ -218,7 +216,26 @@ def materialize_recurring_rules(
         ).fetchall()
     }
 
-    active_tasks = fetch_all_tasks(conn)
+    # Each rule fills its own board; an archived board gets no new occurrences.
+    active_board_ids = [int(r[0]) for r in conn.execute("SELECT id FROM boards WHERE archived_at IS NULL")]
+    created: list[dict[str, Any]] = []
+    for board_id in active_board_ids:
+        board_rules = [r for r in rules if r["board_id"] == board_id]
+        if board_rules:
+            created.extend(_materialize_board(conn, board_id, board_rules, holidays, existing_pairs))
+    return created
+
+
+def _materialize_board(
+    conn: sqlite3.Connection,
+    board_id: int,
+    rules: list[dict[str, Any]],
+    holidays: HolidaySpec,
+    existing_pairs: set[tuple[Any, Any]],
+) -> list[dict[str, Any]]:
+    today = today_in_tz()
+    now_iso = now_iso_in_tz()
+    active_tasks = fetch_all_tasks(conn, board_id)
     active_by_id = {t["id"]: t for t in active_tasks}
     created: list[dict[str, Any]] = []
 
@@ -295,8 +312,8 @@ def materialize_recurring_rules(
                 INSERT INTO tasks (
                     id, kind, parent_id, name, type_id, owner_id, status, note,
                     start_date, duration_days, row_index, lane_index, lanes,
-                    recurring_rule_id, occurrence_date, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    recurring_rule_id, occurrence_date, created_at, updated_at, board_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_task["id"],
@@ -316,6 +333,7 @@ def materialize_recurring_rules(
                     new_task["occurrence_date"],
                     now_iso,
                     now_iso,
+                    board_id,
                 ),
             )
             active_tasks.append(new_task)
@@ -327,6 +345,6 @@ def materialize_recurring_rules(
         compact_board(active_tasks)
         persist_task_layout(conn, active_tasks, now_iso)
         sync_parent_progress(conn)
-        bump_board_rev(conn)
+        bump_board_rev(conn, board_id)
 
     return created

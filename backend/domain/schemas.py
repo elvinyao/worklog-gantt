@@ -327,6 +327,14 @@ class UserPatchRequest(BaseModel):
     chat_handle: str | None = None
 
 
+class BoardCreateRequest(BaseModel):
+    name: str
+
+
+class BoardPatchRequest(BaseModel):
+    name: str
+
+
 class TaskTypeCreateRequest(BaseModel):
     name_ja: str
     name_zh: str

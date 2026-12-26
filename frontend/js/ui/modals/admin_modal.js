@@ -1328,13 +1328,16 @@ export function openAdminModal({
   async function renderNotificationsTab() {
     let channels = [];
     let logs = [];
+    let notifBoards = [];
     try {
-      const [chRes, logRes] = await Promise.all([
+      const [chRes, logRes, boardRes] = await Promise.all([
         api.listNotificationChannels(),
         api.listNotificationLogs(),
+        api.listBoards(),
       ]);
       channels = chRes.channels || [];
       logs = logRes.logs || [];
+      notifBoards = boardRes.boards || [];
     } catch (err) {
       setErr(err);
       return;
@@ -1455,6 +1458,37 @@ export function openAdminModal({
     eventsBar.append(evEndToday.lbl, evBeforeEnd.lbl, evOverdue.lbl, evStartToday.lbl);
     form.appendChild(eventsBar);
 
+    // Which boards this channel reports on. Nothing ticked = every board, so a single-board
+    // instance needs no setting at all and the row only appears once there is a second board.
+    const boardChecks = [];
+    // An archived board sends nothing; one the channel is still bound to stays listed (ticked),
+    // so a channel that went quiet for that reason shows why instead of reading "all boards".
+    const wanted = new Set(Array.isArray(cfg.board_ids) ? cfg.board_ids : []);
+    const listedBoards = notifBoards.filter((b) => !b.archived || wanted.has(b.id));
+    if (listedBoards.length > 1 || listedBoards.some((b) => wanted.has(b.id))) {
+      const boardsBar = el('div', 'notif-events-bar');
+      boardsBar.appendChild(el('span', 'form-label', t('notifBoardsLabel')));
+      for (const b of listedBoards) {
+        const lbl = el('label', 'tb-check');
+        const chk = el('input');
+        chk.type = 'checkbox';
+        chk.checked = wanted.has(b.id);
+        chk.dataset.boardId = String(b.id);
+        const name = b.archived ? `${b.name} (${t('boardArchivedGroup')})` : b.name;
+        lbl.append(chk, el('span', '', name));
+        boardsBar.appendChild(lbl);
+        boardChecks.push(chk);
+      }
+      const allHint = el('span', 'notif-boards-all', t('notifBoardsAll'));
+      const syncAllHint = () => {
+        allHint.hidden = boardChecks.some((c) => c.checked);
+      };
+      boardsBar.addEventListener('change', syncAllHint);
+      syncAllHint();
+      boardsBar.appendChild(allHint);
+      form.appendChild(boardsBar);
+    }
+
     // Template + Placeholder chips + Live preview
     const tplRow = el('div', 'form-row');
     tplRow.appendChild(el('label', 'form-label', t('notifTemplate')));
@@ -1540,6 +1574,7 @@ export function openAdminModal({
           username: userIn.value.trim(),
           language: langSel.value,
           board_url: cfg.board_url || window.location.origin,
+          board_ids: boardChecks.filter((c) => c.checked).map((c) => Number(c.dataset.boardId)),
         },
       };
     };

@@ -19,6 +19,7 @@ from backend.api.admin import router as admin_router
 from backend.api.auth import router as auth_router
 from backend.api.backup import router as backup_router
 from backend.api.board import router as board_router
+from backend.api.boards import router as boards_router
 from backend.api.notifications import router as notifications_router
 from backend.api.recurring import router as recurring_router
 from backend.api.setup import router as setup_router
@@ -30,6 +31,7 @@ from backend.core.db import (
     SCHEMA_VERSION,
     SchemaVersionError,
     ensure_daily_snapshot,
+    fetch_active_board_ids,
     get_connection,
     init_db,
     read_schema_version,
@@ -50,7 +52,8 @@ def _run_daily_maintenance() -> None:
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
         materialize_recurring_rules(conn)
-        ensure_daily_snapshot(conn)
+        for board_id in fetch_active_board_ids(conn):
+            ensure_daily_snapshot(conn, board_id)
         conn.commit()
 
 
@@ -267,6 +270,7 @@ def app_version() -> JSONResponse:
 app.include_router(setup_router)
 app.include_router(auth_router)
 app.include_router(board_router)
+app.include_router(boards_router)
 app.include_router(admin_router)
 app.include_router(backup_router)
 app.include_router(recurring_router)

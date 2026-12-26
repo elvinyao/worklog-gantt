@@ -17,6 +17,6 @@
 ## Explicit Anti-Goals (Do Not Build)
 
 - **No frontend build pipeline / heavy SPA framework** (no webpack, Vite, React rewrite).
-- **No multi-tenant SaaS complexity** (no organizations, workspaces, billing, or per-task ACL matrices).
+- **No multi-tenant SaaS complexity** (no organizations, workspaces, billing, or per-task ACL matrices). Several boards in one instance are in scope: they share one set of users, task types, holidays and templates, and every signed-in user can open every board. Per-board membership or permissions are not.
 - **No server-side storage of personal third-party tokens** (Jira/Confluence previews stay in the client browser extension; see [SECURITY.md](./SECURITY.md)).
 - **No feature bloat** that degrades single-screen scannability or adds configuration overhead for a small team.

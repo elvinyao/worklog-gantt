@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Query, Request
 
 from backend.core.auth import get_current_user, require_admin
+from backend.core.boards import resolve_board_id
 from backend.core.config import get_tz_name, now_iso_in_tz, today_in_tz
 from backend.core.db import (
     DB_LOCK,
@@ -18,10 +19,12 @@ from backend.core.db import (
     fetch_all_tasks,
     fetch_all_users,
     fetch_archived_tasks,
+    fetch_boards,
     get_board_rev,
     get_connection,
     persist_task_layout,
     record_audit_log,
+    require_board,
     row_to_snapshot_full,
     row_to_snapshot_meta,
     row_to_task,
@@ -138,17 +141,21 @@ def _pick_non_overlapping_lane(
 def get_board(
     include_archived: bool = Query(default=False),
     user: dict[str, Any] = Depends(get_current_user),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     hol_data = redact_sync_config_for(user, load_holidays_data())
     with DB_LOCK, get_connection() as conn:
-        if ensure_daily_snapshot(conn) is not None:
+        board = require_board(conn, board_id)
+        # An archived board is read-only history: it gets no further daily snapshots.
+        if not board["archived"] and ensure_daily_snapshot(conn, board_id) is not None:
             conn.commit()
-        tasks = fetch_all_tasks(conn)
+        boards = fetch_boards(conn, include_archived=user.get("role") == "admin")
+        tasks = fetch_all_tasks(conn, board_id)
         users = fetch_all_users(conn)
         task_types = fetch_all_task_types(conn)
-        board_rev = get_board_rev(conn)
-        archived_count = count_archived_tasks(conn)
-        archived_tasks = fetch_archived_tasks(conn) if include_archived else None
+        board_rev = get_board_rev(conn, board_id)
+        archived_count = count_archived_tasks(conn, board_id)
+        archived_tasks = fetch_archived_tasks(conn, board_id) if include_archived else None
     cal = WorkingCalendar(
         holidays=frozenset(hol_data["holidays"]),
         workdays=frozenset(hol_data["special_workdays"]),
@@ -167,6 +174,8 @@ def get_board(
         "sync_config": hol_data["sync_config"],
         "timezone": get_tz_name(),
         "board_rev": board_rev,
+        "board": board,
+        "boards": boards,
         "conflicts": conflicts,
         "archived_count": archived_count,
     }
@@ -180,6 +189,7 @@ def repair_board(
     request: Request,
     body: ExpectedRevRequest | None = Body(default=None),
     _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
     holidays = load_working_calendar()
@@ -187,13 +197,13 @@ def repair_board(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
-        tasks = fetch_all_tasks(conn)
+        check_expected_rev(conn, board_id, expected_rev)
+        tasks = fetch_all_tasks(conn, board_id)
         repaired, fixed_count = repair_board_conflicts(tasks, holidays)
         if fixed_count > 0:
             persist_task_layout(conn, repaired, now_iso)
-            board_rev = bump_board_rev(conn)
-            ensure_daily_snapshot(conn)
+            board_rev = bump_board_rev(conn, board_id)
+            ensure_daily_snapshot(conn, board_id)
             record_audit_log(
                 conn,
                 _admin,
@@ -203,9 +213,9 @@ def repair_board(
             )
             conn.commit()
         else:
-            board_rev = get_board_rev(conn)
+            board_rev = get_board_rev(conn, board_id)
             conn.rollback()
-        active = fetch_all_tasks(conn)
+        active = fetch_all_tasks(conn, board_id)
         return {
             "fixed_count": fixed_count,
             "tasks": active,
@@ -215,9 +225,13 @@ def repair_board(
 
 
 @router.get("/tasks/archived")
-def list_archived_tasks(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def list_archived_tasks(
+    _user: dict[str, Any] = Depends(get_current_user),
+    board_id: int = Depends(resolve_board_id),
+) -> dict[str, Any]:
     with get_connection() as conn:
-        return {"tasks": fetch_archived_tasks(conn)}
+        require_board(conn, board_id)
+        return {"tasks": fetch_archived_tasks(conn, board_id)}
 
 
 @router.post("/tasks")
@@ -225,6 +239,7 @@ def create_task(
     request: Request,
     body: TaskCreateRequest,
     _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     if body.kind not in VALID_KINDS:
         raise AppError(400, "INVALID_INPUT", f"Invalid task kind: {body.kind!r}")
@@ -251,7 +266,7 @@ def create_task(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
         if conn.execute("SELECT 1 FROM users WHERE id = ?", (body.owner_id,)).fetchone() is None:
             raise AppError(404, "NOT_FOUND", f"Owner user {body.owner_id} not found")
@@ -261,7 +276,7 @@ def create_task(
         ):
             raise AppError(404, "NOT_FOUND", f"Task type {type_id} not found")
 
-        tasks = fetch_all_tasks(conn)
+        tasks = fetch_all_tasks(conn, board_id)
         if body.parent_id is None:
             row_idx, start_d = allocate_top_slot(
                 tasks,
@@ -316,13 +331,15 @@ def create_task(
         conn.execute(
             """
                 INSERT INTO tasks (
+                    board_id,
                     id, kind, parent_id, name, type_id, owner_id, status, progress, is_milestone, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     reminder_enabled, reminder_note, custom_fields_json,
                     created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
             (
+                board_id,
                 new_task["id"],
                 new_task["kind"],
                 new_task["parent_id"],
@@ -347,8 +364,8 @@ def create_task(
         )
         persist_task_layout(conn, tasks, now_iso)
         sync_parent_progress(conn, [body.parent_id] if body.parent_id else None)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(
             conn,
             _admin,
@@ -360,7 +377,7 @@ def create_task(
         )
         conn.commit()
 
-        all_tasks = fetch_all_tasks(conn)
+        all_tasks = fetch_all_tasks(conn, board_id)
         created = next(t for t in all_tasks if t["id"] == task_id)
         return {"task": created, "tasks": all_tasks, "board_rev": board_rev}
 
@@ -371,6 +388,7 @@ def patch_task(
     request: Request,
     body: TaskPatchRequest,
     _admin: dict[str, Any] = Depends(get_current_user),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
     is_member = _admin["role"] != "admin"
@@ -385,9 +403,9 @@ def patch_task(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
-        tasks = fetch_all_tasks(conn)
+        tasks = fetch_all_tasks(conn, board_id)
         target = next((t for t in tasks if t["id"] == task_id), None)
         if target is None:
             raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
@@ -522,8 +540,8 @@ def patch_task(
             persist_task_layout(conn, updated_tasks, now_iso)
         if target.get("parent_id"):
             sync_parent_progress(conn, [target["parent_id"]])
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(
             conn,
             _admin,
@@ -535,7 +553,7 @@ def patch_task(
         )
         conn.commit()
 
-        all_tasks = fetch_all_tasks(conn)
+        all_tasks = fetch_all_tasks(conn, board_id)
         updated = next(t for t in all_tasks if t["id"] == task_id)
         return {"task": updated, "tasks": all_tasks, "board_rev": board_rev}
 
@@ -545,6 +563,7 @@ def move_task(
     request: Request,
     body: TaskMoveRequest,
     _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     duration_days = validate_duration(body.duration_days)
     expected_rev = _resolve_expected_rev(request, body.expected_rev)
@@ -553,9 +572,9 @@ def move_task(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
-        tasks = fetch_all_tasks(conn)
+        tasks = fetch_all_tasks(conn, board_id)
         updated_tasks = apply_move(
             tasks,
             body.task_id,
@@ -568,8 +587,8 @@ def move_task(
             insert=bool(body.insert),
         )
         persist_task_layout(conn, updated_tasks, now_iso)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         moved_name = next((t["name"] for t in tasks if t["id"] == body.task_id), "")
         record_audit_log(
             conn,
@@ -587,9 +606,9 @@ def move_task(
         )
         conn.commit()
         return {
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "board_rev": board_rev,
-            "archived_count": count_archived_tasks(conn),
+            "archived_count": count_archived_tasks(conn, board_id),
         }
 
 
@@ -598,19 +617,20 @@ def reorder_task(
     request: Request,
     body: TaskReorderRequest,
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev)
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
-        tasks = fetch_all_tasks(conn)
+        tasks = fetch_all_tasks(conn, board_id)
         updated_tasks, old_idx, new_idx = apply_reorder(tasks, body.task_id, body.target_index)
         persist_task_layout(conn, updated_tasks, now_iso)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         moved_name = next((t["name"] for t in tasks if t["id"] == body.task_id), "")
         record_audit_log(
             conn,
@@ -623,9 +643,9 @@ def reorder_task(
         )
         conn.commit()
         return {
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "board_rev": board_rev,
-            "archived_count": count_archived_tasks(conn),
+            "archived_count": count_archived_tasks(conn, board_id),
         }
 
 
@@ -635,17 +655,21 @@ def archive_task(
     request: Request,
     body: ExpectedRevRequest | None = Body(default=None),
     _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
         row = conn.execute(
-            "SELECT id, kind, parent_id, name FROM tasks WHERE id = ? AND archived_at IS NULL",
-            (task_id,),
+            """
+            SELECT id, kind, parent_id, name FROM tasks
+            WHERE id = ? AND board_id = ? AND archived_at IS NULL
+            """,
+            (task_id, board_id),
         ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Active task {task_id} not found")
@@ -663,14 +687,14 @@ def archive_task(
             "UPDATE tasks SET archived_at = ?, archive_batch_id = ?, updated_at = ? WHERE id = ?",
             [(now_iso, batch_id, now_iso, tid) for tid in archived_ids],
         )
-        remaining = compact_board(fetch_all_tasks(conn))
+        remaining = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, remaining, now_iso)
         if row["parent_id"] is not None:
             sync_parent_progress(conn, [str(row["parent_id"])], reset_empty=True)
         else:
             sync_parent_progress(conn)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(
             conn,
             _admin,
@@ -684,9 +708,9 @@ def archive_task(
         return {
             "archived_ids": archived_ids,
             "archive_batch_id": batch_id,
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "board_rev": board_rev,
-            "archived_count": count_archived_tasks(conn),
+            "archived_count": count_archived_tasks(conn, board_id),
         }
 
 
@@ -696,6 +720,7 @@ def unarchive_task(
     request: Request,
     body: ExpectedRevRequest | None = Body(default=None),
     _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
     holidays = load_working_calendar()
@@ -703,7 +728,7 @@ def unarchive_task(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
         row = conn.execute(
             """
@@ -713,16 +738,16 @@ def unarchive_task(
                        reminder_enabled, reminder_note, custom_fields_json,
                        archived_at, archive_batch_id
                 FROM tasks
-                WHERE id = ? AND archived_at IS NOT NULL
+                WHERE id = ? AND board_id = ? AND archived_at IS NOT NULL
                 """,
-            (task_id,),
+            (task_id, board_id),
         ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Archived task {task_id} not found")
 
         target = row_to_task(row)
         batch_id = row["archive_batch_id"]
-        active = fetch_all_tasks(conn)
+        active = fetch_all_tasks(conn, board_id)
         restored_ids: list[str] = []
 
         if target["kind"] == "group":
@@ -854,8 +879,8 @@ def unarchive_task(
         compact_board(active)
         persist_task_layout(conn, active, now_iso)
         sync_parent_progress(conn)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(
             conn,
             _admin,
@@ -868,9 +893,9 @@ def unarchive_task(
         conn.commit()
         return {
             "restored_ids": restored_ids,
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "board_rev": board_rev,
-            "archived_count": count_archived_tasks(conn),
+            "archived_count": count_archived_tasks(conn, board_id),
         }
 
 
@@ -879,14 +904,17 @@ def delete_task(
     task_id: str,
     request: Request,
     _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request)
     now_iso = now_iso_in_tz()
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
-        row = conn.execute("SELECT id, kind, parent_id, name FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        row = conn.execute(
+            "SELECT id, kind, parent_id, name FROM tasks WHERE id = ? AND board_id = ?", (task_id, board_id)
+        ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
         if row["kind"] == "group":
@@ -894,14 +922,14 @@ def delete_task(
             conn.execute("DELETE FROM recurring_rules WHERE parent_id = ?", (task_id,))
         conn.execute("DELETE FROM tasks WHERE parent_id = ?", (task_id,))
         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
-        remaining = compact_board(fetch_all_tasks(conn))
+        remaining = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, remaining, now_iso)
         if row["parent_id"] is not None:
             sync_parent_progress(conn, [str(row["parent_id"])], reset_empty=True)
         else:
             sync_parent_progress(conn)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(
             conn,
             _admin,
@@ -912,21 +940,27 @@ def delete_task(
         )
         conn.commit()
         return {
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "board_rev": board_rev,
-            "archived_count": count_archived_tasks(conn),
+            "archived_count": count_archived_tasks(conn, board_id),
         }
 
 
 @router.get("/snapshots")
-def list_snapshots(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+def list_snapshots(
+    _user: dict[str, Any] = Depends(get_current_user),
+    board_id: int = Depends(resolve_board_id),
+) -> dict[str, Any]:
     with get_connection() as conn:
+        require_board(conn, board_id)
         rows = conn.execute(
             """
             SELECT id, created_at, snapshot_date, created_by_name, memo, kind
             FROM snapshots
+            WHERE board_id = ?
             ORDER BY id DESC
-            """
+            """,
+            (board_id,),
         ).fetchall()
         return {"snapshots": [row_to_snapshot_meta(r) for r in rows]}
 
@@ -936,14 +970,16 @@ def create_snapshot(
     request: Request,
     body: SnapshotCreateRequest,
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     hol_data = load_holidays_data()
     now_iso = now_iso_in_tz()
     snap_date = today_in_tz().isoformat()
 
     with DB_LOCK, get_connection() as conn:
+        require_board(conn, board_id, writable=True)
         payload = {
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "users": fetch_all_users(conn),
             "task_types": fetch_all_task_types(conn),
             "holidays": hol_data["holidays"],
@@ -954,10 +990,11 @@ def create_snapshot(
         cur = conn.execute(
             """
             INSERT INTO snapshots (
-                created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
-            ) VALUES (?, ?, ?, ?, ?, 'manual', ?)
+                board_id, created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, 'manual', ?)
             """,
             (
+                board_id,
                 now_iso,
                 snap_date,
                 admin["id"],
@@ -993,18 +1030,20 @@ def create_snapshot(
 def get_snapshot_by_date(
     date: str = Query(...),
     _user: dict[str, Any] = Depends(get_current_user),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     target = parse_date(date).isoformat()
     with get_connection() as conn:
+        require_board(conn, board_id)
         row = conn.execute(
             """
             SELECT id, created_at, snapshot_date, created_by_name, memo, kind, payload_json
             FROM snapshots
-            WHERE snapshot_date <= ?
+            WHERE snapshot_date <= ? AND board_id = ?
             ORDER BY snapshot_date DESC, id DESC
             LIMIT 1
             """,
-            (target,),
+            (target, board_id),
         ).fetchone()
         if row is None:
             raise AppError(404, "SNAPSHOT_NOT_FOUND_FOR_DATE", f"No snapshot found on or before {target}")
@@ -1015,15 +1054,16 @@ def get_snapshot_by_date(
 def get_snapshot(
     snapshot_id: int,
     _user: dict[str, Any] = Depends(get_current_user),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     with get_connection() as conn:
         row = conn.execute(
             """
             SELECT id, created_at, snapshot_date, created_by_name, memo, kind, payload_json
             FROM snapshots
-            WHERE id = ?
+            WHERE id = ? AND board_id = ?
             """,
-            (snapshot_id,),
+            (snapshot_id, board_id),
         ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Snapshot {snapshot_id} not found")
@@ -1094,6 +1134,7 @@ def restore_snapshot(
     request: Request,
     body: ExpectedRevRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
     hol_data = load_holidays_data()
@@ -1102,11 +1143,11 @@ def restore_snapshot(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
         snap_row = conn.execute(
-            "SELECT id, payload_json FROM snapshots WHERE id = ?",
-            (snapshot_id,),
+            "SELECT id, payload_json FROM snapshots WHERE id = ? AND board_id = ?",
+            (snapshot_id, board_id),
         ).fetchone()
         if snap_row is None:
             raise AppError(404, "NOT_FOUND", f"Snapshot {snapshot_id} not found")
@@ -1115,7 +1156,7 @@ def restore_snapshot(
         snap_tasks_raw = snap_payload.get("tasks", [])
 
         # 1. Save automatic pre_restore snapshot inside the same atomic transaction
-        current_active = fetch_all_tasks(conn)
+        current_active = fetch_all_tasks(conn, board_id)
         pre_payload = {
             "tasks": current_active,
             "users": fetch_all_users(conn),
@@ -1128,10 +1169,11 @@ def restore_snapshot(
         pre_cur = conn.execute(
             """
             INSERT INTO snapshots (
-                created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
-            ) VALUES (?, ?, ?, ?, ?, 'pre_restore', ?)
+                board_id, created_at, snapshot_date, created_by, created_by_name, memo, kind, payload_json
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pre_restore', ?)
             """,
             (
+                board_id,
                 now_iso,
                 snap_date,
                 admin["id"],
@@ -1174,10 +1216,10 @@ def restore_snapshot(
             validate_duration(t.get("duration_days"))
             validate_status(str(t.get("status") or "todo"))
 
-        conn.execute("DELETE FROM tasks WHERE archived_at IS NULL")
+        conn.execute("DELETE FROM tasks WHERE archived_at IS NULL AND board_id = ?", (board_id,))
         # Remove archived copies colliding on PK or unique recurring occurrence
         for t in ordered:
-            conn.execute("DELETE FROM tasks WHERE id = ?", (t["id"],))
+            conn.execute("DELETE FROM tasks WHERE id = ? AND board_id = ?", (t["id"], board_id))
             if t.get("recurring_rule_id") and t.get("occurrence_date"):
                 conn.execute(
                     """
@@ -1196,8 +1238,8 @@ def restore_snapshot(
                     start_date, duration_days, row_index, lane_index, lanes,
                     archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                     reminder_enabled, reminder_note, custom_fields_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, board_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     t["id"],
@@ -1222,13 +1264,14 @@ def restore_snapshot(
                     json.dumps(t.get("custom_fields") or [], ensure_ascii=False),
                     now_iso,
                     now_iso,
+                    board_id,
                 ),
             )
 
-        compacted = compact_board(fetch_all_tasks(conn))
+        compacted = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, compacted, now_iso)
         sync_parent_progress(conn)
-        board_rev = bump_board_rev(conn)
+        board_rev = bump_board_rev(conn, board_id)
         record_audit_log(
             conn,
             admin,
@@ -1243,7 +1286,7 @@ def restore_snapshot(
             "ok": True,
             "pre_restore_snapshot_id": pre_restore_id,
             "changed_count": changed_count,
-            "tasks": fetch_all_tasks(conn),
+            "tasks": fetch_all_tasks(conn, board_id),
             "board_rev": board_rev,
         }
 
@@ -1255,6 +1298,7 @@ def restore_single_task_from_snapshot(
     request: Request,
     body: ExpectedRevRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
     holidays = load_working_calendar()
@@ -1262,11 +1306,11 @@ def restore_single_task_from_snapshot(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
         snap_row = conn.execute(
-            "SELECT id, payload_json FROM snapshots WHERE id = ?",
-            (snapshot_id,),
+            "SELECT id, payload_json FROM snapshots WHERE id = ? AND board_id = ?",
+            (snapshot_id, board_id),
         ).fetchone()
         if snap_row is None:
             raise AppError(404, "NOT_FOUND", f"Snapshot {snapshot_id} not found")
@@ -1283,7 +1327,7 @@ def restore_single_task_from_snapshot(
         target = _remap_task_fks(
             snap_target_raw, valid_user_ids, admin["id"], valid_type_ids, fallback_type_id
         )
-        active = fetch_all_tasks(conn)
+        active = fetch_all_tasks(conn, board_id)
 
         to_upsert: list[dict[str, Any]] = []
         if target["kind"] == "group":
@@ -1350,7 +1394,7 @@ def restore_single_task_from_snapshot(
             to_upsert.append(target)
 
         for item in to_upsert:
-            conn.execute("DELETE FROM tasks WHERE id = ?", (item["id"],))
+            conn.execute("DELETE FROM tasks WHERE id = ? AND board_id = ?", (item["id"], board_id))
             if item.get("recurring_rule_id") and item.get("occurrence_date"):
                 conn.execute(
                     """
@@ -1367,8 +1411,8 @@ def restore_single_task_from_snapshot(
                     start_date, duration_days, row_index, lane_index, lanes,
                     archived_at, archive_batch_id, recurring_rule_id, occurrence_date,
                     reminder_enabled, reminder_note, custom_fields_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, board_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item["id"],
@@ -1393,14 +1437,15 @@ def restore_single_task_from_snapshot(
                     json.dumps(item.get("custom_fields") or [], ensure_ascii=False),
                     now_iso,
                     now_iso,
+                    board_id,
                 ),
             )
 
-        compacted = compact_board(fetch_all_tasks(conn))
+        compacted = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, compacted, now_iso)
         sync_parent_progress(conn)
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(
             conn,
             admin,
@@ -1411,4 +1456,4 @@ def restore_single_task_from_snapshot(
             detail={"snapshot_id": snapshot_id},
         )
         conn.commit()
-        return {"ok": True, "tasks": fetch_all_tasks(conn), "board_rev": board_rev}
+        return {"ok": True, "tasks": fetch_all_tasks(conn, board_id), "board_rev": board_rev}

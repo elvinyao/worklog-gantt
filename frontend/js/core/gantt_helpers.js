@@ -636,6 +636,43 @@ export function findActiveSavedView(views, search) {
   return normalizeSavedViews(views).find((v) => v.query === query) || null;
 }
 
+// Boards ---------------------------------------------------------------------
+export const MAX_BOARD_NAME_LENGTH = 60;
+
+// `?board=` value -> board id, or null (= the default board) for anything that is not a positive integer.
+export function parseBoardParam(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^[1-9]\d{0,9}$/.test(text)) return null;
+  return Number(text);
+}
+
+// What the header board switcher offers. Members only see it once there is a choice to make;
+// administrators always do, because creating the second board starts there.
+export function buildBoardSwitcherModel(boards, current, { isAdmin = false } = {}) {
+  const list = Array.isArray(boards) ? boards.filter((b) => b && Number.isInteger(b.id)) : [];
+  const active = list.filter((b) => !b.archived);
+  const archived = list.filter((b) => b.archived);
+  // A board opened by link that the list does not carry (archived, for a member) is still shown.
+  if (current && Number.isInteger(current.id) && !list.some((b) => b.id === current.id)) {
+    (current.archived ? archived : active).push(current);
+  }
+  const actions = [];
+  if (isAdmin) {
+    actions.push('new');
+    if (current) {
+      actions.push('rename');
+      if (current.archived) actions.push('unarchive');
+      else if (!current.is_default) actions.push('archive');
+    }
+  }
+  return {
+    visible: isAdmin || active.length + archived.length > 1,
+    active,
+    archived,
+    actions,
+  };
+}
+
 // Layout class for a viewport width (docs/DESIGN.md breakpoints; keep in step with the media queries).
 // 'sm' is the read-only phone view, 'md' hides secondary controls behind toggles, 'lg' is full editing.
 export const BREAKPOINT_SM = 672;

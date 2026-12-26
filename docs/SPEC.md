@@ -19,7 +19,7 @@
          └─ core/*.js                      纯逻辑（Node 可单测）：calendar, gantt_helpers, report, i18n, api
         │  fetch /api/*（会话 cookie，expected_rev 乐观并发）
 FastAPI（backend/main.py：lifespan、安全头/CSP、统一错误、no-cache 静态资源）
-  api/      auth, board, admin, backup, recurring, templates, notifications   薄路由
+  api/      auth, board, boards, admin, backup, recurring, templates, notifications   薄路由
   domain/   scheduler, holidays, jp_holidays, recurring, reminders, schemas    业务规则
   services/ backup, notifiers/{base,mattermost}                                备份与外部适配器
   core/     config, db（schema + 增量迁移）, errors, auth（会话、限流、RBAC）
@@ -33,11 +33,12 @@ FastAPI（backend/main.py：lifespan、安全头/CSP、统一错误、no-cache �
 
 ## 3. 现状数据模型
 
-SQLite 共 11 张表（`backend/core/db.py`）。
+SQLite 共 12 张表（`backend/core/db.py`）。
 
 | 表 | 关键字段 | 说明 |
 | --- | --- | --- |
-| `meta` | `key`, `value` | 含全局 `board_rev` |
+| `meta` | `key`, `value` | `schema_version`、`app_version` 等（旧的全局 `board_rev` 只在迁移时读一次） |
+| `boards` | `id`, `name`, `rev`, `sort_order`, `archived_at` | 看板；`rev` 是该看板的乐观并发版本号；id 1 是默认看板 |
 | `users` | `username`, `display_name`, `role ∈ {admin,user}`, `color`, `chat_handle` | 本地账号 |
 | `sessions` | `token`, `user_id`, `expires_at` | 服务器端会话；备份时清空 |
 | `task_types` | `name_ja`, `name_zh`, `color`, `sort_order` | 类型名按语言分列 |
@@ -51,7 +52,7 @@ SQLite 共 11 张表（`backend/core/db.py`）。
 
 现状的结构性事实：
 
-- **只有一块看板**：`tasks` 没有 `board_id`，`board_rev` 是全局唯一的。
+- **多看板**：`tasks`、`snapshots`、`recurring_rules` 各带 `board_id`（默认 1），版本号在 `boards.rev`，每块看板各自递增。用户、任务类型、假日、模板、通知频道全实例共享。
 - **任务之间没有依赖关系**：没有前置/后续表，排期完全靠人工拖动。
 - **布局是数据的一部分**：`row_index`（顶层行）、`lane_index`（子泳道）由服务器持久化；日期不重叠的任务可以合并在同一行。
 - **进度**：父任务进度由子任务平均得出并落库。
@@ -83,7 +84,8 @@ API 分组（均在 `/api` 下）：
 | 分组 | 端点 |
 | --- | --- |
 | 认证 | `POST auth/login`、`POST auth/logout`、`GET auth/me`、`PATCH users/me/color`、`PATCH users/me/password` |
-| 看板 | `GET board`、`POST board/repair`、`PUT board/tasks/move`、`PUT board/tasks/reorder`、`PUT board/state`（撤销 / 重做：把未归档任务恢复到浏览器之前看到的状态；必须带 `expected_rev`，期间有他人改动则 409） |
+| 看板管理 | `GET boards`（所有登录用户；成员看不到已归档的）、`POST boards`、`PATCH boards/{id}`（改名）、`POST boards/{id}/archive`、`POST boards/{id}/unarchive`（均限管理员） |
+| 看板 | 本行及「任务」「快照」「循环任务」各端点、模板的 `from-group` 与 `apply`，都接受 `?board=<id>`；不带则是默认看板，不存在返回 `404 BOARD_NOT_FOUND`，已归档看板的写操作返回 `409 BOARD_ARCHIVED`。`GET board`（响应含 `board` 与 `boards`）、`POST board/repair`、`PUT board/tasks/move`、`PUT board/tasks/reorder`、`PUT board/state`（撤销 / 重做：把未归档任务恢复到浏览器之前看到的状态；必须带 `expected_rev`，期间有他人改动则 409） |
 | 任务 | `POST tasks`、`PATCH/DELETE tasks/{id}`、`POST tasks/{id}/archive`、`POST tasks/{id}/unarchive`、`GET tasks/archived` |
 | 快照 | `GET/POST snapshots`、`GET snapshots/by-date`、`GET snapshots/{id}`、`POST snapshots/{id}/restore`、`POST snapshots/{id}/restore-task/{task_id}` |
 | 管理 | `users`、`task-types`、`holidays`（含 `import-csv`、`sync`；旧路径 `sync-google` 保留）、`admin/audit-logs` |
@@ -136,6 +138,7 @@ API 分组（均在 `/api` 下）：
 - 全实例共享：用户、任务类型、假日、模板、通知插件配置（频道可选择绑定的看板）。
 - URL 带看板标识；旧链接（无标识）落到默认看板。
 - 现有数据迁移为「默认看板」，不丢任何内容。
+- **已实现（阶段 3）**：看板标识是查询参数 `?board=<id>`；看板只归档不删除，归档后只读，后台任务（每日快照、循环任务物化、提醒）跳过它；默认看板不可归档；上限 50 块。通知频道的 `config.board_ids` 为空表示全部看板，摘要在多块看板有内容时按看板分段。JSON 备份 `format_version: 3` 带 `boards` 和各记录的 `board_id`，v1 / v2 文件恢复到默认看板。
 
 ### 6.6 对外只读输出（`S`）
 

@@ -10,6 +10,7 @@ from backend.core.auth import require_admin
 from backend.core.config import now_iso_in_tz, today_in_tz
 from backend.core.db import (
     DB_LOCK,
+    fetch_active_board_ids,
     fetch_all_tasks,
     fetch_all_users,
     get_connection,
@@ -21,6 +22,7 @@ from backend.core.errors import AppError
 from backend.domain.holidays import load_working_calendar
 from backend.domain.reminders import (
     VALID_REMINDER_EVENTS_SET,
+    normalize_channel_board_ids,
     normalize_reminder_language,
     render_daily_digest,
     render_reminder_message,
@@ -33,6 +35,17 @@ from backend.domain.schemas import (
     NotificationTestRequest,
 )
 from backend.services.notifiers import get_notifier, list_plugins
+
+
+def _channel_tasks(conn: Any, channel: dict[str, Any]) -> list[dict[str, Any]]:
+    """Active tasks of the boards a channel reports on (sample data for preview and test)."""
+    wanted = normalize_channel_board_ids((channel["config"] or {}).get("board_ids"))
+    tasks: list[dict[str, Any]] = []
+    for board_id in fetch_active_board_ids(conn):
+        if not wanted or board_id in wanted:
+            tasks.extend(fetch_all_tasks(conn, board_id))
+    return tasks
+
 
 router = APIRouter(prefix="/api/notifications", tags=["notifications"])
 
@@ -172,6 +185,24 @@ def update_channel(
                 raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "config must be an object")
             merged_config.update(body.config)
         validated_config = plugin.validate_config(merged_config, require_complete=enabled)
+        # Which boards the channel reports on is the same for every plugin, so it is kept here
+        # rather than in each plugin's own validation. Empty = every active board.
+        known_board_ids = {int(r[0]) for r in conn.execute("SELECT id FROM boards")}
+        if "config" in fields and isinstance(body.config, dict) and "board_ids" in body.config:
+            raw_board_ids = body.config["board_ids"] or []
+            board_ids = normalize_channel_board_ids(raw_board_ids)
+            if not isinstance(raw_board_ids, list) or len(board_ids) != len(raw_board_ids):
+                raise AppError(400, "INVALID_NOTIFICATION_CONFIG", "board_ids must be a list of board ids")
+            if any(bid not in known_board_ids for bid in board_ids):
+                raise AppError(
+                    400, "INVALID_NOTIFICATION_CONFIG", "board_ids names a board that does not exist"
+                )
+        else:
+            # Not part of this request: keep the stored choice, minus boards that are gone
+            # (a restore can remove boards), so an unrelated save is never refused over it.
+            stored = normalize_channel_board_ids(current["config"].get("board_ids"))
+            board_ids = [bid for bid in stored if bid in known_board_ids]
+        validated_config["board_ids"] = board_ids
 
         conn.execute(
             """
@@ -224,7 +255,7 @@ def preview_channel_message(
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Notification channel {channel_id} not found")
         ch = row_to_notification_channel(row)
-        tasks = fetch_all_tasks(conn)
+        tasks = _channel_tasks(conn, ch)
         users_by_id = {u["id"]: u for u in fetch_all_users(conn)}
 
     task, parent, owner, e_iso = _select_sample_task(
@@ -272,7 +303,7 @@ def test_channel(
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Notification channel {channel_id} not found")
         ch = row_to_notification_channel(row)
-        tasks = fetch_all_tasks(conn)
+        tasks = _channel_tasks(conn, ch)
         users_by_id = {u["id"]: u for u in fetch_all_users(conn)}
 
     plugin = get_notifier(ch["plugin_type"])

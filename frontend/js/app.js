@@ -2,7 +2,7 @@
 // multi-scale view prefs, bilingual/theme switching, searchable quick-add combobox,
 // arrow-key scheduling, and Gantt coordination.
 
-import { api, setBoardObserver, setBoardRev } from './core/api.js';
+import { api, getBoardId, setBoardId, setBoardObserver, setBoardRev } from './core/api.js';
 import { createUndoHistory } from './core/undo_history.js';
 import {
   applyReorderPreview,
@@ -13,6 +13,9 @@ import {
   isMyOpenTasksFilter,
   normalizeLegendFilter,
   MAX_VIEW_NAME_LENGTH,
+  MAX_BOARD_NAME_LENGTH,
+  buildBoardSwitcherModel,
+  parseBoardParam,
   buildViewQuery,
   findActiveSavedView,
   normalizeSavedViews,
@@ -106,6 +109,8 @@ const state = {
     conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
     board_rev: null,
     timezone: 'Asia/Tokyo',
+    board: null, // { id, name, archived, is_default } of the board on screen
+    boards: [], // boards this user can pick (administrators also get archived ones)
   },
   snapshots: [],
   activeSnapshot: null, // null = live editing; object = read-only snapshot with payload
@@ -212,6 +217,145 @@ function isCompactViewport() {
 
 function canEditBoard() {
   return isAdmin() && state.editMode && state.activeSnapshot === null && !isCompactViewport();
+}
+
+// An archived board is kept for reading only; the edit switch stays off while it is on screen.
+function isBoardArchived() {
+  return state.board.board?.archived === true;
+}
+
+// ---------------------------------------------------------------------------
+// Boards: `?board=<id>` picks one; no parameter means the default board
+// ---------------------------------------------------------------------------
+function parseBoardIdFromUrl() {
+  return parseBoardParam(new URLSearchParams(window.location.search).get('board'));
+}
+
+function syncBoardToUrl(board, { push = false } = {}) {
+  const params = new URLSearchParams(window.location.search);
+  if (board && !board.is_default) {
+    params.set('board', String(board.id));
+  } else {
+    params.delete('board');
+  }
+  params.delete('task'); // a task link belongs to the board it was opened on
+  const qs = params.toString();
+  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+  const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (nextUrl === curUrl) return;
+  if (push) {
+    window.history.pushState(null, '', nextUrl);
+  } else {
+    window.history.replaceState(null, '', nextUrl);
+  }
+}
+
+// Leave everything that belongs to the board on screen, then load the other one.
+async function switchBoard(boardId, { push = true, updateUrl = true } = {}) {
+  closeAllModals({ silent: true });
+  closeComboMenu(false);
+  setBoardId(boardId);
+  setBoardRev(null);
+  undoHistory.invalidate();
+  state.activeSnapshot = null;
+  state.selectedTaskId = null;
+  state.suggestedTarget = null;
+  state.armedArchiveTaskId = null;
+  state.armedRestoreSnapshotId = null;
+  state.urlTaskOpened = true;
+  $('inp-snapshot-date').value = '';
+  if (updateUrl) {
+    const target = state.board.boards.find((b) => b.id === boardId) || null;
+    syncBoardToUrl(target, { push });
+  }
+  await loadBoardAndSnapshots({ fitToToday: true });
+}
+
+function renderBoardSwitcher() {
+  const sel = $('sel-board');
+  if (!sel) return;
+  const boards = state.board.boards || [];
+  const current = state.board.board;
+  const model = buildBoardSwitcherModel(boards, current, { isAdmin: isAdmin() });
+  sel.hidden = !model.visible;
+  sel.replaceChildren();
+  if (!model.visible) return;
+  const addOpt = (parent, value, label) => {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    parent.appendChild(opt);
+    return opt;
+  };
+  for (const b of model.active) addOpt(sel, `board:${b.id}`, b.name);
+  if (model.archived.length) {
+    const grp = document.createElement('optgroup');
+    grp.label = t('boardArchivedGroup');
+    for (const b of model.archived) addOpt(grp, `board:${b.id}`, b.name);
+    sel.appendChild(grp);
+  }
+  if (model.actions.length) {
+    const grp = document.createElement('optgroup');
+    grp.label = '—';
+    const labels = {
+      new: t('boardNew'),
+      rename: t('boardRename'),
+      archive: t('boardArchive'),
+      unarchive: t('boardUnarchive'),
+    };
+    for (const action of model.actions) addOpt(grp, `__${action}__`, labels[action]);
+    sel.appendChild(grp);
+  }
+  sel.value = current ? `board:${current.id}` : '';
+}
+
+async function handleBoardSelectChange(value) {
+  const current = state.board.board;
+  if (value.startsWith('board:')) {
+    const id = Number(value.slice(6));
+    if (Number.isInteger(id) && id !== current?.id) await switchBoard(id);
+    return;
+  }
+  // An action: the select goes back to the board on screen whatever happens next.
+  renderBoardSwitcher();
+  try {
+    if (value === '__new__') {
+      const name = await openPromptModal({ title: t('boardNameTitle'), maxLength: MAX_BOARD_NAME_LENGTH });
+      if (!name) return;
+      const res = await api.createBoard(name);
+      state.board.boards = res.boards || state.board.boards;
+      showToast(t('boardCreated', { name: res.board.name }), 'success');
+      await switchBoard(res.board.id);
+    } else if (value === '__rename__' && current) {
+      const name = await openPromptModal({
+        title: t('boardNameTitle'),
+        value: current.name,
+        maxLength: MAX_BOARD_NAME_LENGTH,
+      });
+      if (!name || name === current.name) return;
+      const res = await api.renameBoard(current.id, name);
+      state.board.boards = res.boards || state.board.boards;
+      state.board.board = { ...current, ...res.board };
+      showToast(t('boardRenamed', { name: res.board.name }), 'success');
+      renderBoardSwitcher();
+    } else if ((value === '__archive__' || value === '__unarchive__') && current) {
+      const archive = value === '__archive__';
+      if (archive) {
+        const ok = await openConfirmModal({
+          message: t('boardArchiveConfirm', { name: current.name }),
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      const res = await api.setBoardArchived(current.id, archive);
+      state.board.boards = res.boards || state.board.boards;
+      showToast(t(archive ? 'boardArchivedToast' : 'boardUnarchivedToast', { name: current.name }), 'info');
+      await switchBoard(current.id, { updateUrl: false });
+    }
+  } catch (err) {
+    handleApiError(err);
+    renderBoardSwitcher();
+  }
 }
 
 // Collapsible parts of the responsive shell: [toggle button id, container id, open class]
@@ -374,6 +518,12 @@ function handleApiError(err, fallbackShowToast = true) {
   }
   if (err?.error_code === 'PASSWORD_CHANGE_REQUIRED') {
     enterAppShell({ ...(state.user || {}), must_change_password: true });
+    return;
+  }
+  if (err?.error_code === 'BOARD_SWITCHED') {
+    // An edit answered after the user moved to another board. Its handler may have painted the
+    // old board back, so show the selected board again; nothing is reported to the user.
+    loadBoardAndSnapshots({ fitToToday: false });
     return;
   }
   if (err?.error_code === 'BOARD_CONFLICT') {
@@ -783,6 +933,7 @@ async function enterAppShell(user) {
     return;
   }
   state.user = user;
+  setBoardId(parseBoardIdFromUrl());
   state.activeSnapshot = null;
   state.editMode = false;
   state.selectedTaskId = null;
@@ -827,7 +978,10 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
       },
       board_rev: boardRes.board_rev ?? null,
       timezone: boardRes.timezone || 'Asia/Tokyo',
+      board: boardRes.board || null,
+      boards: boardRes.boards || [],
     };
+    if (isBoardArchived()) state.editMode = false;
     if (Number.isInteger(boardRes.board_rev)) {
       setBoardRev(boardRes.board_rev);
     }
@@ -865,6 +1019,16 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
       }
     }
   } catch (err) {
+    // Superseded by a board switch, which runs its own load.
+    if (err?.error_code === 'BOARD_SWITCHED') return;
+    // A link to a board that is gone (or that a restore removed) falls back to the default board.
+    if (err?.error_code === 'BOARD_NOT_FOUND' && getBoardId() !== null) {
+      showToast(translateError(err), 'error');
+      setBoardId(null);
+      syncBoardToUrl(null);
+      await loadBoardAndSnapshots({ fitToToday });
+      return;
+    }
     handleApiError(err);
   }
 }
@@ -892,6 +1056,7 @@ async function refreshAfterRestore() {
 // ---------------------------------------------------------------------------
 function renderAll() {
   renderHeader();
+  renderBoardSwitcher();
   renderScaleControls();
   renderSnapshotControls();
   renderRepairButton();
@@ -900,7 +1065,7 @@ function renderAll() {
   renderLegend();
   syncGanttData();
   // Empty-board entry points create or restore data, so only administrators on the live board see them.
-  $('gantt-empty-actions').hidden = !(isAdmin() && state.activeSnapshot === null);
+  $('gantt-empty-actions').hidden = !(isAdmin() && state.activeSnapshot === null && !isBoardArchived());
 }
 
 function renderRepairButton() {
@@ -965,7 +1130,7 @@ function renderHeader() {
     // Members get the toggle too: it unlocks value edits on tasks assigned to them.
     editWrap.hidden = false;
     editChk.checked = state.editMode;
-    editChk.disabled = false;
+    editChk.disabled = isBoardArchived();
     editWrap.classList.toggle('is-active', editChk.checked);
     editLbl.textContent = editChk.checked ? t('editModeOn') : t('editModeOff');
   }
@@ -1009,9 +1174,13 @@ function renderSnapshotControls() {
 function renderSnapshotBanner() {
   const banner = $('snapshot-banner');
   const snap = state.activeSnapshot;
+  $('btn-back-latest').hidden = !snap;
   if (!snap) {
-    banner.hidden = true;
     state.armedRestoreSnapshotId = null;
+    // The same strip tells people why an archived board cannot be edited.
+    banner.hidden = !isBoardArchived();
+    $('snapshot-banner-text').textContent = isBoardArchived() ? t('boardArchivedBanner') : '';
+    $('btn-restore-snapshot').hidden = true;
     return;
   }
   banner.hidden = false;
@@ -2061,6 +2230,7 @@ function bindTimelineAndBoardEvents() {
   // Task search & saved views
   $('inp-task-search').addEventListener('input', (e) => setSearchQuery(e.target.value));
   $('sel-view').addEventListener('change', (e) => handleViewSelectChange(e.target.value));
+  $('sel-board').addEventListener('change', (e) => handleBoardSelectChange(e.target.value));
 
   // History snapshot selection & date picker
   $('sel-snapshot').addEventListener('change', (e) => {
@@ -2367,6 +2537,12 @@ function bindTimelineAndBoardEvents() {
   // Sync filters & ?task=<id> when navigating browser history (back/forward)
   window.addEventListener('popstate', async () => {
     if (!state.user) return;
+    const urlBoardId = parseBoardIdFromUrl();
+    const shownBoard = state.board.board;
+    const sameBoard = urlBoardId === null ? shownBoard?.is_default !== false : urlBoardId === shownBoard?.id;
+    if (!sameBoard) {
+      await switchBoard(urlBoardId, { updateUrl: false });
+    }
     state.legendFilter = parseFilterFromUrl(getEffectiveBoard());
     const nextShowArchived = parseShowArchivedFromUrl();
     const needFetch = nextShowArchived && !state.showArchived;

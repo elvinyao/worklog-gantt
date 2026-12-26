@@ -4,7 +4,11 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 ## [Unreleased]
 
+**Upgrade note**: the database schema moves from version 1 to 2 (multiple boards). The first start writes `backups/pre-upgrade-s1-to-s2-*.db` and puts all existing tasks, snapshots and recurring rules on the default board "Main"; existing links keep working. JSON exports are now `format_version: 3`; files exported by 0.2.0 and earlier still restore (into the default board), but a v3 file cannot be restored on 0.2.0.
+
 ### Added
+- Multiple boards in one instance: a board selector in the header, with create / rename / archive for administrators. Each board has its own tasks, archive, snapshots, recurring rules and revision; users, task types, holidays, templates and notification channels stay shared. `?board=<id>` selects a board; no parameter opens the default board.
+- Notification channels can be limited to chosen boards; a digest covering several boards has one section per board, and task links open the right board.
 - English interface, selectable on the sign-in page and in Settings → Display.
 - Tablet and phone layouts: below 1056px secondary toolbar actions open with `⋯`, quick add is a popover and the legend scrolls in one row; below 672px the board is a read-only view with a header menu. Touch screens get 44px controls.
 - Holiday sync from any iCal feed: country presets (Japan stays the default) or a custom address, with a configurable list of event categories that count as holidays.

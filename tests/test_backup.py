@@ -191,11 +191,11 @@ def test_json_backup_download_and_restore_both_modes(app, data_dir: Path):
         ).json()["task"]
         snap = admin_c.post("/api/snapshots", json={"memo": "Before JSON backup"}).json()["snapshot"]
 
-        # Export full portable JSON (format_version 2)
+        # Export full portable JSON (format_version 3)
         json_r = admin_c.get("/api/backup/json")
         assert json_r.status_code == 200, json_r.text
         backup_payload = json_r.json()
-        assert backup_payload["format_version"] == 2
+        assert backup_payload["format_version"] == 3
         assert "exported_at" in backup_payload
         assert all("password_hash" in u for u in backup_payload["users"])
         assert backup_payload["holidays"] == ["2028-04-29", "2028-05-03"]
@@ -329,7 +329,7 @@ def test_json_backup_v2_full_roundtrip_and_v1_backward_compat(admin_client: Test
 
     # Export v2 backup
     v2_payload = admin_client.get("/api/backup/json").json()
-    assert v2_payload["format_version"] == 2
+    assert v2_payload["format_version"] == 3
     assert any(r["id"] == rec["id"] for r in v2_payload["recurring_rules"])
     assert any(tp["id"] == tpl["id"] for tp in v2_payload["task_templates"])
     assert any(t["id"] == temp_task["id"] and t["archived_at"] for t in v2_payload["tasks"])

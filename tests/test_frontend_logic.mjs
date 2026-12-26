@@ -1130,6 +1130,73 @@ test('layout class follows the 672 / 1056 breakpoints', async () => {
   assert.equal(resolveLayoutClass(undefined), 'lg', 'unknown width keeps full editing');
 });
 
+test('board requests carry the selected board; shared requests do not', async () => {
+  const { isBoardScopedPath, withBoardParam } = await import('../frontend/js/core/api.js');
+
+  assert.equal(withBoardParam('/api/board', 3), '/api/board?board=3');
+  assert.equal(withBoardParam('/api/board?include_archived=true', 3), '/api/board?include_archived=true&board=3');
+  assert.equal(withBoardParam('/api/board/tasks/move', 3), '/api/board/tasks/move?board=3');
+  assert.equal(withBoardParam('/api/tasks/abc/archive', 3), '/api/tasks/abc/archive?board=3');
+  assert.equal(withBoardParam('/api/snapshots/by-date?date=2030-01-01', 3), '/api/snapshots/by-date?date=2030-01-01&board=3');
+  assert.equal(withBoardParam('/api/recurring/r1?archive_future=true', 3), '/api/recurring/r1?archive_future=true&board=3');
+  assert.equal(withBoardParam('/api/templates/t1/apply', 3), '/api/templates/t1/apply?board=3');
+  assert.equal(withBoardParam('/api/templates/from-group/g1', 3), '/api/templates/from-group/g1?board=3');
+
+  // Instance-wide data and the board list itself are not addressed to one board.
+  for (const shared of ['/api/boards', '/api/boards/3/archive', '/api/templates', '/api/templates/t1',
+    '/api/users', '/api/task-types', '/api/holidays', '/api/notifications/channels', '/api/backup/json']) {
+    assert.equal(isBoardScopedPath(shared), false, shared);
+    assert.equal(withBoardParam(shared, 3), shared);
+  }
+
+  // An answer for a board the user has since left must not be applied to the board on screen.
+  const { isStaleBoardResponse } = await import('../frontend/js/core/api.js');
+  assert.equal(isStaleBoardResponse('/api/board', 2, 3), true);
+  assert.equal(isStaleBoardResponse('/api/tasks/abc', null, 2), true, 'default board -> board 2');
+  assert.equal(isStaleBoardResponse('/api/tasks/abc', 2, 2), false);
+  assert.equal(isStaleBoardResponse('/api/users', 2, 3), false, 'shared data is still valid');
+
+  // No board selected (default board): the address is left alone, so old links keep working.
+  assert.equal(withBoardParam('/api/board', null), '/api/board');
+  assert.equal(withBoardParam('/api/board', 0), '/api/board');
+});
+
+test('board switcher: url parameter parsing and what each role is offered', async () => {
+  const { buildBoardSwitcherModel, parseBoardParam } = await import('../frontend/js/core/gantt_helpers.js');
+
+  assert.equal(parseBoardParam('2'), 2);
+  assert.equal(parseBoardParam(' 17 '), 17);
+  for (const bad of [null, '', '0', '-1', '1.5', 'abc', '2;drop', '99999999999']) {
+    assert.equal(parseBoardParam(bad), null, String(bad));
+  }
+
+  const main = { id: 1, name: 'Main', archived: false, is_default: true };
+  const ops = { id: 2, name: 'Ops', archived: false, is_default: false };
+  const old = { id: 3, name: 'Old', archived: true, is_default: false };
+
+  // One board, member: nothing to choose, so no switcher.
+  assert.equal(buildBoardSwitcherModel([main], main, { isAdmin: false }).visible, false);
+  // One board, administrator: shown, because "new board" lives there. The default board cannot be archived.
+  const adminOne = buildBoardSwitcherModel([main], main, { isAdmin: true });
+  assert.equal(adminOne.visible, true);
+  assert.deepEqual(adminOne.actions, ['new', 'rename']);
+
+  const member = buildBoardSwitcherModel([main, ops], ops, { isAdmin: false });
+  assert.equal(member.visible, true);
+  assert.deepEqual(member.active.map((b) => b.id), [1, 2]);
+  assert.deepEqual(member.actions, []);
+
+  const admin = buildBoardSwitcherModel([main, ops, old], ops, { isAdmin: true });
+  assert.deepEqual(admin.archived.map((b) => b.id), [3]);
+  assert.deepEqual(admin.actions, ['new', 'rename', 'archive']);
+  assert.deepEqual(buildBoardSwitcherModel([main, ops, old], old, { isAdmin: true }).actions, ['new', 'rename', 'unarchive']);
+
+  // A member who opened an archived board by link still sees which board is on screen.
+  const linked = buildBoardSwitcherModel([main], old, { isAdmin: false });
+  assert.equal(linked.visible, true);
+  assert.deepEqual(linked.archived.map((b) => b.id), [3]);
+});
+
 test('holiday feed helpers: keyword list splitting and country labels', async () => {
   const { regionLabel, splitKeywordList } = await import('../frontend/js/core/holiday_helpers.js');
 

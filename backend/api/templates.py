@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Request
 
 from backend.core.auth import get_current_user, require_admin
+from backend.core.boards import resolve_board_id
 from backend.core.config import now_iso_in_tz, today_in_tz
 from backend.core.db import (
     DB_LOCK,
@@ -247,12 +248,13 @@ def create_template_from_group(
     request: Request,
     body: TemplateFromGroupRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     holidays = load_working_calendar()
     now_iso = now_iso_in_tz()
 
     with DB_LOCK, get_connection() as conn:
-        active = fetch_all_tasks(conn)
+        active = fetch_all_tasks(conn, board_id)
         group = next((t for t in active if t["id"] == group_id), None)
         if group is None:
             raise AppError(404, "NOT_FOUND", f"Group {group_id} not found")
@@ -471,6 +473,7 @@ def apply_template(
     request: Request,
     body: TemplateApplyRequest | None = Body(default=None),
     admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
 ) -> dict[str, Any]:
     expected_rev = _resolve_expected_rev(request, body.expected_rev if body else None)
     holidays = load_working_calendar()
@@ -478,7 +481,7 @@ def apply_template(
 
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        check_expected_rev(conn, expected_rev)
+        check_expected_rev(conn, board_id, expected_rev)
 
         row = conn.execute("SELECT * FROM task_templates WHERE id = ?", (template_id,)).fetchone()
         if row is None:
@@ -510,7 +513,7 @@ def apply_template(
         )
         group_duration_days = int(tpl["group_duration_days"])
 
-        active = fetch_all_tasks(conn)
+        active = fetch_all_tasks(conn, board_id)
         row_idx, placed_start = allocate_top_slot(
             active,
             group_duration_days,
@@ -614,8 +617,8 @@ def apply_template(
                     id, kind, parent_id, name, type_id, owner_id, status, is_milestone, note,
                     start_date, duration_days, row_index, lane_index, lanes,
                     reminder_enabled, reminder_note, custom_fields_json,
-                    created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, board_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     item["id"],
@@ -637,13 +640,14 @@ def apply_template(
                     json.dumps(item["custom_fields"], ensure_ascii=False),
                     now_iso,
                     now_iso,
+                    board_id,
                 ),
             )
 
         persist_task_layout(conn, active, now_iso)
         sync_parent_progress(conn, [group_id])
-        board_rev = bump_board_rev(conn)
-        ensure_daily_snapshot(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
         record_audit_log(
             conn,
             admin,
@@ -655,7 +659,7 @@ def apply_template(
         )
         conn.commit()
 
-        all_tasks = fetch_all_tasks(conn)
+        all_tasks = fetch_all_tasks(conn, board_id)
         created_group = next(t for t in all_tasks if t["id"] == group_id)
         return {
             "group": created_group,

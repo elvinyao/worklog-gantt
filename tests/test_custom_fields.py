@@ -218,7 +218,7 @@ def test_backup_v2_preserves_custom_fields_reminders_chat_handle_and_channels(ad
 
     # Export JSON backup
     backup = admin_client.get("/api/backup/json").json()
-    assert backup["format_version"] == 2
+    assert backup["format_version"] == 3
     assert "notification_channels" in backup
 
     # Mutate all of them
