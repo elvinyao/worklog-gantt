@@ -41,7 +41,7 @@ export function buildReportText(
   board,
   { format = 'text', includeDone = true, includeCustom = true, filteredOnly = false, filter = null, t }
 ) {
-  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays);
+  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
   const userMap = new Map((board.users || []).map((u) => [u.id, u]));
   const tasks = board.tasks || [];
   const isWiki = format === 'wiki';

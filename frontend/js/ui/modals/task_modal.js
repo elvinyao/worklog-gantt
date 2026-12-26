@@ -39,7 +39,7 @@ export function openTaskModal({
   onTemplateSaved,
   onToast,
 }) {
-  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays);
+  const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
   const isGroup = task.kind === 'group';
   const allPool = isArchived
     ? [...(board.tasks || []), ...(board.archived_tasks || [])]

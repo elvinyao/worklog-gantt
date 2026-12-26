@@ -12,6 +12,7 @@ from backend.core.errors import AppError
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MAX_DURATION_DAYS = 5000
 _MAX_STEP_SEARCH = 20000
+DEFAULT_WORK_WEEK: frozenset[int] = frozenset(range(5))
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,8 @@ class WorkingCalendar:
 
     holidays: frozenset[str] = frozenset()
     workdays: frozenset[str] = frozenset()
+    # Weekdays that are worked, as `date.weekday()` numbers (0 = Monday ... 6 = Sunday).
+    work_week: frozenset[int] = DEFAULT_WORK_WEEK
 
 
 HolidaySpec = Iterable[str] | WorkingCalendar
@@ -35,6 +38,7 @@ def _to_calendar(
         return WorkingCalendar(
             holidays=holidays.holidays,
             workdays=holidays.workdays | frozenset(workdays),
+            work_week=holidays.work_week,
         )
     return WorkingCalendar(
         holidays=frozenset(holidays),
@@ -46,7 +50,7 @@ def _is_working(d: date, cal: WorkingCalendar) -> bool:
     iso = d.isoformat()
     if cal.workdays and iso in cal.workdays:
         return True
-    return d.weekday() < 5 and iso not in cal.holidays
+    return d.weekday() in cal.work_week and iso not in cal.holidays
 
 
 def parse_date(value: str) -> date:

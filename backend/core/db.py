@@ -89,8 +89,8 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE TABLE IF NOT EXISTS task_types (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name_ja TEXT NOT NULL,
-    name_zh TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    names_json TEXT NOT NULL DEFAULT '{}',
     color TEXT NOT NULL,
     sort_order INTEGER NOT NULL DEFAULT 0
 );
@@ -239,7 +239,7 @@ def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
 # Bump whenever `run_migrations()` changes the stored shape (new table, column, index, or data
 # rewrite). An existing database below this number gets a `pre-upgrade-*` backup before migrating;
 # one above it was written by a newer release and is refused (no silent downgrade).
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # The board every pre-multi-board database is migrated into; requests without a board land here.
 DEFAULT_BOARD_ID = 1
@@ -327,6 +327,32 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     snap_cols = {row[1] for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()}
     if "kind" not in snap_cols:
         conn.execute("ALTER TABLE snapshots ADD COLUMN kind TEXT NOT NULL DEFAULT 'manual'")
+
+    # Task type names (schema 3): one name plus optional per-language names replaces the fixed
+    # Japanese / Chinese pair. The old Japanese name becomes the name; both old names are kept
+    # as translations, and the built-in default types also get their English name.
+    type_cols = {row[1] for row in conn.execute("PRAGMA table_info(task_types)").fetchall()}
+    if "name" not in type_cols:
+        conn.execute("ALTER TABLE task_types ADD COLUMN name TEXT NOT NULL DEFAULT ''")
+    if "names_json" not in type_cols:
+        conn.execute("ALTER TABLE task_types ADD COLUMN names_json TEXT NOT NULL DEFAULT '{}'")
+    if "name_ja" in type_cols:
+        zh_col = "name_zh" if "name_zh" in type_cols else "name_ja"
+        default_en = {(ja, zh): en for ja, zh, en, _c, _o in DEFAULT_TASK_TYPES}
+        for row in conn.execute(f"SELECT id, name_ja, {zh_col} FROM task_types").fetchall():
+            ja, zh = str(row[1] or "").strip(), str(row[2] or "").strip()
+            names = {lang: val for lang, val in (("ja", ja), ("zh", zh)) if val}
+            if (ja, zh) in default_en:
+                names["en"] = default_en[(ja, zh)]
+            if len(set(names.values())) <= 1:
+                names = {}
+            conn.execute(
+                "UPDATE task_types SET name = ?, names_json = ? WHERE id = ?",
+                (ja or zh, json.dumps(names, ensure_ascii=False), row[0]),
+            )
+        conn.execute("ALTER TABLE task_types DROP COLUMN name_ja")
+        if "name_zh" in type_cols:
+            conn.execute("ALTER TABLE task_types DROP COLUMN name_zh")
 
     # Multiple boards (schema 2): everything that existed before belongs to the default board,
     # which also inherits the old instance-wide revision counter.
@@ -492,11 +518,63 @@ def row_to_user(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+TYPE_NAME_LANGS = ("ja", "zh", "en")
+MAX_TYPE_NAME_LEN = 40
+
+
+def clean_type_names(raw: Any) -> dict[str, str]:
+    """Per-language task type names: known languages only, trimmed, empty ones dropped."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for lang in TYPE_NAME_LANGS:
+        val = raw.get(lang)
+        if isinstance(val, str) and val.strip():
+            out[lang] = val.strip()[:MAX_TYPE_NAME_LEN]
+    return out
+
+
+def merge_type_naming(
+    name: Any,
+    names: Any,
+    name_ja: Any = None,
+    name_zh: Any = None,
+    *,
+    base_name: str = "",
+    base_names: dict[str, str] | None = None,
+) -> tuple[str, dict[str, str]]:
+    """(name, names) from a request or backup entry laid over the current values.
+
+    `name_ja` / `name_zh` are the fields of releases before 0.3: they set those two languages,
+    and the Japanese one stands in for a missing `name`.
+    """
+    out_names = dict(base_names or {})
+    if names is not None:
+        out_names = clean_type_names(names)
+    for lang, legacy in (("ja", name_ja), ("zh", name_zh)):
+        if isinstance(legacy, str) and legacy.strip():
+            out_names[lang] = legacy.strip()[:MAX_TYPE_NAME_LEN]
+    out_name = base_name
+    if isinstance(name, str):
+        out_name = name.strip()[:MAX_TYPE_NAME_LEN]
+    elif not out_name:
+        out_name = out_names.get("ja") or out_names.get("zh") or out_names.get("en") or ""
+    # Translations that all repeat the name carry no information.
+    if out_names and set(out_names.values()) == {out_name}:
+        out_names = {}
+    return out_name, out_names
+
+
 def row_to_task_type(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        names = clean_type_names(json.loads(row["names_json"] or "{}"))
+    except (TypeError, ValueError):
+        names = {}
     return {
         "id": int(row["id"]),
-        "name_ja": row["name_ja"],
-        "name_zh": row["name_zh"],
+        # `name` is shown when the viewer's language has no entry in `names`.
+        "name": row["name"],
+        "names": names,
         "color": row["color"],
         "sort_order": int(row["sort_order"]),
     }
@@ -825,7 +903,7 @@ def fetch_all_users(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 def fetch_all_task_types(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT id, name_ja, name_zh, color, sort_order FROM task_types ORDER BY sort_order ASC, id ASC"
+        "SELECT id, name, names_json, color, sort_order FROM task_types ORDER BY sort_order ASC, id ASC"
     ).fetchall()
     return [row_to_task_type(r) for r in rows]
 
@@ -977,6 +1055,7 @@ def ensure_daily_snapshot(conn: sqlite3.Connection, board_id: int) -> int | None
         "holidays": hol_data["holidays"],
         "holiday_names": hol_data["holiday_names"],
         "special_workdays": hol_data["special_workdays"],
+        "work_week": hol_data["work_week"],
         "special_workday_names": hol_data["special_workday_names"],
     }
     cur = conn.execute(
@@ -1033,10 +1112,10 @@ def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], u
 
 
 DEFAULT_TASK_TYPES = [
-    ("調査", "调查", "#8ab4f8", 0),
-    ("準備", "准备", "#f6c177", 1),
-    ("コード", "开发", "#7fcf9b", 2),
-    ("テスト", "测试", "#d0aef0", 3),
+    ("調査", "调查", "Research", "#8ab4f8", 0),
+    ("準備", "准备", "Preparation", "#f6c177", 1),
+    ("コード", "开发", "Coding", "#7fcf9b", 2),
+    ("テスト", "测试", "Testing", "#d0aef0", 3),
 ]
 
 # Password of the demo members created by the unattended `SEED_DEMO_DATA=true` path (dev / demo only).
@@ -1079,10 +1158,11 @@ def create_initial_admin(
     admin_id = int(cur.lastrowid)
 
     type_ids: list[int] = []
-    for name_ja, name_zh, color, sort_order in DEFAULT_TASK_TYPES:
+    for name_ja, name_zh, name_en, color, sort_order in DEFAULT_TASK_TYPES:
+        names = {"ja": name_ja, "zh": name_zh, "en": name_en}
         c = conn.execute(
-            "INSERT INTO task_types (name_ja, name_zh, color, sort_order) VALUES (?, ?, ?, ?)",
-            (name_ja, name_zh, color, sort_order),
+            "INSERT INTO task_types (name, names_json, color, sort_order) VALUES (?, ?, ?, ?)",
+            (name_ja, json.dumps(names, ensure_ascii=False), color, sort_order),
         )
         assert c.lastrowid is not None
         type_ids.append(int(c.lastrowid))
@@ -1390,6 +1470,7 @@ def create_initial_admin(
         "holidays": hol_data["holidays"],
         "holiday_names": hol_data["holiday_names"],
         "special_workdays": hol_data["special_workdays"],
+        "work_week": hol_data["work_week"],
         "special_workday_names": hol_data["special_workday_names"],
     }
     conn.execute(

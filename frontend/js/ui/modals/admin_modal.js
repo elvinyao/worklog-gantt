@@ -1,10 +1,43 @@
 // Settings / Admin Management Modal (Users, Task Types, Holidays, Templates, Recurring, Notifications, Archive, Backup, Display, Password, Audit)
 import { api } from '../../core/api.js';
-import { parseIsoDay } from '../../core/calendar.js';
+import { normalizeWorkWeek, parseIsoDay } from '../../core/calendar.js';
 import { regionLabel as regionLabelFor, splitKeywordList } from '../../core/holiday_helpers.js';
-import { LANGUAGES, getHtmlLang, getKindLabel, getLang, getTypeName, t, translateError } from '../../core/i18n.js';
+import {
+  LANGUAGES,
+  getHtmlLang,
+  getKindLabel,
+  getLang,
+  getTypeName,
+  t,
+  translateError,
+} from '../../core/i18n.js';
 
 const regionLabel = (code) => regionLabelFor(code, getHtmlLang());
+
+// The heading names the languages in input order, since a filled input hides its placeholder.
+const typeNamesHeading = () => `${t('colTypeNames')}: ${LANGUAGES.map((l) => l.label).join(' / ')}`;
+
+// One optional input per interface language for a task type's translated names.
+function buildTypeNamesInputs(names) {
+  const box = el('div', 'type-names-row');
+  const inputs = LANGUAGES.map(({ code, label }) => {
+    const input = el('input', 'form-input form-input-sm');
+    input.placeholder = label;
+    input.setAttribute('aria-label', label);
+    input.maxLength = 40;
+    input.value = names?.[code] || '';
+    box.appendChild(input);
+    return [code, input];
+  });
+  const read = () => {
+    const out = {};
+    for (const [code, input] of inputs) {
+      if (input.value.trim()) out[code] = input.value.trim();
+    }
+    return out;
+  };
+  return { box, read };
+}
 const splitHolidayKeywords = splitKeywordList;
 import { MIN_PASSWORD_LENGTH, el, formatBytes, openConfirmModal, pushModal } from './shared.js';
 import { renderTemplatesPanel } from './templates_modal.js';
@@ -673,19 +706,17 @@ export function openAdminModal({
 
       const grid = el('div', 'settings-form-grid-2');
 
-      const jaField = el('label', 'settings-field');
-      jaField.appendChild(el('span', 'settings-field-label', t('colNameJa')));
-      const jaIn = el('input', 'form-input form-input-sm');
-      jaIn.placeholder = t('colNameJa');
-      jaIn.required = true;
-      jaField.appendChild(jaIn);
+      const nameField = el('label', 'settings-field');
+      nameField.appendChild(el('span', 'settings-field-label', t('colTypeName')));
+      const nameIn = el('input', 'form-input form-input-sm');
+      nameIn.required = true;
+      nameIn.maxLength = 40;
+      nameField.appendChild(nameIn);
 
-      const zhField = el('label', 'settings-field');
-      zhField.appendChild(el('span', 'settings-field-label', t('colNameZh')));
-      const zhIn = el('input', 'form-input form-input-sm');
-      zhIn.placeholder = t('colNameZh');
-      zhIn.required = true;
-      zhField.appendChild(zhIn);
+      const namesField = el('div', 'settings-field');
+      namesField.appendChild(el('span', 'settings-field-label', typeNamesHeading()));
+      const addNames = buildTypeNamesInputs({});
+      namesField.appendChild(addNames.box);
 
       const cField = el('label', 'settings-field');
       cField.appendChild(el('span', 'settings-field-label', t('colColor')));
@@ -701,7 +732,7 @@ export function openAdminModal({
       sIn.value = String(types.length);
       sField.appendChild(sIn);
 
-      grid.append(jaField, zhField, cField, sField);
+      grid.append(nameField, namesField, cField, sField);
 
       const acts = el('div', 'settings-form-actions');
       const cancelBtn = el('button', 'btn btn-sm btn-secondary', t('cancelBtn'));
@@ -722,8 +753,8 @@ export function openAdminModal({
         addBtn.disabled = true;
         try {
           await api.createTaskType({
-            name_ja: jaIn.value.trim(),
-            name_zh: zhIn.value.trim(),
+            name: nameIn.value.trim(),
+            names: addNames.read(),
             color: cIn.value,
             sort_order: parseInt(sIn.value, 10) || 0,
           });
@@ -746,8 +777,8 @@ export function openAdminModal({
     table.innerHTML = `
       <thead>
         <tr>
-          <th>${t('colNameJa')}</th>
-          <th>${t('colNameZh')}</th>
+          <th>${t('colTypeName')}</th>
+          <th>${typeNamesHeading()}</th>
           <th>${t('colColor')}</th>
           <th>${t('colSortOrder')}</th>
           <th>${t('colActions')}</th>
@@ -760,14 +791,15 @@ export function openAdminModal({
       const tr = el('tr');
 
       const tdJa = el('td');
-      const jaIn = el('input', 'form-input form-input-sm');
-      jaIn.value = tp.name_ja;
-      tdJa.appendChild(jaIn);
+      const nameIn = el('input', 'form-input form-input-sm');
+      nameIn.value = tp.name || '';
+      nameIn.maxLength = 40;
+      nameIn.setAttribute('aria-label', t('colTypeName'));
+      tdJa.appendChild(nameIn);
 
       const tdZh = el('td');
-      const zhIn = el('input', 'form-input form-input-sm');
-      zhIn.value = tp.name_zh;
-      tdZh.appendChild(zhIn);
+      const rowNames = buildTypeNamesInputs(tp.names || {});
+      tdZh.appendChild(rowNames.box);
 
       const tdColor = el('td');
       const colorIn = el('input', 'color-input');
@@ -789,8 +821,8 @@ export function openAdminModal({
         saveBtn.disabled = true;
         try {
           await api.updateTaskType(tp.id, {
-            name_ja: jaIn.value.trim(),
-            name_zh: zhIn.value.trim(),
+            name: nameIn.value.trim(),
+            names: rowNames.read(),
             color: colorIn.value,
             sort_order: parseInt(sortIn.value, 10) || 0,
           });
@@ -932,6 +964,40 @@ export function openAdminModal({
     });
     actions.append(syncMetaPill, rawToggleBtn);
     topBar.append(subSwitch, actions);
+
+    // Working week: which weekdays count as working days (saved on change).
+    let workWeek = normalizeWorkWeek(data.work_week);
+    const weekBar = el('div', 'notif-events-bar');
+    weekBar.appendChild(el('span', 'form-label', t('workWeekLabel')));
+    // 2024-01-01 was a Monday; the short names keep English unambiguous (Tue / Thu, Sat / Sun).
+    const weekdayFmt = new Intl.DateTimeFormat(getHtmlLang(), { weekday: 'short', timeZone: 'UTC' });
+    const weekChecks = [0, 1, 2, 3, 4, 5, 6].map((day) => {
+      const lbl = el('label', 'tb-check');
+      const chk = el('input');
+      chk.type = 'checkbox';
+      chk.checked = workWeek.includes(day);
+      lbl.append(chk, el('span', '', weekdayFmt.format(new Date(Date.UTC(2024, 0, 1 + day)))));
+      weekBar.appendChild(lbl);
+      return chk;
+    });
+    weekBar.addEventListener('change', async () => {
+      const next = weekChecks.flatMap((chk, day) => (chk.checked ? [day] : []));
+      setErr(null);
+      try {
+        if (!next.length) throw new Error(t('workWeekEmpty'));
+        const res = await api.saveWorkWeek(next);
+        workWeek = normalizeWorkWeek(res.work_week);
+        onToast?.(t('holidaysSaved'), 'success');
+        await onBoardChanged?.();
+      } catch (err) {
+        setErr(err);
+      }
+      weekChecks.forEach((chk, day) => {
+        chk.checked = workWeek.includes(day);
+      });
+    });
+
+    wrap.appendChild(weekBar);
     wrap.appendChild(topBar);
 
     const listHost = el('div', 'holidays-list-host');

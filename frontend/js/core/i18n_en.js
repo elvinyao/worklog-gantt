@@ -2,7 +2,7 @@
 // (tests/test_frontend_logic.mjs checks ja / zh / en parity).
 
 export const EN_DICT = {
-  appTitle: 'WBS Gantt Kanban',
+  appTitle: 'WBS Gantt',
   // Auth
   username: 'Username',
   password: 'Password',
@@ -302,14 +302,16 @@ export const EN_DICT = {
   userDeleted: 'User deleted',
   confirmDeleteUser: 'Delete user "{name}"?',
   // Admin Task Types
-  colNameJa: 'Japanese name',
-  colNameZh: 'Chinese name',
+  colTypeName: 'Name',
+  colTypeNames: 'Name per language',
   colSortOrder: 'Order',
   typeCreated: 'Task type added',
   typeUpdated: 'Task type updated',
   typeDeleted: 'Task type deleted',
   confirmDeleteType: 'Delete task type "{name}"?',
   // Admin Holidays
+  workWeekLabel: 'Working days',
+  workWeekEmpty: 'Pick at least one working day',
   holidaysStatutory: 'Public holidays',
   holidaysCompany: 'Company holidays & extra workdays',
   holidayNamePlaceholder: 'Name (e.g. Year-end break / Release workday)',

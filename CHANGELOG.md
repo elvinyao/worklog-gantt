@@ -4,7 +4,7 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 ## [Unreleased]
 
-**Upgrade note**: the database schema moves from version 1 to 2 (multiple boards). The first start writes `backups/pre-upgrade-s1-to-s2-*.db` and puts all existing tasks, snapshots and recurring rules on the default board "Main"; existing links keep working. JSON exports are now `format_version: 3`; files exported by 0.2.0 and earlier still restore (into the default board), but a v3 file cannot be restored on 0.2.0.
+**Upgrade note**: the database schema moves from version 1 to 3 (multiple boards, task type names). The first start writes `backups/pre-upgrade-s1-to-s3-*.db`, turns each task type's Japanese / Chinese name pair into one name plus per-language names (nothing is lost; `GET /api/task-types` now returns `name` and `names` instead of `name_ja` / `name_zh`, which are still accepted on write), and puts all existing tasks, snapshots and recurring rules on the default board "Main"; existing links keep working. JSON exports are now `format_version: 3`; files exported by 0.2.0 and earlier still restore (into the default board), but a v3 file cannot be restored on 0.2.0.
 
 ### Added
 - Multiple boards in one instance: a board selector in the header, with create / rename / archive for administrators. Each board has its own tasks, archive, snapshots, recurring rules and revision; users, task types, holidays, templates and notification channels stay shared. `?board=<id>` selects a board; no parameter opens the default board.
@@ -16,6 +16,12 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 - Task-name search in the legend bar (`/` to focus, kept in the URL as `?q=`) and named saved views for filter combinations, stored per browser.
 - "Show all tasks" button (⤢) next to the zoom buttons: picks the scale and column width that fit the whole plan.
 - Reminder messages in Japanese, Chinese or English, chosen per notification channel (Japanese stays the default).
+
+- Configurable working week (Settings → Holidays → Working days). Monday to Friday stays the default; "hide weekends" hides whichever weekdays are not worked.
+- Task types have one name plus optional names per interface language, so the English interface shows English type names (the four built-in types get them on upgrade).
+
+### Changed
+- The product is now called "WBS Gantt" (`WBS ガント` / `WBS 甘特图`): it never had a Kanban view.
 
 ### Fixed
 - Chinese report export used Japanese section headings.

@@ -1,5 +1,5 @@
 /* ==========================================================================
-   WBS Gantt Kanban — Clean Modern Utility UI (Light & Dark Themes)
+   WBS Gantt — Clean Modern Utility UI (Light & Dark Themes)
    ========================================================================== */
 
 :root {
@@ -3010,6 +3010,17 @@ select.form-select-xs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--space-12);
+}
+
+.type-names-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.type-names-row .form-input {
+  width: 100%;
+  min-width: 0;
 }
 
 .settings-form-grid-2 {

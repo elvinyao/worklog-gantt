@@ -412,6 +412,14 @@ def test_schema_1_database_becomes_the_default_board(data_dir: Path):
     for table in ("tasks", "snapshots", "recurring_rules"):
         conn.execute(f"ALTER TABLE {table} DROP COLUMN board_id")
     conn.execute("DROP TABLE boards")
+    # ... and task types named by a fixed Japanese / Chinese pair.
+    conn.execute("ALTER TABLE task_types ADD COLUMN name_ja TEXT NOT NULL DEFAULT ''")
+    conn.execute("ALTER TABLE task_types ADD COLUMN name_zh TEXT NOT NULL DEFAULT ''")
+    conn.execute("UPDATE task_types SET name_ja = name, name_zh = name || '-zh'")
+    conn.execute("UPDATE task_types SET name_ja = '調査', name_zh = '调查' WHERE sort_order = 0")
+    conn.execute("UPDATE task_types SET name_ja = '同じ', name_zh = '同じ' WHERE sort_order = 1")
+    conn.execute("ALTER TABLE task_types DROP COLUMN name")
+    conn.execute("ALTER TABLE task_types DROP COLUMN names_json")
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', '41')")
     conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '1')")
     conn.commit()
@@ -429,11 +437,25 @@ def test_schema_1_database_becomes_the_default_board(data_dir: Path):
     assert [t["id"] for t in after["tasks"]] == [t["id"] for t in before["tasks"]]
 
     conn = sqlite3.connect(db_file)
-    assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == "2"
+    # Task type names: the Japanese name becomes the name, both old names stay as translations,
+    # a built-in type also gains its English name, and an identical pair needs no translations.
+    types = {t["sort_order"]: t for t in after["task_types"]}
+    assert (types[0]["name"], types[0]["names"]) == ("調査", {"ja": "調査", "zh": "调查", "en": "Research"})
+    assert (types[1]["name"], types[1]["names"]) == ("同じ", {})
+    assert (types[2]["name"], types[2]["names"]) == ("コード", {"ja": "コード", "zh": "コード-zh"})
+
+    conn = sqlite3.connect(db_file)
+    from backend.core.db import SCHEMA_VERSION
+
+    type_cols = {row[1] for row in conn.execute("PRAGMA table_info(task_types)").fetchall()}
+    assert "name_ja" not in type_cols and "name_zh" not in type_cols
+    assert conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0] == str(
+        SCHEMA_VERSION
+    )
     assert conn.execute("SELECT COUNT(*) FROM tasks WHERE board_id != 1").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM snapshots WHERE board_id != 1").fetchone()[0] == 0
     conn.close()
-    assert len(list((data_dir / "backups").glob("pre-upgrade-s1-to-s2-*.db"))) == 1
+    assert len(list((data_dir / "backups").glob(f"pre-upgrade-s1-to-s{SCHEMA_VERSION}-*.db"))) == 1
 
 
 # ---------------------------------------------------------------------------

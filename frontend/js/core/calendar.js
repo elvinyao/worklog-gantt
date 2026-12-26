@@ -75,15 +75,28 @@ export function addMonthsDay(dayNum, deltaMonths) {
   return Math.floor(Date.UTC(newY, newM, clampedD) / MS_PER_DAY);
 }
 
-export function makeCalendarSet(holidays = [], specialWorkdays = []) {
+// Worked weekdays use the server's numbering: 0 = Monday ... 6 = Sunday.
+export const DEFAULT_WORK_WEEK = [0, 1, 2, 3, 4];
+
+export function normalizeWorkWeek(workWeek) {
+  if (!Array.isArray(workWeek)) return [...DEFAULT_WORK_WEEK];
+  const days = [...new Set(workWeek.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort();
+  return days.length ? days : [...DEFAULT_WORK_WEEK];
+}
+
+export function makeCalendarSet(holidays = [], specialWorkdays = [], workWeek = null) {
   const s = new Set(holidays || []);
   s.workdays = new Set(specialWorkdays || []);
+  s.workWeek = new Set(normalizeWorkWeek(workWeek));
   return s;
 }
 
-export function isWeekend(dayNum) {
-  const wd = new Date(dayNum * MS_PER_DAY).getUTCDay();
-  return wd === 0 || wd === 6;
+// True on a weekday that is not part of the working week (Saturday and Sunday by default).
+// Mirrors `_is_working()` in backend/domain/scheduler.py.
+export function isWeekend(dayNum, holidaySet) {
+  const wd = (new Date(dayNum * MS_PER_DAY).getUTCDay() + 6) % 7;
+  const week = holidaySet?.workWeek;
+  return week ? !week.has(wd) : wd >= 5;
 }
 
 export function isSpecialWorkday(dayNum, holidaySet) {
@@ -100,7 +113,7 @@ export function isHoliday(dayNum, holidaySet) {
 
 export function isWorkingDay(dayNum, holidaySet) {
   if (isSpecialWorkday(dayNum, holidaySet)) return true;
-  return !isWeekend(dayNum) && !isHoliday(dayNum, holidaySet);
+  return !isWeekend(dayNum, holidaySet) && !isHoliday(dayNum, holidaySet);
 }
 
 export function nextWorkingDay(dayNum, holidaySet) {
@@ -183,7 +196,7 @@ export function rangesOverlap(aStart, aEnd, bStart, bEnd) {
 export function buildVisibleDays(rangeStart, rangeEnd, { hideWeekends, hideHolidays, holidaySet }) {
   const days = [];
   for (let d = rangeStart; d <= rangeEnd; d++) {
-    const wknd = isWeekend(d);
+    const wknd = isWeekend(d, holidaySet);
     const specWork = isSpecialWorkday(d, holidaySet);
     const hol = !specWork && isHoliday(d, holidaySet);
     if (!specWork && hideWeekends && wknd) continue;

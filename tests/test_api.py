@@ -861,20 +861,47 @@ def test_admin_task_types_crud_and_in_use_guard(admin_client: TestClient):
     # Create new type
     create_r = admin_client.post(
         "/api/task-types",
-        json={"name_ja": "レビュー", "name_zh": "评审", "color": "#f472b6", "sort_order": 10},
+        json={
+            "name": "Review",
+            "names": {"ja": "レビュー", "zh": "评审", "xx": "?"},
+            "color": "#f472b6",
+            "sort_order": 10,
+        },
     )
     assert create_r.status_code in (200, 201), create_r.text
     tt = create_r.json()["task_type"]
-    assert tt["name_ja"] == "レビュー"
-    assert tt["name_zh"] == "评审"
+    assert tt["name"] == "Review"
+    assert tt["names"] == {"ja": "レビュー", "zh": "评审"}  # unknown languages are dropped
+    assert "name_ja" not in tt
 
-    # Update type
+    # Update type: a field that is not sent keeps its value
     upd_r = admin_client.patch(
-        f"/api/task-types/{tt['id']}", json={"color": "#ec4899", "name_zh": "代码评审"}
+        f"/api/task-types/{tt['id']}", json={"color": "#ec4899", "names": {"zh": "代码评审"}}
     )
     assert upd_r.status_code == 200
     assert upd_r.json()["task_type"]["color"] == "#ec4899"
-    assert upd_r.json()["task_type"]["name_zh"] == "代码评审"
+    assert upd_r.json()["task_type"]["name"] == "Review"
+    assert upd_r.json()["task_type"]["names"] == {"zh": "代码评审"}
+
+    # An empty name is refused; a name alone is enough
+    assert admin_client.patch(f"/api/task-types/{tt['id']}", json={"name": "  "}).status_code == 400
+    assert admin_client.post("/api/task-types", json={"color": "#111111"}).status_code == 400
+    plain = admin_client.post("/api/task-types", json={"name": "Ops", "color": "#111111"})
+    assert plain.json()["task_type"]["names"] == {}
+    assert admin_client.delete(f"/api/task-types/{plain.json()['task_type']['id']}").status_code == 200
+
+    # Clients written for the old Japanese / Chinese pair still work
+    legacy = admin_client.post(
+        "/api/task-types", json={"name_ja": "設計", "name_zh": "设计", "color": "#222222"}
+    )
+    legacy_tt = legacy.json()["task_type"]
+    assert legacy_tt["name"] == "設計"
+    assert legacy_tt["names"] == {"ja": "設計", "zh": "设计"}
+    assert admin_client.delete(f"/api/task-types/{legacy_tt['id']}").status_code == 200
+
+    # The built-in types carry a name for each interface language
+    seeded = admin_client.get("/api/task-types").json()["task_types"][0]
+    assert seeded["names"] == {"ja": "調査", "zh": "调查", "en": "Research"}
 
     # Attach to a task -> delete rejected with 409 TYPE_IN_USE
     users, _ = _get_ids(admin_client)

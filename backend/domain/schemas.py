@@ -336,13 +336,18 @@ class BoardPatchRequest(BaseModel):
 
 
 class TaskTypeCreateRequest(BaseModel):
-    name_ja: str
-    name_zh: str
+    name: str | None = None
+    names: dict[str, Any] | None = None  # optional per-language names: {"ja": ..., "zh": ..., "en": ...}
+    # Accepted from clients written for releases before 0.3 (mapped to `name` / `names`).
+    name_ja: str | None = None
+    name_zh: str | None = None
     color: str
     sort_order: int | None = None
 
 
 class TaskTypePatchRequest(BaseModel):
+    name: str | None = None
+    names: dict[str, Any] | None = None
     name_ja: str | None = None
     name_zh: str | None = None
     color: str | None = None
@@ -354,6 +359,7 @@ class HolidaysUpdateRequest(BaseModel):
     statutory: Any = None
     company: Any = None
     sync_config: Any = None
+    work_week: Any = None  # worked weekdays, 0 = Monday ... 6 = Sunday
 
 
 class GoogleHolidaysSyncRequest(BaseModel):

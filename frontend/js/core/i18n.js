@@ -19,7 +19,7 @@ const WEEKDAYS = {
 
 const DICT = {
   ja: {
-    appTitle: 'WBS ガントカンバン',
+    appTitle: 'WBS ガント',
     // Auth
     username: 'ユーザー名',
     password: 'パスワード',
@@ -318,14 +318,16 @@ const DICT = {
     userDeleted: 'ユーザーを削除しました',
     confirmDeleteUser: 'ユーザー「{name}」を削除しますか？',
     // Admin Task Types
-    colNameJa: '日本語名',
-    colNameZh: '中国語名',
+    colTypeName: '名称',
+    colTypeNames: '言語別の表示名',
     colSortOrder: '表示順',
     typeCreated: 'タスク種別を追加しました',
     typeUpdated: 'タスク種別を更新しました',
     typeDeleted: 'タスク種別を削除しました',
     confirmDeleteType: 'タスク種別「{name}」を削除しますか？',
     // Admin Holidays
+    workWeekLabel: '稼働する曜日',
+    workWeekEmpty: '稼働する曜日を1つ以上選んでください',
     holidaysStatutory: '法定祝日',
     holidaysCompany: '会社休日・特別出勤',
     holidayNamePlaceholder: '名称（例: 年末休暇 / リリース出勤）',
@@ -404,7 +406,7 @@ const DICT = {
     nameRequired: '名前を入力してください',
   },
   zh: {
-    appTitle: 'WBS 甘特看板',
+    appTitle: 'WBS 甘特图',
     // Auth
     username: '用户名',
     password: '密码',
@@ -703,14 +705,16 @@ const DICT = {
     userDeleted: '已删除用户',
     confirmDeleteUser: '确定要删除用户「{name}」吗？',
     // Admin Task Types
-    colNameJa: '日文名',
-    colNameZh: '中文名',
+    colTypeName: '名称',
+    colTypeNames: '各语言显示名',
     colSortOrder: '排序',
     typeCreated: '已新增任务类型',
     typeUpdated: '已更新任务类型',
     typeDeleted: '已删除任务类型',
     confirmDeleteType: '确定要删除任务类型「{name}」吗？',
     // Admin Holidays
+    workWeekLabel: '每周工作日',
+    workWeekEmpty: '至少选择一个工作日',
     holidaysStatutory: '法定节假日',
     holidaysCompany: '公司休假・特别出勤',
     holidayNamePlaceholder: '名称（例：年末休暇 / 发布特别出勤）',
@@ -963,8 +967,12 @@ export function formatMonthLabel(month) {
 
 export function getTypeName(typeObj) {
   if (!typeObj) return '';
-  // Task types store a Japanese and a Chinese name; English falls back to the Japanese one.
-  return currentLang === 'zh' ? (typeObj.name_zh || typeObj.name_ja) : (typeObj.name_ja || typeObj.name_zh);
+  // A type has one name plus optional names per language; the plain name covers the rest.
+  const named = typeObj.names?.[currentLang] || typeObj.name;
+  if (named) return named;
+  // Snapshots saved before 0.3 still hold the old Japanese / Chinese pair.
+  const legacy = currentLang === 'zh' ? [typeObj.name_zh, typeObj.name_ja] : [typeObj.name_ja, typeObj.name_zh];
+  return legacy[0] || legacy[1] || '';
 }
 
 export function getStatusInfo(status) {

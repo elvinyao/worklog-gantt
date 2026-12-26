@@ -41,7 +41,7 @@ SQLite 共 12 张表（`backend/core/db.py`）。
 | `boards` | `id`, `name`, `rev`, `sort_order`, `archived_at` | 看板；`rev` 是该看板的乐观并发版本号；id 1 是默认看板 |
 | `users` | `username`, `display_name`, `role ∈ {admin,user}`, `color`, `chat_handle` | 本地账号 |
 | `sessions` | `token`, `user_id`, `expires_at` | 服务器端会话；备份时清空 |
-| `task_types` | `name_ja`, `name_zh`, `color`, `sort_order` | 类型名按语言分列 |
+| `task_types` | `name`, `names_json`, `color`, `sort_order` | 一个名称 + 可选的各语言显示名 |
 | `tasks` | `id`(UUID), `kind ∈ {group,task}`, `parent_id`, `owner_id`, `type_id`, `status ∈ {todo,in_progress,done}`, `progress 0–100`, `is_milestone`, `start_date`, `duration_days ≥ 1`, `row_index`, `lane_index`, `lanes`, `archived_at`, `archive_batch_id`, `recurring_rule_id`, `occurrence_date`, `reminder_enabled`, `reminder_note`, `custom_fields_json` | 看板核心 |
 | `snapshots` | `snapshot_date`, `kind`(manual / daily / pre_restore), `payload_json` | 整板快照 |
 | `recurring_rules` | `cron_expr`, `horizon_days`, `parent_id`, `owner_id`, `enabled` | 5 段 cron |
@@ -126,10 +126,10 @@ API 分组（均在 `/api` 下）：
 
 ### 6.4 去掉只适合单一团队的硬编码（`I`）
 
-- **语言**：增加英文，三语 key 完全对齐。任务类型名从 `name_ja` / `name_zh` 两列改为不绑定语言的结构。
+- **语言**：增加英文，三语 key 完全对齐。任务类型名从 `name_ja` / `name_zh` 两列改为不绑定语言的结构（已实现：`name` + `names`）。
 - **假日**：假日来源改为「任意国家/地区的 iCal 源 + CSV」，日本作为预置项之一。法定假日分类过滤规则可配置。
 - **通知**：在现有插件注册表上增加 Slack、Teams、通用 Webhook、SMTP 邮件；摘要格式按插件能力降级（不支持表格的渠道输出列表）。
-- **工作周**：每周工作日可配置（默认周一到周五）。
+- **工作周**：每周工作日可配置（默认周一到周五）。已实现：`holidays.json` 的 `work_week`（0 = 周一 … 6 = 周日），`WorkingCalendar.work_week` 与前端 `makeCalendarSet(..., workWeek)` 同步。
 
 ### 6.5 多看板（`B`）
 

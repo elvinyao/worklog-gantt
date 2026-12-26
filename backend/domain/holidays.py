@@ -20,7 +20,7 @@ from backend.core.config import MAX_ICAL_BYTES, get_holidays_path, now_iso_in_tz
 from backend.core.errors import AppError
 from backend.core.netguard import NO_REDIRECT_OPENER, check_outbound_url, is_valid_http_url
 from backend.domain.jp_holidays import DEFAULT_COMPANY_HOLIDAYS, JP_STATUTORY_HOLIDAYS
-from backend.domain.scheduler import WorkingCalendar
+from backend.domain.scheduler import DEFAULT_WORK_WEEK, WorkingCalendar
 
 VALID_STATUTORY_SOURCES = ("google", "csv", "builtin")
 VALID_COMPANY_TYPES = ("holiday", "workday")
@@ -290,12 +290,32 @@ def validate_sync_config(
     return merged
 
 
+def validate_work_week(raw: Any, error_code: str = "INVALID_HOLIDAYS") -> list[int]:
+    """Worked weekdays as sorted `date.weekday()` numbers (0 = Monday ... 6 = Sunday).
+
+    `None` means the default Monday-to-Friday week. At least one day must be worked, or no task
+    could ever be scheduled.
+    """
+    if raw is None:
+        return sorted(DEFAULT_WORK_WEEK)
+    if not isinstance(raw, list) or not raw:
+        raise AppError(400, error_code, "work_week must be a non-empty list of weekdays (0 = Monday)")
+    days: set[int] = set()
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, int) or not 0 <= item <= 6:
+            raise AppError(400, error_code, "work_week entries must be integers from 0 (Mon) to 6 (Sun)")
+        days.add(item)
+    return sorted(days)
+
+
 def build_holidays_response(
     statutory: list[dict[str, Any]],
     company: list[dict[str, str]],
     sync_config: dict[str, Any] | None = None,
+    work_week: list[int] | None = None,
 ) -> dict[str, Any]:
     sc = validate_sync_config(sync_config)
+    week = validate_work_week(work_week)
     workday_dates: set[str] = set()
     workday_names: dict[str, str] = {}
     for entry in company:
@@ -327,6 +347,7 @@ def build_holidays_response(
         "holiday_names": names,
         "special_workdays": sorted(workday_dates),
         "special_workday_names": workday_names,
+        "work_week": week,
         "statutory": [dict(x) for x in statutory],
         "company": [dict(x) for x in company],
         "sync_config": _copy_sync_config(sc),
@@ -348,7 +369,9 @@ def parse_raw_holidays_file(raw: Any) -> dict[str, Any]:
         statutory = validate_holiday_entries(raw.get("statutory", []))
         company = validate_company_entries(raw.get("company", []))
         sync_config = validate_sync_config(raw.get("sync_config"))
-        return build_holidays_response(statutory, company, sync_config)
+        return build_holidays_response(
+            statutory, company, sync_config, validate_work_week(raw.get("work_week"))
+        )
     raise AppError(
         400,
         "INVALID_HOLIDAYS",
@@ -379,6 +402,7 @@ def _clone_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "holiday_names": dict(payload["holiday_names"]),
         "special_workdays": list(payload["special_workdays"]),
         "special_workday_names": dict(payload["special_workday_names"]),
+        "work_week": list(payload["work_week"]),
         "statutory": [dict(x) for x in payload["statutory"]],
         "company": [dict(x) for x in payload["company"]],
         "sync_config": _copy_sync_config(sc),
@@ -439,6 +463,7 @@ def load_working_calendar(path: Path | None = None) -> WorkingCalendar:
     return WorkingCalendar(
         holidays=frozenset(data["holidays"]),
         workdays=frozenset(data["special_workdays"]),
+        work_week=frozenset(data["work_week"]),
     )
 
 
@@ -460,27 +485,35 @@ def save_holidays_structured(
     path: Path | None = None,
     *,
     sync_config: Any = None,
+    work_week: Any = None,
 ) -> dict[str, Any]:
+    """Write the structured holidays file; `sync_config` / `work_week` left out keep their value."""
     statutory = validate_holiday_entries(statutory_raw)
     company = validate_company_entries(company_raw)
     target = path or get_holidays_path()
 
     existing_sc: dict[str, Any] = dict(DEFAULT_SYNC_CONFIG)
+    existing_week: list[int] | None = None
     if target.exists():
         with contextlib.suppress(Exception):
             raw_existing = json.loads(target.read_text(encoding="utf-8"))
             if isinstance(raw_existing, dict) and isinstance(raw_existing.get("sync_config"), dict):
                 existing_sc = validate_sync_config(raw_existing["sync_config"])
+            if isinstance(raw_existing, dict) and raw_existing.get("work_week") is not None:
+                existing_week = validate_work_week(raw_existing["work_week"])
 
     resolved_sc = (
         validate_sync_config(sync_config, base=existing_sc) if sync_config is not None else existing_sc
     )
-    payload = build_holidays_response(statutory, company, resolved_sc)
-    disk_obj = {
+    resolved_week = validate_work_week(work_week) if work_week is not None else existing_week
+    payload = build_holidays_response(statutory, company, resolved_sc, resolved_week)
+    disk_obj: dict[str, Any] = {
         "sync_config": payload["sync_config"],
         "statutory": statutory,
         "company": company,
     }
+    if payload["work_week"] != sorted(DEFAULT_WORK_WEEK):
+        disk_obj["work_week"] = payload["work_week"]
     with _LOCK:
         _atomic_write_json(target, disk_obj)
         st = target.stat()

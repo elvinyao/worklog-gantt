@@ -34,8 +34,10 @@ from backend.core.db import (
     get_board_rev,
     get_connection,
     mark_db_uninitialized,
+    merge_type_naming,
     row_to_audit_log,
     row_to_notification_channel,
+    row_to_task_type,
     run_migrations,
     sync_parent_progress,
 )
@@ -305,14 +307,14 @@ def export_full_json() -> dict[str, Any]:
         task_types = [
             {
                 "id": int(r["id"]),
-                "name_ja": r["name_ja"],
-                "name_zh": r["name_zh"],
+                "name": r["name"],
+                "names": row_to_task_type(r)["names"],
                 "color": r["color"],
                 "sort_order": int(r["sort_order"]),
             }
             for r in conn.execute(
                 """
-                SELECT id, name_ja, name_zh, color, sort_order
+                SELECT id, name, names_json, color, sort_order
                 FROM task_types
                 ORDER BY sort_order ASC, id ASC
                 """
@@ -445,6 +447,7 @@ def export_full_json() -> dict[str, Any]:
             "sync_config": hol_data["sync_config"],
             "statutory": hol_data["statutory"],
             "company": hol_data["company"],
+            "work_week": hol_data["work_week"],
         },
     }
 
@@ -603,9 +606,14 @@ def _validate_json_backup(
     for tt in task_types:
         if not isinstance(tt, dict):
             raise AppError(400, "INVALID_BACKUP", "Invalid task_type entry in backup")
-        for req in ("id", "name_ja", "name_zh", "color", "sort_order"):
+        for req in ("id", "color", "sort_order"):
             if req not in tt or tt[req] is None:
                 raise AppError(400, "INVALID_BACKUP", f"TaskType missing field: {req}")
+        # v3 carries `name` (+ optional `names`); v1 / v2 carry `name_ja` and `name_zh`.
+        if "names" in tt and tt["names"] is not None and not isinstance(tt["names"], dict):
+            raise AppError(400, "INVALID_BACKUP", "TaskType names must be an object")
+        if not merge_type_naming(tt.get("name"), tt.get("names"), tt.get("name_ja"), tt.get("name_zh"))[0]:
+            raise AppError(400, "INVALID_BACKUP", "TaskType missing field: name")
 
     tasks = payload["tasks"]
     for t in tasks:
@@ -852,15 +860,18 @@ def restore_json_payload(
                     )
 
                 for tt in task_types:
+                    tt_name, tt_names = merge_type_naming(
+                        tt.get("name"), tt.get("names"), tt.get("name_ja"), tt.get("name_zh")
+                    )
                     conn.execute(
                         """
-                        INSERT INTO task_types (id, name_ja, name_zh, color, sort_order)
+                        INSERT INTO task_types (id, name, names_json, color, sort_order)
                         VALUES (?, ?, ?, ?, ?)
                         """,
                         (
                             int(tt["id"]),
-                            str(tt["name_ja"]),
-                            str(tt["name_zh"]),
+                            tt_name,
+                            json.dumps(tt_names, ensure_ascii=False),
                             str(tt["color"]),
                             int(tt["sort_order"]),
                         ),
@@ -1113,12 +1124,14 @@ def restore_json_payload(
             or any(bool(c.get("name")) or c.get("type") == "workday" for c in hol_parsed["company"])
             or bool(hol_parsed["sync_config"].get("google_extra_observances"))
             or bool(hol_parsed["sync_config"].get("last_synced_at"))
+            or hol_parsed["work_week"] != [0, 1, 2, 3, 4]
         )
         if has_structured_meta:
             save_holidays_structured(
                 hol_parsed["statutory"],
                 hol_parsed["company"],
                 sync_config=hol_parsed["sync_config"],
+                work_week=hol_parsed["work_week"],
             )
         else:
             save_holidays(hol_parsed["holidays"])

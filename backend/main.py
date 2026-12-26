@@ -139,7 +139,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
                 await task
 
 
-app = FastAPI(title="WBS Gantt Kanban", lifespan=lifespan)
+app = FastAPI(title="WBS Gantt", lifespan=lifespan)
 
 _CSP_HEADER = (
     "default-src 'self'; "

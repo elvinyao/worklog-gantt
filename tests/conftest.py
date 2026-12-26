@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for WBS Gantt Kanban test suite."""
+"""Shared pytest fixtures for WBS Gantt test suite."""
 
 from __future__ import annotations
 

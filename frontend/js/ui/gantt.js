@@ -1591,6 +1591,7 @@ export class GanttView {
       holidays: board.holidays || [],
       holiday_names: board.holiday_names || {},
       special_workdays: board.special_workdays || [],
+      work_week: board.work_week || null,
       special_workday_names: board.special_workday_names || {},
       conflicts: board.conflicts || {
         out_of_bounds: [],
@@ -1601,7 +1602,8 @@ export class GanttView {
     };
     this.holidaySet = makeCalendarSet(
       this.board.holidays,
-      this.board.special_workdays
+      this.board.special_workdays,
+      this.board.work_week
     );
     this.holidayNames = this.board.holiday_names || {};
     this.specialWorkdayNames = this.board.special_workday_names || {};

@@ -21,6 +21,7 @@ from backend.core.db import (
     fetch_all_task_types,
     fetch_all_users,
     get_connection,
+    merge_type_naming,
     record_audit_log,
     row_to_audit_log,
     row_to_task_type,
@@ -249,10 +250,9 @@ def create_task_type(
     body: TaskTypeCreateRequest,
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
-    name_ja = body.name_ja.strip()
-    name_zh = body.name_zh.strip()
-    if not name_ja or not name_zh:
-        raise AppError(400, "INVALID_INPUT", "name_ja and name_zh are required")
+    name, names = merge_type_naming(body.name, body.names, body.name_ja, body.name_zh)
+    if not name:
+        raise AppError(400, "INVALID_INPUT", "name is required")
     color = validate_hex_color(body.color)
 
     with DB_LOCK, get_connection() as conn:
@@ -263,8 +263,8 @@ def create_task_type(
             sort_order = int(body.sort_order)
 
         cur = conn.execute(
-            "INSERT INTO task_types (name_ja, name_zh, color, sort_order) VALUES (?, ?, ?, ?)",
-            (name_ja, name_zh, color, sort_order),
+            "INSERT INTO task_types (name, names_json, color, sort_order) VALUES (?, ?, ?, ?)",
+            (name, json.dumps(names, ensure_ascii=False), color, sort_order),
         )
         assert cur.lastrowid is not None
         tid = int(cur.lastrowid)
@@ -274,11 +274,11 @@ def create_task_type(
             request,
             "create_task_type",
             target_id=str(tid),
-            target_name=f"{name_ja} / {name_zh}",
+            target_name=name,
         )
         conn.commit()
         row = conn.execute(
-            "SELECT id, name_ja, name_zh, color, sort_order FROM task_types WHERE id = ?",
+            "SELECT id, name, names_json, color, sort_order FROM task_types WHERE id = ?",
             (tid,),
         ).fetchone()
         return {"task_type": row_to_task_type(row)}
@@ -294,23 +294,23 @@ def patch_task_type(
     fields = body.model_fields_set
     with DB_LOCK, get_connection() as conn:
         row = conn.execute(
-            "SELECT id, name_ja, name_zh, color, sort_order FROM task_types WHERE id = ?",
+            "SELECT id, name, names_json, color, sort_order FROM task_types WHERE id = ?",
             (type_id,),
         ).fetchone()
         if row is None:
             raise AppError(404, "NOT_FOUND", f"Task type {type_id} not found")
 
-        name_ja = row["name_ja"]
-        if "name_ja" in fields and body.name_ja is not None:
-            name_ja = body.name_ja.strip()
-            if not name_ja:
-                raise AppError(400, "INVALID_INPUT", "name_ja cannot be empty")
-
-        name_zh = row["name_zh"]
-        if "name_zh" in fields and body.name_zh is not None:
-            name_zh = body.name_zh.strip()
-            if not name_zh:
-                raise AppError(400, "INVALID_INPUT", "name_zh cannot be empty")
+        current = row_to_task_type(row)
+        name, names = merge_type_naming(
+            body.name if "name" in fields else None,
+            body.names if "names" in fields else None,
+            body.name_ja if "name_ja" in fields else None,
+            body.name_zh if "name_zh" in fields else None,
+            base_name=current["name"],
+            base_names=current["names"],
+        )
+        if not name:
+            raise AppError(400, "INVALID_INPUT", "name cannot be empty")
 
         color = row["color"]
         if "color" in fields and body.color is not None:
@@ -321,8 +321,8 @@ def patch_task_type(
             sort_order = int(body.sort_order)
 
         conn.execute(
-            "UPDATE task_types SET name_ja = ?, name_zh = ?, color = ?, sort_order = ? WHERE id = ?",
-            (name_ja, name_zh, color, sort_order, type_id),
+            "UPDATE task_types SET name = ?, names_json = ?, color = ?, sort_order = ? WHERE id = ?",
+            (name, json.dumps(names, ensure_ascii=False), color, sort_order, type_id),
         )
         record_audit_log(
             conn,
@@ -330,11 +330,11 @@ def patch_task_type(
             request,
             "update_task_type",
             target_id=str(type_id),
-            target_name=f"{name_ja} / {name_zh}",
+            target_name=name,
         )
         conn.commit()
         updated = conn.execute(
-            "SELECT id, name_ja, name_zh, color, sort_order FROM task_types WHERE id = ?",
+            "SELECT id, name, names_json, color, sort_order FROM task_types WHERE id = ?",
             (type_id,),
         ).fetchone()
         return {"task_type": row_to_task_type(updated)}
@@ -348,7 +348,7 @@ def delete_task_type(
 ) -> dict[str, bool]:
     with DB_LOCK, get_connection() as conn:
         row = conn.execute(
-            "SELECT id, name_ja, name_zh FROM task_types WHERE id = ?",
+            "SELECT id, name FROM task_types WHERE id = ?",
             (type_id,),
         ).fetchone()
         if row is None:
@@ -366,7 +366,7 @@ def delete_task_type(
             request,
             "delete_task_type",
             target_id=str(type_id),
-            target_name=f"{row['name_ja']} / {row['name_zh']}",
+            target_name=row["name"],
         )
         conn.commit()
         return {"ok": True}
@@ -386,12 +386,13 @@ def update_holidays(
     admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     fields = body.model_fields_set
-    if "statutory" in fields or "company" in fields or "sync_config" in fields:
+    if fields & {"statutory", "company", "sync_config", "work_week"}:
         current = load_holidays_data()
         statutory = body.statutory if "statutory" in fields else current["statutory"]
         company = body.company if "company" in fields else current["company"]
         sync_config = body.sync_config if "sync_config" in fields else current["sync_config"]
-        result = save_holidays_structured(statutory, company, sync_config=sync_config)
+        work_week = body.work_week if "work_week" in fields else current["work_week"]
+        result = save_holidays_structured(statutory, company, sync_config=sync_config, work_week=work_week)
     elif "holidays" in fields:
         save_holidays(body.holidays)
         result = load_holidays_data()

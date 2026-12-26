@@ -159,6 +159,7 @@ def get_board(
     cal = WorkingCalendar(
         holidays=frozenset(hol_data["holidays"]),
         workdays=frozenset(hol_data["special_workdays"]),
+        work_week=frozenset(hol_data["work_week"]),
     )
     conflicts = detect_board_conflicts(tasks, cal)
     resp: dict[str, Any] = {
@@ -169,6 +170,7 @@ def get_board(
         "holiday_names": hol_data["holiday_names"],
         "special_workdays": hol_data["special_workdays"],
         "special_workday_names": hol_data["special_workday_names"],
+        "work_week": hol_data["work_week"],
         "statutory": hol_data["statutory"],
         "company": hol_data["company"],
         "sync_config": hol_data["sync_config"],
@@ -985,6 +987,7 @@ def create_snapshot(
             "holidays": hol_data["holidays"],
             "holiday_names": hol_data["holiday_names"],
             "special_workdays": hol_data["special_workdays"],
+            "work_week": hol_data["work_week"],
             "special_workday_names": hol_data["special_workday_names"],
         }
         cur = conn.execute(
@@ -1164,6 +1167,7 @@ def restore_snapshot(
             "holidays": hol_data["holidays"],
             "holiday_names": hol_data["holiday_names"],
             "special_workdays": hol_data["special_workdays"],
+            "work_week": hol_data["work_week"],
             "special_workday_names": hol_data["special_workday_names"],
         }
         pre_cur = conn.execute(

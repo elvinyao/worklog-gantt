@@ -296,6 +296,8 @@ export const api = {
     if (syncConfig !== undefined) body.sync_config = syncConfig;
     return request('/api/holidays', { method: 'PUT', body });
   },
+  // days: worked weekdays, 0 = Monday ... 6 = Sunday
+  saveWorkWeek: (days) => request('/api/holidays', { method: 'PUT', body: { work_week: days } }),
   saveHolidays: (holidays) =>
     request('/api/holidays', { method: 'PUT', body: { holidays } }),
   importHolidaysCsv: (file, target = 'statutory') => {

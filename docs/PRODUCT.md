@@ -2,7 +2,7 @@
 
 ## Purpose & Target Users
 
-`worklog-gantt` is a self-hosted WBS Gantt & Kanban board built for a **small engineering team (roughly 3–10 people)** to plan parent/child tasks, track schedules against Japanese/company holidays, export clean Confluence/plain-text progress reports, and receive concise Mattermost daily digests.
+`worklog-gantt` is a self-hosted WBS Gantt board built for a **small engineering team (roughly 3–10 people)** to plan parent/child tasks, track schedules against Japanese/company holidays, export clean Confluence/plain-text progress reports, and receive concise Mattermost daily digests.
 
 ## Core Principles
 

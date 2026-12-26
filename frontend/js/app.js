@@ -443,6 +443,7 @@ function getEffectiveBoard() {
       holidays: state.activeSnapshot.payload.holidays || [],
       holiday_names: state.activeSnapshot.payload.holiday_names || {},
       special_workdays: state.activeSnapshot.payload.special_workdays || [],
+      work_week: state.activeSnapshot.payload.work_week || null,
       special_workday_names:
         state.activeSnapshot.payload.special_workday_names || {},
       conflicts: { out_of_bounds: [], overflowing_groups: [], overlaps: [] },
@@ -970,6 +971,7 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
       holidays: boardRes.holidays || [],
       holiday_names: boardRes.holiday_names || {},
       special_workdays: boardRes.special_workdays || [],
+      work_week: boardRes.work_week || null,
       special_workday_names: boardRes.special_workday_names || {},
       conflicts: boardRes.conflicts || {
         out_of_bounds: [],
@@ -1945,7 +1947,8 @@ async function handleKeyboardSchedule(action) {
   const origTasks = state.board.tasks;
   const holidaySet = makeCalendarSet(
     state.board.holidays,
-    state.board.special_workdays
+    state.board.special_workdays,
+    state.board.work_week
   );
 
   let res = computeKeyboardMove(origTasks, holidaySet, taskId, action);

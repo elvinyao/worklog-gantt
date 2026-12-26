@@ -651,6 +651,38 @@ test('api.js preserves currentBoardRev on 409 BOARD_CONFLICT and maps 413/429 er
   }
 });
 
+test('a configured working week decides which weekdays are worked, hidden and counted', async () => {
+  const { buildVisibleDays, endIso, isWeekend, isWorkingDay, makeCalendarSet, normalizeWorkWeek, parseIsoDay } =
+    await import('../frontend/js/core/calendar.js');
+
+  // default: Monday to Friday (2026-12-26 is a Saturday)
+  const std = makeCalendarSet([], []);
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-25'), std), true);
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-26'), std), false);
+  assert.equal(isWeekend(parseIsoDay('2026-12-26')), true, 'no calendar given: Saturday and Sunday');
+
+  // Sunday to Thursday week: Friday and Saturday are off, Sunday is worked
+  const sunThu = makeCalendarSet(['2026-12-28'], ['2026-12-26'], [6, 0, 1, 2, 3]);
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-25'), sunThu), false, 'Friday is off');
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-27'), sunThu), true, 'Sunday is worked');
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-28'), sunThu), false, 'a holiday still wins');
+  assert.equal(isWorkingDay(parseIsoDay('2026-12-26'), sunThu), true, 'a special workday still wins');
+  // 3 working days from Thu 24: Thu 24, Sat 26 (special), Sun 27
+  assert.equal(endIso('2026-12-24', 3, sunThu), '2026-12-27');
+
+  // "hide weekends" hides the weekdays that are not worked
+  const vis = buildVisibleDays(parseIsoDay('2026-12-24'), parseIsoDay('2026-12-27'), {
+    hideWeekends: true,
+    hideHolidays: false,
+    holidaySet: sunThu,
+  }).map((d) => d.iso);
+  assert.deepEqual(vis, ['2026-12-24', '2026-12-26', '2026-12-27']);
+
+  assert.deepEqual(normalizeWorkWeek([3, 3, 0, 9, '1']), [0, 3]);
+  assert.deepEqual(normalizeWorkWeek([]), [0, 1, 2, 3, 4]);
+  assert.deepEqual(normalizeWorkWeek(null), [0, 1, 2, 3, 4]);
+});
+
 test('makeCalendarSet supports special workdays overriding weekends and holidays in scheduling, visibility, and reports', async () => {
   const {
     buildVisibleDays,
@@ -1267,8 +1299,13 @@ test('i18n: language switch drives t(), date headers and the html lang attribute
     assert.equal(i18n.formatDays(3), '3d');
     assert.equal(i18n.getHtmlLang(), 'en');
     assert.equal(i18n.translateError({ error_code: 'RATE_LIMITED' }), 'Too many attempts. Wait a moment and try again');
-    // task types only store ja/zh names: English shows the Japanese one rather than nothing
+    // a type shows the name for the viewer's language, else its plain name
+    assert.equal(i18n.getTypeName({ name: '調査', names: { ja: '調査', zh: '调查', en: 'Research' } }), 'Research');
+    assert.equal(i18n.getTypeName({ name: '調査', names: { zh: '调查' } }), '調査');
+    assert.equal(i18n.getTypeName({ name: 'Ops' }), 'Ops');
+    // a snapshot saved by an older release
     assert.equal(i18n.getTypeName({ name_ja: '調査', name_zh: '调查' }), '調査');
+    assert.equal(i18n.getTypeName(null), '');
 
     i18n.setLang('zh');
     assert.equal(i18n.formatMonthHeader(2026, 12), '2026年12月');
