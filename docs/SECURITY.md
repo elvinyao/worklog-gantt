@@ -22,6 +22,7 @@
    - Always scrub the `sessions` table from every SQLite backup (`scrub_sessions=True`) so exported/rolling `.db` files never leak active tokens.
 3. **SSRF, Uploads & Injection Defense**:
    - Every address an administrator can make the server fetch (notification webhooks, a custom holiday iCal feed) goes through `backend/core/netguard.py`: loopback, link-local (cloud metadata), unspecified and multicast targets and HTTP redirects are refused by default (`ALLOW_PRIVATE_WEBHOOKS=false`). RFC 1918 intranet addresses are **allowed**, because an intranet Mattermost or calendar server is the normal deployment.
+   - Known limit: the guard resolves a host name once and the HTTP client resolves it again, so a host that changes its DNS answer between the two (DNS rebinding) is not caught. Only administrators can set these addresses.
    - A custom holiday feed address may contain a private calendar token: it is returned to administrators only (`redact_sync_config_for`).
    - Enforce strict CSP (`script-src 'self'`), escape HTML/Markdown/Confluence Wiki output, and sanitize link URLs (`http:` / `https:` only).
    - Enforce bounded chunked upload/fetch limits (`MAX_DB_UPLOAD_BYTES`, `MAX_JSON_UPLOAD_BYTES`, `MAX_CSV_UPLOAD_BYTES`, `MAX_ICAL_BYTES` -> `413` / `502`).

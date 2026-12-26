@@ -177,3 +177,73 @@ def test_undo_never_touches_archived_tasks(admin_client: TestClient):
     ok = _put_state(admin_client, archived["tasks"], archived["board_rev"])
     assert ok.status_code == 200
     assert ok.json()["archived_count"] == before["archived_count"] + 1
+
+
+def test_undo_refuses_to_remove_a_group_that_has_archived_children(admin_client: TestClient):
+    board = _board(admin_client)
+    child = next(t for t in board["tasks"] if t["parent_id"] is not None)
+    archived = admin_client.post(f"/api/tasks/{child['id']}/archive").json()
+
+    # dropping the parent would cascade to the archived child: refused, nothing deleted
+    without_group = [
+        t for t in archived["tasks"] if t["id"] != child["parent_id"] and t["parent_id"] != child["parent_id"]
+    ]
+    resp = _put_state(admin_client, without_group, archived["board_rev"])
+    assert_error_code(resp, "UNDO_UNAVAILABLE", 409)
+    after = _board(admin_client)
+    assert after["archived_count"] == archived["archived_count"]
+    assert any(t["id"] == child["parent_id"] for t in after["tasks"])
+
+
+def test_undo_of_a_deleted_recurring_occurrence_keeps_its_series_link(admin_client: TestClient):
+    board = _board(admin_client)
+    admin_id = next(u["id"] for u in board["users"] if u["username"] == "admin")
+    created = admin_client.post(
+        "/api/recurring",
+        json={
+            "name": "Weekly prep",
+            "owner_id": admin_id,
+            "duration_days": 1,
+            "cron_expr": "0 9 * * 1",
+            "horizon_days": 21,
+            "enabled": True,
+        },
+    )
+    assert created.status_code == 200, created.text
+    rule_id = created.json()["rule"]["id"]
+    victim = created.json()["created_tasks"][0]
+
+    before = _board(admin_client)
+    deleted = admin_client.delete(f"/api/tasks/{victim['id']}", params={"expected_rev": before["board_rev"]})
+    assert deleted.status_code == 200, deleted.text
+    rev = _board(admin_client)["board_rev"]
+
+    undone = _put_state(admin_client, before["tasks"], rev)
+    assert undone.status_code == 200, undone.text
+    restored = next(t for t in undone.json()["tasks"] if t["id"] == victim["id"])
+    assert restored["recurring_rule_id"] == rule_id
+    assert restored["occurrence_date"] == victim["occurrence_date"]
+
+    # the series recognises its occurrence again: materializing adds no second copy
+    assert admin_client.post("/api/recurring/materialize").status_code == 200
+    same_day = [
+        t
+        for t in _board(admin_client)["tasks"]
+        if t.get("recurring_rule_id") == rule_id and t.get("occurrence_date") == victim["occurrence_date"]
+    ]
+    assert [t["id"] for t in same_day] == [victim["id"]]
+
+
+def test_json_restore_never_reuses_a_board_revision(admin_client: TestClient):
+    backup = admin_client.get("/api/backup/json").json()
+    leaf = next(t for t in _board(admin_client)["tasks"] if t["kind"] != "group")
+    patched = admin_client.patch(f"/api/tasks/{leaf['id']}", json={"note": "after the backup"})
+    assert patched.status_code == 200, patched.text
+    stale_rev = patched.json()["board_rev"]
+    stale_tasks = patched.json()["tasks"]
+
+    assert admin_client.post("/api/backup/restore/json", json=backup).status_code == 200
+    assert _board(admin_client)["board_rev"] > stale_rev
+
+    # a browser that still holds the pre-restore board cannot push it back with undo
+    assert_error_code(_put_state(admin_client, stale_tasks, stale_rev), "BOARD_CONFLICT", 409)

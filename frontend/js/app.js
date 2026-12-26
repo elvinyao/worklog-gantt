@@ -17,6 +17,7 @@ import {
   findActiveSavedView,
   normalizeSavedViews,
   normalizeSearchQuery,
+  resolveLayoutClass,
   removeSavedView,
   resolveTaskEditScope,
   toggleMyOpenTasksFilter,
@@ -203,8 +204,88 @@ function isAdmin() {
   return state.user?.role === 'admin';
 }
 
+// Phone widths get a read-only board: no dragging, quick add, archiving or undo.
+// The task dialog still follows the edit switch, so status and progress can be updated there.
+function isCompactViewport() {
+  return resolveLayoutClass(window.innerWidth) === 'sm';
+}
+
 function canEditBoard() {
-  return isAdmin() && state.editMode && state.activeSnapshot === null;
+  return isAdmin() && state.editMode && state.activeSnapshot === null && !isCompactViewport();
+}
+
+// Collapsible parts of the responsive shell: [toggle button id, container id, open class]
+const SHELL_TOGGLES = [
+  ['btn-header-menu', 'app-header', 'is-menu-open'],
+  ['btn-tb-more', 'toolbar-main', 'is-more-open'],
+  ['btn-qa-toggle', 'quick-add-bar', 'is-qa-open'],
+  ['btn-legend-toggle', 'legend-bar', 'is-open'],
+];
+
+function setShellToggle(btnId, open) {
+  const entry = SHELL_TOGGLES.find(([id]) => id === btnId);
+  if (!entry) return;
+  const [, hostId, cls] = entry;
+  const btn = document.getElementById(btnId);
+  const host = document.getElementById(hostId) || document.querySelector(`.${hostId}`);
+  if (!btn || !host) return;
+  host.classList.toggle(cls, open);
+  btn.setAttribute('aria-expanded', String(open));
+}
+
+function initResponsiveShell() {
+  for (const [btnId, hostId, cls] of SHELL_TOGGLES) {
+    const btn = document.getElementById(btnId);
+    const host = document.getElementById(hostId) || document.querySelector(`.${hostId}`);
+    if (!btn || !host) continue;
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = !host.classList.contains(cls);
+      setShellToggle(btnId, open);
+      if (open && btnId === 'btn-qa-toggle') document.getElementById('qa-name')?.focus();
+    });
+  }
+  // The header menu and the quick-add popover float over the page: close them on an outside click or Escape.
+  const floating = [
+    ['btn-header-menu', 'header-actions'],
+    ['btn-qa-toggle', 'quick-add-form'],
+  ];
+  document.addEventListener('click', (e) => {
+    for (const [btnId, panelId] of floating) {
+      const panel = document.getElementById(panelId);
+      if (panel && !panel.contains(e.target) && !e.target.closest?.('.combo-menu, .anchored-popover')) {
+        setShellToggle(btnId, false);
+      }
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || combo.open) return;
+    for (const [btnId, panelId] of floating) {
+      if (document.getElementById(btnId)?.getAttribute('aria-expanded') === 'true') {
+        setShellToggle(btnId, false);
+        if (document.getElementById(panelId)?.contains(document.activeElement)) {
+          document.getElementById(btnId).focus();
+        }
+        e.stopPropagation();
+      }
+    }
+  }, true);
+  // Picking a header action closes the menu (the edit switch and colour picker keep it open).
+  document.getElementById('header-actions')?.addEventListener('click', (e) => {
+    if (e.target.closest('button')) setShellToggle('btn-header-menu', false);
+  });
+  // Crossing a breakpoint changes what may be edited and which toggles exist.
+  let layout = resolveLayoutClass(window.innerWidth);
+  window.addEventListener('resize', () => {
+    const next = resolveLayoutClass(window.innerWidth);
+    if (next === layout) return;
+    layout = next;
+    for (const [btnId] of SHELL_TOGGLES) setShellToggle(btnId, false);
+    if (state.user) {
+      renderAll();
+      updateSelectionButtons();
+    }
+  });
 }
 
 function getEffectiveBoard() {
@@ -1546,7 +1627,8 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
     board,
     canEdit: editScope === 'full',
     canEditValues: editScope !== 'none',
-    isAdminUser: canEditBoard(),
+    // Not canEditBoard(): the dialog stays fully usable at phone widths, where the board is read-only.
+    isAdminUser: isAdmin() && state.editMode && state.activeSnapshot === null,
     isArchived,
     onClose: () => {
       syncTaskToUrl(null);
@@ -2326,6 +2408,7 @@ async function loadAppVersion() {
 async function bootstrap() {
   initTheme();
   initUiScale();
+  initResponsiveShell();
   applyI18nToStaticDom();
   loadAppVersion();
 

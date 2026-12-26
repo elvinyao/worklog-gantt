@@ -135,7 +135,7 @@ def _clean_task(raw: Any) -> dict[str, Any]:
 def _recurring_link(conn: sqlite3.Connection, task: dict[str, Any]) -> tuple[Any, Any]:
     """A re-created task keeps its recurring-series link only if that link is still valid and free."""
     rule_id, occurrence = task.get("recurring_rule_id"), task.get("occurrence_date")
-    if isinstance(rule_id, bool) or not isinstance(rule_id, int) or not isinstance(occurrence, str):
+    if not isinstance(rule_id, str) or not rule_id or len(rule_id) > 64 or not isinstance(occurrence, str):
         return None, None
     try:
         parse_date(occurrence)
@@ -215,6 +215,20 @@ def restore_board_state(
         validate_board(wanted, holidays)
 
         removed = [t for tid, t in current.items() if tid not in wanted_by_id]
+        # Deleting a group cascades to its children, archived ones included, and a group that
+        # stops being a group would orphan them: archived rows are outside undo.
+        for task in current.values():
+            if task["kind"] != "group":
+                continue
+            after = wanted_by_id.get(task["id"])
+            if after is not None and after["kind"] == "group":
+                continue
+            has_archived_child = conn.execute(
+                "SELECT 1 FROM tasks WHERE parent_id = ? AND archived_at IS NOT NULL LIMIT 1",
+                (task["id"],),
+            ).fetchone()
+            if has_archived_child is not None:
+                raise AppError(409, "UNDO_UNAVAILABLE", "A parent task still has archived child tasks")
         changed = 0
         for task in removed:
             if task["kind"] == "group":

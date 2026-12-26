@@ -38,6 +38,10 @@ def is_valid_http_url(url: str) -> bool:
 
 
 def is_blocked_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # ::ffff:127.0.0.1 reaches the same place as 127.0.0.1: judge the IPv4 address inside.
+    mapped = getattr(ip_obj, "ipv4_mapped", None)
+    if mapped is not None:
+        ip_obj = mapped
     return bool(ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast)
 
 

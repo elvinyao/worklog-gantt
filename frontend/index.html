@@ -141,7 +141,11 @@
         <span id="app-version" class="app-version mono" hidden></span>
       </div>
 
-      <div class="header-right">
+      <!-- Phone widths only: the legend filters sit behind "filter", the header actions open as a menu -->
+      <button id="btn-legend-toggle" type="button" class="btn btn-xs btn-secondary tb-legend-toggle" aria-expanded="false" aria-controls="legend-bar" data-i18n="filterToggleBtn">絞り込み</button>
+      <button id="btn-header-menu" type="button" class="icon-btn header-menu-btn" aria-expanded="false" aria-controls="header-actions" data-i18n-title="menuBtn" data-i18n-aria-label="menuBtn">☰</button>
+
+      <div id="header-actions" class="header-right">
         <div class="user-pill">
           <label class="my-color-wrap" data-i18n-title="myColorTooltip">
             <input id="hdr-my-color" class="color-dot-input" type="color" value="#0e9bd8" />
@@ -184,7 +188,7 @@
         </div>
       </div>
 
-      <div id="offday-filters" class="tb-group">
+      <div id="offday-filters" class="tb-group tb-secondary">
         <div class="tb-divider"></div>
         <label class="tb-check">
           <input id="chk-hide-weekends" type="checkbox" checked />
@@ -196,24 +200,27 @@
         </label>
       </div>
 
-      <div class="tb-divider"></div>
+      <div class="tb-divider tb-secondary"></div>
 
       <div class="tb-group tb-nav-group">
-        <button id="btn-nav-m3" type="button" class="btn btn-xs btn-secondary">◀ -3M</button>
-        <button id="btn-nav-m1" type="button" class="btn btn-xs btn-secondary">◀ -1M</button>
+        <button id="btn-nav-m3" type="button" class="btn btn-xs btn-secondary tb-secondary">◀ -3M</button>
+        <button id="btn-nav-m1" type="button" class="btn btn-xs btn-secondary tb-sm-secondary">◀ -1M</button>
         <button id="btn-nav-today" type="button" class="btn btn-xs btn-primary-soft" data-i18n="today">今日</button>
-        <button id="btn-nav-p1" type="button" class="btn btn-xs btn-secondary">+1M ▶</button>
-        <button id="btn-nav-p3" type="button" class="btn btn-xs btn-secondary">+3M ▶▶</button>
-        <div class="zoom-group">
+        <button id="btn-nav-p1" type="button" class="btn btn-xs btn-secondary tb-sm-secondary">+1M ▶</button>
+        <button id="btn-nav-p3" type="button" class="btn btn-xs btn-secondary tb-secondary">+3M ▶▶</button>
+        <div class="zoom-group tb-secondary">
           <button id="btn-zoom-out" type="button" class="btn btn-xs btn-secondary" data-i18n-title="zoomOut">−</button>
           <button id="btn-zoom-in" type="button" class="btn btn-xs btn-secondary" data-i18n-title="zoomIn">+</button>
           <button id="btn-zoom-fit" type="button" class="btn btn-xs btn-secondary" data-i18n-title="zoomFitAll" data-i18n-aria-label="zoomFitAll">⤢</button>
         </div>
       </div>
 
-      <div class="tb-divider"></div>
+      <!-- Below 1056px: the rest of this toolbar sits behind "more" -->
+      <button id="btn-tb-more" type="button" class="btn btn-xs btn-secondary tb-more-btn" aria-expanded="false" data-i18n-title="moreBtn" data-i18n-aria-label="moreBtn">⋯</button>
 
-      <div class="tb-group tb-history-group">
+      <div class="tb-divider tb-secondary"></div>
+
+      <div class="tb-group tb-history-group tb-secondary">
         <select
           id="sel-snapshot"
           class="form-select form-select-xs tb-snap-select"
@@ -229,13 +236,13 @@
         />
       </div>
 
-      <button id="btn-report" type="button" class="btn btn-xs btn-secondary" data-i18n="reportBtn">
+      <button id="btn-report" type="button" class="btn btn-xs btn-secondary tb-secondary" data-i18n="reportBtn">
         レポート
       </button>
 
       <button id="btn-repair" type="button" class="btn btn-xs btn-danger" hidden></button>
 
-      <div id="push-group" class="tb-group tb-push-group" hidden>
+      <div id="push-group" class="tb-group tb-push-group tb-secondary" hidden>
         <div class="tb-divider"></div>
         <input
           id="inp-push-memo"
@@ -251,6 +258,8 @@
 
     <!-- Quick-Add Bar (Admin Only) -->
     <section id="quick-add-bar" class="toolbar-quick-add" hidden>
+      <!-- Below 1056px the form opens from this button as a popover -->
+      <button id="btn-qa-toggle" type="button" class="btn btn-xs btn-primary qa-toggle-btn" aria-expanded="false" aria-controls="quick-add-form" data-i18n="qaToggleBtn">＋ 追加</button>
       <form id="quick-add-form" class="qa-form">
         <input
           id="qa-name"

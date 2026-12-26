@@ -4320,6 +4320,204 @@ select.form-select-xs {
   }
 }
 
+/* ==========================================================================
+   Responsive shell (docs/DESIGN.md): lg >= 1056px full editing, md 672–1055px
+   secondary controls behind toggles, sm < 672px read-only compact view.
+   ========================================================================== */
+.header-menu-btn,
+.tb-more-btn,
+.tb-legend-toggle,
+.qa-toggle-btn {
+  display: none;
+}
+
+@media (max-width: 1055.98px) {
+  .app-version {
+    display: none;
+  }
+  .header-right {
+    flex-wrap: nowrap;
+  }
+
+  /* Primary toolbar: scale + navigation stay, the rest opens with "more" */
+  .toolbar-main .tb-secondary {
+    display: none;
+  }
+  .toolbar-main.is-more-open .tb-secondary:not([hidden]) {
+    display: inline-flex;
+  }
+  .tb-more-btn {
+    display: inline-flex;
+    margin-left: auto;
+  }
+
+  /* Quick add: one button; the form drops down from it */
+  .toolbar-quick-add {
+    position: relative;
+    flex-wrap: nowrap;
+  }
+  .qa-toggle-btn {
+    display: inline-flex;
+  }
+  .qa-form {
+    display: none;
+  }
+  .toolbar-quick-add.is-qa-open .qa-form {
+    display: flex;
+    position: absolute;
+    top: 100%;
+    left: var(--space-8);
+    right: var(--space-8);
+    z-index: var(--z-popover);
+    padding: var(--space-10);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+  }
+  .toolbar-quick-add.is-disabled .qa-toggle-btn {
+    pointer-events: none;
+  }
+
+  /* Legend: a single row that scrolls sideways */
+  .legend-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .legend-group {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+  }
+  .legend-item {
+    white-space: nowrap;
+  }
+  .legend-tools {
+    flex-shrink: 0;
+  }
+}
+
+@media (max-width: 671.98px) {
+  /* Header: brand + menu button; the actions open as a menu */
+  .app-header {
+    position: relative;
+  }
+  .header-left {
+    flex: 1 1 auto;
+  }
+  .app-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .header-menu-btn {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+  .header-right {
+    display: none;
+  }
+  .app-header.is-menu-open .header-right {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    position: absolute;
+    top: 100%;
+    right: var(--space-8);
+    z-index: var(--z-popover);
+    min-width: 220px;
+    padding: var(--space-10);
+    gap: var(--space-8);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+  }
+  .header-right .header-divider {
+    display: none;
+  }
+
+  /* Toolbar: scale, Today, filter and "more" */
+  .toolbar-main .tb-sm-secondary {
+    display: none;
+  }
+  .toolbar-main.is-more-open .tb-sm-secondary {
+    display: inline-flex;
+  }
+  .tb-legend-toggle {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+  .toolbar-main {
+    flex-wrap: nowrap;
+  }
+  .toolbar-main.is-more-open,
+  .toolbar-main.is-more-open .tb-group {
+    flex-wrap: wrap;
+  }
+  .toolbar-main #btn-repair {
+    display: none;
+  }
+
+  /* Read-only view: no quick add, filters behind the toggle */
+  .toolbar-quick-add {
+    display: none !important;
+  }
+  .legend-bar {
+    display: none;
+  }
+  .legend-bar.is-open {
+    display: flex;
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+  .legend-bar.is-open .legend-group {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+  }
+
+  /* Left table: task column only, so the chart keeps more than half the screen */
+  .lt-head-wrap,
+  .lt-body-wrap {
+    width: 42vw;
+  }
+  .lt-head,
+  .lt-body {
+    width: 100%;
+  }
+  .lt-col-owner,
+  .lt-col-days,
+  .lt-col-resizer,
+  .lt-drag-grip,
+  #WR-splitter {
+    display: none;
+  }
+}
+
+/* Touch screens: every control is at least 44px tall; mouse density is unchanged */
+@media (pointer: coarse) {
+  :root,
+  :root[data-ui-scale] {
+    --ctrl-h-xxs: 44px;
+    --ctrl-h-xs: 44px;
+    --ctrl-h-sm: 44px;
+    --ctrl-h-md: 44px;
+    --scale-btn-h: 44px;
+    --icon-btn-sm: 44px;
+  }
+  .btn,
+  .icon-btn,
+  .scale-btn,
+  .lang-btn {
+    min-width: 44px;
+  }
+  .legend-filter-btn,
+  .tb-check,
+  .edit-mode-toggle {
+    min-height: 44px;
+  }
+}
+
 /* Keyboard focus: one consistent ring; controls with their own focus treatment override it */
 :where(button, a, select, summary, [role="button"], [tabindex]):focus-visible {
   outline: 2px solid var(--accent);

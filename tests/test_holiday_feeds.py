@@ -154,6 +154,7 @@ def test_custom_feed_cannot_reach_internal_targets(admin_client: TestClient, fet
         "http://localhost/h.ics",
         "http://169.254.169.254/latest/meta-data/",
         "http://[::1]/h.ics",
+        "http://[::ffff:127.0.0.1]/h.ics",
         "http://metadata.google.internal/computeMetadata/v1/",
     ):
         resp = admin_client.post("/api/holidays/sync", json={"ical_preset": "custom", "ical_url": target})
@@ -213,3 +214,43 @@ def test_holidays_file_written_before_feeds_were_configurable_still_loads(
     assert sc["ical_preset"] == "JP"
     assert sc["google_extra_observances"] == ["大晦日"]
     assert "祝日" in sc["public_categories"]
+
+
+def test_live_fetch_checks_where_the_feed_host_resolves_and_refuses_redirects(
+    admin_client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    """With the real urlopen in place the guard resolves the host name before anything is fetched."""
+    import socket
+    import urllib.error
+    import urllib.request
+
+    import backend.core.netguard as netguard
+
+    resolved: list[str] = []
+
+    def _resolve_to_loopback(host, port, *_args, **_kwargs):
+        resolved.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+    monkeypatch.setattr(netguard.socket, "getaddrinfo", _resolve_to_loopback)
+    resp = admin_client.post(
+        "/api/holidays/sync",
+        json={"ical_preset": "custom", "ical_url": "https://calendar.example.test/h.ics"},
+    )
+    assert_error_code(resp, "INVALID_HOLIDAYS", 400)
+    assert resolved == ["calendar.example.test"]
+
+    ok, reason = netguard.check_outbound_url("https://calendar.example.test/h.ics", resolve_dns=True)
+    assert not ok and "127.0.0.1" in reason
+
+    # the opener used for custom feeds turns a redirect into an error instead of following it
+    handler = netguard.NoRedirectHandler()
+    with pytest.raises(urllib.error.HTTPError):
+        handler.redirect_request(
+            urllib.request.Request("https://calendar.example.test/h.ics"),
+            None,
+            302,
+            "Found",
+            {},
+            "http://127.0.0.1/internal",
+        )

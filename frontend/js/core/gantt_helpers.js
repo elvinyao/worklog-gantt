@@ -636,6 +636,17 @@ export function findActiveSavedView(views, search) {
   return normalizeSavedViews(views).find((v) => v.query === query) || null;
 }
 
+// Layout class for a viewport width (docs/DESIGN.md breakpoints; keep in step with the media queries).
+// 'sm' is the read-only phone view, 'md' hides secondary controls behind toggles, 'lg' is full editing.
+export const BREAKPOINT_SM = 672;
+export const BREAKPOINT_LG = 1056;
+
+export function resolveLayoutClass(width) {
+  const w = Number(width);
+  if (!Number.isFinite(w) || w >= BREAKPOINT_LG) return 'lg';
+  return w < BREAKPOINT_SM ? 'sm' : 'md';
+}
+
 // What the signed-in user may edit in a task's detail dialog:
 // 'full' (admin), 'values' (member on a task they own: status / progress / note / custom field values), or 'none'.
 export function resolveTaskEditScope({ user, task, editMode, isSnapshot = false, isArchived = false }) {

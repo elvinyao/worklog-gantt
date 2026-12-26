@@ -1118,6 +1118,18 @@ test('undo history: records own edits, steps back and forward, forgets on foreig
   assert.equal(x.canUndo(), true);
 });
 
+test('layout class follows the 672 / 1056 breakpoints', async () => {
+  const { resolveLayoutClass } = await import('../frontend/js/core/gantt_helpers.js');
+  assert.equal(resolveLayoutClass(375), 'sm');
+  assert.equal(resolveLayoutClass(671.5), 'sm');
+  assert.equal(resolveLayoutClass(672), 'md');
+  assert.equal(resolveLayoutClass(768), 'md');
+  assert.equal(resolveLayoutClass(1055.9), 'md');
+  assert.equal(resolveLayoutClass(1056), 'lg');
+  assert.equal(resolveLayoutClass(1280), 'lg');
+  assert.equal(resolveLayoutClass(undefined), 'lg', 'unknown width keeps full editing');
+});
+
 test('holiday feed helpers: keyword list splitting and country labels', async () => {
   const { regionLabel, splitKeywordList } = await import('../frontend/js/core/holiday_helpers.js');
 

@@ -158,15 +158,17 @@ Use these in `transition` declarations. A global `prefers-reduced-motion: reduce
 
 CSS custom properties cannot be used in media queries, so these are fixed numbers. Write them as `(max-width: 671.98px)` and `(max-width: 1055.98px)`; no other breakpoint values.
 
-| Class | Width | Review viewport | Today | Target (Proposed — BACKLOG UI-05 ~ UI-07) |
-| --- | --- | --- | --- | --- |
-| `sm` | < 672px | 375×812 | Same rules as `md`; header overlaps, chart barely visible | Read-only view: single-line header with menu, collapsed filters, task list first |
-| `md` | 672–1055px | 768×1024 | Narrow left table, stacked settings nav, 2-column admin grids; toolbars wrap | Secondary toolbar actions in a "more" menu; quick-add in a popover |
-| `lg` | ≥ 1056px | 1280×800 | Full editing; both toolbars on one row each | Unchanged |
+| Class | Width | Review viewport | Layout (Live) |
+| --- | --- | --- | --- |
+| `sm` | < 672px | 375×812 | Read-only board (no drag, quick add, archive or undo; the task dialog still follows the edit switch). Header: brand + `Filter` + `☰` menu holding the header actions. Toolbar: scale switch, Today, `⋯`. Legend hidden until `Filter` is pressed. Left table shows the task column only at 42% of the width |
+| `md` | 672–1055px | 768×1024 | Full editing. Toolbar keeps scale switch, ±1M, Today and the repair alert; everything else opens with `⋯`. Quick add is one `＋ Add` button with the form as a popover. Legend is a single row that scrolls sideways. Narrow left table, stacked settings nav, 2-column admin grids |
+| `lg` | ≥ 1056px | 1280×800 | Full editing; both toolbars on one row each; none of the toggles above exist |
+
+Each chrome row (header, toolbar, quick add, legend) is one control line high at `md` and `sm` in all three UI scales. `resolveLayoutClass()` in `gantt_helpers.js` gives scripts the same three classes; keep its numbers equal to the media queries.
 
 Shell layout (Carbon hybrid model): header and toolbars are fluid width × fixed height; the left table is fixed width × fluid height; the chart is fluid in both directions and is the only region that scrolls horizontally. The document itself must never scroll horizontally.
 
-Pointer targets: mouse density follows `--ctrl-h-*`. Target (Proposed — BACKLOG UI-07): under `@media (pointer: coarse)` every interactive target is at least `44×44px`.
+Pointer targets: mouse density follows `--ctrl-h-*`. Under `@media (pointer: coarse)` the `--ctrl-h-*`, `--scale-btn-h` and `--icon-btn-sm` tokens are all `44px` in every UI scale, and buttons get `min-width: 44px`, so a new control sized with those tokens meets the 44×44px touch target without extra rules.
 
 ## Component States
 

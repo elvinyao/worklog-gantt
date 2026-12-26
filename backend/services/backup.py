@@ -961,9 +961,16 @@ def restore_json_payload(
                         ),
                     )
 
+                # Never reuse a revision number: a browser still holding the pre-restore board
+                # (and its undo history) must get a conflict, not a match with the restored one.
+                rev_row = conn.execute("SELECT value FROM meta WHERE key = 'board_rev'").fetchone()
+                try:
+                    live_rev = int(rev_row[0]) if rev_row is not None else 0
+                except (TypeError, ValueError):
+                    live_rev = 0
                 conn.execute(
                     "INSERT OR REPLACE INTO meta (key, value) VALUES ('board_rev', ?)",
-                    (str(board_rev),),
+                    (str(max(board_rev, live_rev) + 1),),
                 )
 
                 _preserve_admin_session(conn, session_token, current_user)

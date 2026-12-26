@@ -6,6 +6,7 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 ### Added
 - English interface, selectable on the sign-in page and in Settings → Display.
+- Tablet and phone layouts: below 1056px secondary toolbar actions open with `⋯`, quick add is a popover and the legend scrolls in one row; below 672px the board is a read-only view with a header menu. Touch screens get 44px controls.
 - Holiday sync from any iCal feed: country presets (Japan stays the default) or a custom address, with a configurable list of event categories that count as holidays.
 - Undo / redo for administrators in edit mode (`Ctrl/Cmd+Z`, `Ctrl/Cmd+Shift+Z`), up to 30 steps per page session; refused when someone else changed the board in between.
 - Task-name search in the legend bar (`/` to focus, kept in the URL as `?q=`) and named saved views for filter combinations, stored per browser.
