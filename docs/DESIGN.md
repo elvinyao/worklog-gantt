@@ -1,5 +1,7 @@
 # Design & UX Principles (`worklog-gantt`)
 
+Before changing any page, read this file and follow [`.agents/skills/design/SKILL.md`](../.agents/skills/design/SKILL.md) (design → build → render → screenshot → review → fix loop).
+
 ## Visual & Copy Philosophy
 
 1. **Minimalist, High-Signal UI**: Avoid unnecessary secondary labels, verbose helper prose, and redundant badges. If a field name or icon is self-explanatory, omit descriptive filler text.
@@ -11,6 +13,138 @@
    - At `1280×800`, `.toolbar-main` and `.toolbar-quick-add` must remain on a **single row with zero overlap** across all 3 scales.
    - Keep native `<select>` single-arrow rendering (never combine `appearance: none` with a custom SVG chevron).
    - Keep far-left milestone flags (`🚩`) outside `.lt-cell-inner` (`flex-shrink: 0`) without duplicating inline flags.
+
+## Design System Basis
+
+`worklog-gantt` is an information-dense, desktop-first data tool for a small engineering team, built with plain CSS custom properties and no component library. The four reference systems were compared against that profile:
+
+| System | Fit | What we take from it |
+| --- | --- | --- |
+| **IBM Carbon** | **Primary.** Built for dense enterprise data UIs; its 2x Grid treats headers, toolbars, side panels, and data tables as fixed/fluid hybrids, which is exactly the Gantt shell | Layout model (fixed-height header/toolbar, fixed-width left table, fluid chart), key-line alignment, density-first spacing use, breakpoints `672` / `1056` / `1312` |
+| **Microsoft Fluent 2** | Secondary | The 4px spacing ramp including its `2 / 6 / 10` exceptions (the existing CSS already clusters on `8, 10, 2, 4, 6, 12`), component interaction states, `44×44` minimum touch target on web |
+| **Material Design 3** | Reference only | The breakpoint questions (what to reveal, divide, resize, reposition, swap) and "single pane below medium width" |
+| **Apple HIG** | Reference only | Visual hierarchy (most important content top-leading), progressive disclosure, grouping by negative space before lines |
+
+We keep the existing visual identity (blue accent, soft radii, light shadows). Carbon's square corners and IBM Plex type are **not** adopted.
+
+## Design Tokens
+
+All tokens live in `:root` of [`frontend/styles/main.css`](../frontend/styles/main.css), with overrides in `:root[data-ui-scale="compact"|"large"]` and `:root[data-theme="dark"]`.
+
+**Status column**: `Live` = defined in `main.css` today. `Proposed` = specified here but not yet in `main.css`; do not reference a proposed token in code until its [BACKLOG.md](./BACKLOG.md) item is approved and the token is added. Until then, new CSS must still use the listed **values**.
+
+### Color (Live)
+
+Semantic names only; never write a hex value outside the token blocks.
+
+| Group | Tokens |
+| --- | --- |
+| Surfaces | `--bg-app`, `--bg-surface`, `--bg-subtle`, `--bg-hover`, `--bg-selected`, `--bg-header` |
+| Grid | `--bg-grid-month`, `--bg-grid-day`, `--bg-weekend`, `--bg-holiday`, `--bg-special-workday`, `--bg-today-col`, `--bg-group*`, `--bg-drop-zone`, `--row-hover` |
+| Text | `--text-primary`, `--text-secondary`, `--text-muted`, `--text-weekend`, `--text-holiday`, `--text-special-workday` |
+| Borders | `--border`, `--border-strong`, `--border-grid`, `--border-month`, `--group-border`, `--gap-weekend`, `--gap-holiday` |
+| Accent | `--accent`, `--accent-hover`, `--accent-soft`, `--accent-soft-text` |
+| Feedback | `--danger*`, `--success*`, `--warning-*`, `--today-line`, `--overdue-ring`, `--hit-amber`, `--progress-track`, `--progress-fill` |
+
+Task-type and owner colors are user data, not tokens.
+
+### Typography (Live)
+
+Font stack: system UI with JA/ZH fallbacks (`-apple-system … "Hiragino Sans", "Noto Sans JP", "PingFang SC", "Microsoft YaHei"`); `.mono` for dates and numbers with `tabular-nums`. Body line-height `1.45`.
+
+| Token | compact | standard | large | Use |
+| --- | --- | --- | --- | --- |
+| `--fs-3xs` | 9.5 | 11 | 11.5 | Dense badges, weekday labels |
+| `--fs-2xs` | 10.5 | 12 | 13 | Secondary meta |
+| `--fs-xs` | 11.5 | 13 | 14 | Table cells, chips |
+| `--fs-sm` | 12 | 13.5 | 14.5 | Controls, labels |
+| `--fs-base` | 13 | 14.5 | 15.5 | Body |
+| `--fs-title` | 15 | 17 | 18 | App title |
+| `--fs-modal-title` | 15.5 | 17 | 18 | Modal heading |
+
+Every `font-size` must be one of these tokens. A literal `px` font size is a defect because it ignores the UI scale.
+
+### Control Sizing (Live)
+
+| Token | compact | standard | large | Use |
+| --- | --- | --- | --- | --- |
+| `--ctrl-h-xxs` | 22 | 26 | 28 | Inline chips, tiny toggles |
+| `--ctrl-h-xs` | 28 | 34 | 36 | Toolbar controls |
+| `--ctrl-h-sm` | 30 | 36 | 38 | Form controls |
+| `--ctrl-h-md` | 34 | 38 | 42 | Primary modal controls |
+
+Related: `--scale-btn-h`, `--icon-btn-sm`, `--tb-date-w`, `--qa-target-w`, `--header-h`, `--month-row-h`, `--day-row-h`, `--group-head-h`, `--checkbox-sz`, `--color-dot-sz`, `--legend-swatch-sz`, `--milestone-pin-sz`, `--milestone-flag-fs`, `--edit-track-*`.
+
+### Radius & Elevation (Live)
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--radius-sm` | 5px | Controls, bars, chips |
+| `--radius-md` | 8px | Popovers, cards |
+| `--radius-lg` | 12px | Modals, login card |
+| `--shadow-sm` | `0 1px 2px` | Resting controls |
+| `--shadow-md` | `0 8px 24px` | Popovers, toasts |
+| `--shadow-lg` | `0 20px 50px` | Modals |
+
+Fully round shapes use `999px` (pills) or `50%` (dots). No other radius values.
+
+### Spacing (Proposed — BACKLOG UI-01)
+
+Fluent 2 ramp, base unit 4px. Use only these values for `padding`, `margin`, and `gap`.
+
+| Token | Value | Typical use |
+| --- | --- | --- |
+| `--space-2` | 2px | Icon-to-edge optical nudges |
+| `--space-4` | 4px | Icon ↔ label, tight inline groups |
+| `--space-6` | 6px | Chip padding, compact control groups |
+| `--space-8` | 8px | Default gap between sibling controls |
+| `--space-10` | 10px | Control horizontal padding |
+| `--space-12` | 12px | Toolbar and cell padding |
+| `--space-16` | 16px | Section padding, modal body gutters (Carbon standard padding) |
+| `--space-20` | 20px | Modal header/footer padding |
+| `--space-24` | 24px | Between form sections |
+| `--space-32` | 32px | Page-level separation |
+
+`1px` is allowed for hairlines only. `3 / 5 / 7 / 9 / 14 / 18px` are off-ramp: do not introduce new ones.
+
+### Layers (Proposed — BACKLOG UI-03)
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--z-base` | 1 | In-flow overlays inside the chart |
+| `--z-sticky` | 20 | Sticky headers, left table |
+| `--z-drag` | 45 | Drag ghosts, date pill |
+| `--z-popover` | 500 | Menus, property popovers |
+| `--z-modal` | 1000 | Modal + backdrop |
+| `--z-toast` | 1200 | Toasts |
+
+### Motion (Proposed — BACKLOG UI-03)
+
+| Token | Value | Use |
+| --- | --- | --- |
+| `--motion-fast` | 0.1s | Hover, press |
+| `--motion-base` | 0.14s | Toggles, color/border transitions |
+| `--motion-slow` | 0.2s | Popover/modal enter |
+
+Honor `prefers-reduced-motion: reduce` by removing non-essential transitions.
+
+### Breakpoints & Layout (Proposed — BACKLOG UI-05 ~ UI-08)
+
+CSS custom properties cannot be used in media queries, so these are fixed numbers.
+
+| Class | Width | Review viewport | Support level |
+| --- | --- | --- | --- |
+| `sm` | < 672px | 375×812 | Read-only view: single-line header with menu, collapsed filters, task list first |
+| `md` | 672–1055px | 768×1024 | Full viewing; secondary toolbar actions in a "more" menu; quick-add in a popover |
+| `lg` | ≥ 1056px | 1280×800 | Full editing; both toolbars on one row each |
+
+Shell layout (Carbon hybrid model): header and toolbars are fluid width × fixed height; the left table is fixed width × fluid height; the chart is fluid in both directions and is the only region that scrolls horizontally. The document itself must never scroll horizontally.
+
+Pointer targets: mouse density follows `--ctrl-h-*`. Under `@media (pointer: coarse)` every interactive target must be at least `44×44px`.
+
+## Component States (Proposed — BACKLOG UI-09)
+
+Not yet audited against the current CSS (`:focus-visible` appears in only 4 rules; `prefers-reduced-motion` is not handled). Target: every interactive control defines all of: rest, hover, `:focus-visible` (2px `--accent` ring, never removed), active/pressed, selected, disabled (reduced opacity, `cursor: not-allowed`, no hover change). Read-only mode uses the disabled treatment for edit controls rather than hiding them, so layout does not shift when Edit Mode toggles.
 
 ## Reference Interaction Patterns
 
