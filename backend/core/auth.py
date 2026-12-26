@@ -164,6 +164,23 @@ def clear_session_cookie(response: Response, request: Request | None = None) -> 
     )
 
 
+PASSWORD_CHANGE_ALLOWED_PATHS = frozenset({"/api/auth/me", "/api/users/me/password"})
+MIN_PASSWORD_LENGTH = 8
+
+
+def validate_new_password(password: str, username: str = "") -> str:
+    """Minimum strength for passwords chosen through the app (not for ADMIN_PASSWORD from the environment)."""
+    if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
+        raise AppError(400, "WEAK_PASSWORD", f"Password must be at least {MIN_PASSWORD_LENGTH} characters")
+    if len(password) > 256:
+        raise AppError(400, "WEAK_PASSWORD", "Password must be at most 256 characters")
+    if len(set(password)) < 3:
+        raise AppError(400, "WEAK_PASSWORD", "Password must not repeat one or two characters")
+    if username and password.lower() == username.strip().lower():
+        raise AppError(400, "WEAK_PASSWORD", "Password must differ from the username")
+    return password
+
+
 def get_current_user(request: Request) -> dict[str, Any]:
     from backend.core.db import DB_LOCK, get_connection, row_to_user
 
@@ -175,7 +192,8 @@ def get_current_user(request: Request) -> dict[str, Any]:
     with get_connection() as conn:
         row = conn.execute(
             """
-            SELECT u.id, u.username, u.display_name, u.role, u.color, u.chat_handle, s.expires_at
+            SELECT u.id, u.username, u.display_name, u.role, u.color, u.chat_handle,
+                   u.must_change_password, s.expires_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ?
@@ -189,7 +207,12 @@ def get_current_user(request: Request) -> dict[str, Any]:
                 conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
                 conn.commit()
             raise AppError(401, "AUTH_REQUIRED", "Session expired")
-        return row_to_user(row)
+        user = row_to_user(row)
+    # An account whose password was set by an administrator can do nothing but
+    # read its own profile and choose a new password.
+    if user["must_change_password"] and request.url.path not in PASSWORD_CHANGE_ALLOWED_PATHS:
+        raise AppError(403, "PASSWORD_CHANGE_REQUIRED", "Choose a new password before continuing")
+    return user
 
 
 def require_admin(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:

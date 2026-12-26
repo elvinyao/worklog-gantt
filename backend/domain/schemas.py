@@ -226,6 +226,13 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class SetupRequest(BaseModel):
+    username: str
+    display_name: str = ""
+    password: str
+    seed_demo: bool = False
+
+
 class UpdateMyColorRequest(BaseModel):
     color: str
 

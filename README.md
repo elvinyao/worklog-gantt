@@ -30,18 +30,18 @@ make stop              # stop container (keeps container & ./data)
 make remove            # stop and remove container & network (preserves ./data)
 ```
 
-## Default Login Credentials
+## First Run & Accounts
 
-Seeded on first startup when `./data/wbs.db` does not exist (`SEED_DEMO_DATA=true`):
+There is **no built-in default password**. On a fresh `./data` directory:
 
-| Role | Username | Password |
-| --- | --- | --- |
-| Admin | `admin` | `admin123` (or `ADMIN_PASSWORD`) |
-| Member | `member_a` | `user123` |
-| Member | `member_b` | `user123` |
-| Member | `member_c` | `user123` |
+- **Setup wizard (default)**: open the app and create the administrator (username, display name, password of 8+ characters). Optionally tick `サンプルデータを入れる` / `载入示例数据` to load a sample board; its demo members get random passwords until the admin sets one. The wizard works once — after the first account exists, `POST /api/setup` answers `409 SETUP_ALREADY_DONE`.
+- **Unattended install**: set `ADMIN_PASSWORD` (and optionally `ADMIN_USERNAME`) before first launch; the admin is created at startup and the wizard is skipped. Adding `SEED_DEMO_DATA=true` also creates `member_a` / `member_b` / `member_c` with password `user123` plus a sample board — use this for local development and demos only.
 
-Change the default passwords (or set `ADMIN_PASSWORD` in `.env` before first launch) in production.
+Until setup is done, anyone who can reach the port can claim the instance, so keep the default `127.0.0.1` bind (or set `ADMIN_PASSWORD`) when starting on a shared network.
+
+Passwords chosen in the app must be at least 8 characters and differ from the username. An account whose password was set by an administrator (new member, or a reset) must choose a new password at its next sign-in before it can do anything else.
+
+An empty board shows three starting points for administrators: add the first task, create from a template, or restore a backup.
 
 ## Data Persistence
 
@@ -68,8 +68,8 @@ See [`.env.example`](.env.example) for a ready-to-copy template:
 | `BACKUP_RETENTION_DAYS` | `30` | Days to retain automatic daily rolling backups (and aged pre-restore backups) |
 | `SESSION_TTL_DAYS` | `30` | Login session cookie lifetime in days |
 | `ADMIN_USERNAME` | `admin` | Initial admin username seeded on fresh DB |
-| `ADMIN_PASSWORD` | `admin123` | Initial admin password seeded on fresh DB |
-| `SEED_DEMO_DATA` | `true` | Seed demo members, task types, sample tasks, and initial snapshot on fresh DB |
+| `ADMIN_PASSWORD` | _(empty)_ | Initial admin password for unattended installs; empty means the first-run setup wizard creates the admin |
+| `SEED_DEMO_DATA` | `false` | With `ADMIN_PASSWORD` set: also seed demo members (`user123`), sample tasks, and an initial snapshot on a fresh DB |
 | `COOKIE_SECURE` | `auto` | Session cookie `Secure` flag mode (`auto`, `true`, or `false`) |
 | `TRUST_PROXY_HEADERS` | `false` | Trust `X-Forwarded-For` / `X-Forwarded-Proto` headers when deployed behind a reverse proxy |
 | `ALLOW_PRIVATE_WEBHOOKS` | `false` | Allow Mattermost webhooks targeting loopback/link-local hosts (blocked by default for SSRF protection) |

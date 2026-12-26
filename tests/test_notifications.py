@@ -36,7 +36,7 @@ def test_user_chat_handle_strips_at_and_whitespace(admin_client: TestClient):
         json={
             "username": "mm_user",
             "display_name": "MM User",
-            "password": "secret",
+            "password": "secret-pw-1",
             "role": "user",
             "color": "#0e9bd8",
             "chat_handle": "  @mm_handle  ",

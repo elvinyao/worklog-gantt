@@ -17,6 +17,8 @@ export function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export const MIN_PASSWORD_LENGTH = 8; // keep in sync with backend/core/auth.py
+
 const modalStack = [];
 let activePopoverCloser = null;
 
@@ -33,18 +35,19 @@ function getModalRoot() {
   return document.getElementById('modal-root');
 }
 
-export function pushModal(overlay, onClose) {
+// `dismissable: false` keeps the modal open on Escape and backdrop clicks (forced password change).
+export function pushModal(overlay, onClose, { dismissable = true } = {}) {
   const root = getModalRoot();
   // Remember what had focus so closing the modal hands focus back to its trigger.
   const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body
     ? document.activeElement
     : null;
   root.appendChild(overlay);
-  const entry = { overlay, onClose, opener };
+  const entry = { overlay, onClose, opener, dismissable };
   modalStack.push(entry);
 
   overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) {
+    if (e.target === overlay && dismissable) {
       closeModal(entry);
     }
   });
@@ -110,7 +113,8 @@ window.addEventListener('keydown', (e) => {
       // Mark the key as handled so the board's own Escape shortcut (clear filter / selection)
       // does not also fire for the same keypress.
       e.preventDefault();
-      closeModal(modalStack[modalStack.length - 1]);
+      const top = modalStack[modalStack.length - 1];
+      if (top.dismissable) closeModal(top);
     }
   }
 });
@@ -262,18 +266,21 @@ export function openConfirmModal({ title, message, confirmLabel, danger = false 
 
 // 3. Change Own Password Modal
 // ---------------------------------------------------------------------------
-export function openPasswordModal({ onToast }) {
+// `forced: true` is the first sign-in with a password an administrator handed out: the dialog
+// cannot be dismissed, Cancel becomes Log out, and `onDone` runs once the new password is saved.
+export function openPasswordModal({ onToast, forced = false, onDone, onLogout } = {}) {
   const overlay = el('div', 'modal-overlay');
   const dialog = el('div', 'modal-dialog modal-sm');
 
   const header = el('div', 'modal-header');
-  header.appendChild(el('h3', 'modal-title', t('changePasswordTitle')));
+  header.appendChild(el('h3', 'modal-title', forced ? t('forcePasswordTitle') : t('changePasswordTitle')));
   const closeX = el('button', 'icon-btn modal-close', '×');
   closeX.type = 'button';
-  header.appendChild(closeX);
+  if (!forced) header.appendChild(closeX);
 
   const form = el('form', 'modal-form');
   const body = el('div', 'modal-body');
+  if (forced) body.appendChild(el('p', 'modal-lead', t('forcePasswordHint')));
   const errBox = el('div', 'form-error');
   errBox.hidden = true;
   body.appendChild(errBox);
@@ -287,11 +294,13 @@ export function openPasswordModal({ onToast }) {
   curRow.appendChild(curInput);
 
   const newRow = el('div', 'form-row');
-  newRow.appendChild(el('label', 'form-label', t('newPassword')));
+  const newLabel = el('label', 'form-label', t('newPassword'));
+  newLabel.appendChild(el('span', 'form-label-hint', t('passwordRule')));
+  newRow.appendChild(newLabel);
   const newInput = el('input', 'form-input');
   newInput.type = 'password';
   newInput.required = true;
-  newInput.minLength = 4;
+  newInput.minLength = MIN_PASSWORD_LENGTH;
   newInput.autocomplete = 'new-password';
   newRow.appendChild(newInput);
 
@@ -300,14 +309,14 @@ export function openPasswordModal({ onToast }) {
   const confInput = el('input', 'form-input');
   confInput.type = 'password';
   confInput.required = true;
-  confInput.minLength = 4;
+  confInput.minLength = MIN_PASSWORD_LENGTH;
   confInput.autocomplete = 'new-password';
   confRow.appendChild(confInput);
 
   body.append(curRow, newRow, confRow);
 
   const footer = el('div', 'modal-footer');
-  const cancelBtn = el('button', 'btn btn-secondary', t('cancelBtn'));
+  const cancelBtn = el('button', 'btn btn-secondary', forced ? t('logout') : t('cancelBtn'));
   cancelBtn.type = 'button';
   const saveBtn = el('button', 'btn btn-primary', t('saveBtn'));
   saveBtn.type = 'submit';
@@ -317,14 +326,17 @@ export function openPasswordModal({ onToast }) {
   dialog.append(header, form);
   overlay.appendChild(dialog);
 
-  const close = pushModal(overlay);
+  const close = pushModal(overlay, undefined, { dismissable: !forced });
   closeX.addEventListener('click', () => close());
-  cancelBtn.addEventListener('click', () => close());
+  cancelBtn.addEventListener('click', () => {
+    close();
+    if (forced) onLogout?.();
+  });
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     errBox.hidden = true;
-    if (newInput.value.length < 4) {
+    if (newInput.value.length < MIN_PASSWORD_LENGTH) {
       errBox.textContent = t('passwordTooShort');
       errBox.hidden = false;
       return;
@@ -339,6 +351,7 @@ export function openPasswordModal({ onToast }) {
       await api.updateMyPassword(curInput.value, newInput.value);
       close();
       onToast?.(t('passwordUpdated'), 'success');
+      onDone?.();
     } catch (err) {
       errBox.textContent = translateError(err);
       errBox.hidden = false;

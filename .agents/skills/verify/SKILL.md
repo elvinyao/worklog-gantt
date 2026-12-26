@@ -41,9 +41,11 @@ If any check fails, find the root cause, fix it with a behavioral regression tes
 Start an **isolated** temporary server (never mount or mutate `./data/`):
 
 ```bash
-AGENT_PORT=18099 DATA_DIR=/workspace/.cache/e2e_verify \
+AGENT_PORT=18099 DATA_DIR=/workspace/.cache/e2e_verify ADMIN_PASSWORD=admin123 SEED_DEMO_DATA=true \
   bash .agent/run.sh uv run uvicorn backend.main:app --host 0.0.0.0 --port 18099
 ```
+
+`ADMIN_PASSWORD` + `SEED_DEMO_DATA=true` give the throwaway server the demo accounts used below (`admin` / `admin123`, `member_a` / `user123`). Omit both to exercise the first-run setup wizard on an empty instance instead.
 
 Delegate live verification to the `browser` subagent (`http://localhost:18099`, viewport `1280×800`):
 
@@ -56,7 +58,8 @@ Delegate live verification to the `browser` subagent (`http://localhost:18099`, 
    - Try odd/extreme inputs (very long JA/ZH titles, 0% / 50% / 100% progress text contrast, boundary dates).
    - If dragging/layout changed: test creating a top-level/child task (lands at Row 0 / Lane 0), vertical reorder to #1, merged-row split, and confirm a small horizontal click jitter does not split rows or fire a modal click after drag.
    - If filters/URL/modals changed: verify URL query sync (`?owner=...&archived=1&task=...`), reload round-trip, and modal open/close without stale state.
-   - If RBAC changed: test `member_a` / `user123` to confirm edit controls stay hidden/blocked.
+   - If RBAC changed: test `member_a` / `user123` to confirm structure edits (drag, add, archive) stay hidden/blocked, that the task dialog unlocks only status / progress / note / custom-field values on their own tasks, and that other members' tasks open read-only.
+   - If setup/auth changed: start a second server without `ADMIN_PASSWORD` on a fresh `DATA_DIR` and walk the setup wizard; create a member as admin and confirm the forced password-change dialog cannot be dismissed.
 
 Stop the temporary server task when done.
 

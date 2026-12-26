@@ -785,7 +785,7 @@ def test_admin_users_crud_and_guards(app):
             json={
                 "username": "temp_user",
                 "display_name": "Temp User",
-                "password": "secret",
+                "password": "secret-pw-1",
                 "role": "user",
                 "color": "#ff9900",
             },
@@ -800,7 +800,7 @@ def test_admin_users_crud_and_guards(app):
             json={
                 "username": "temp_user",
                 "display_name": "Dup",
-                "password": "secret",
+                "password": "secret-pw-1",
                 "role": "user",
                 "color": "#ff9900",
             },
@@ -830,7 +830,7 @@ def test_admin_users_crud_and_guards(app):
         with TestClient(app) as temp_c:
             assert (
                 temp_c.post(
-                    "/api/auth/login", json={"username": "temp_user", "password": "secret"}
+                    "/api/auth/login", json={"username": "temp_user", "password": "secret-pw-1"}
                 ).status_code
                 == 200
             )

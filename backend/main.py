@@ -21,6 +21,7 @@ from backend.api.backup import router as backup_router
 from backend.api.board import router as board_router
 from backend.api.notifications import router as notifications_router
 from backend.api.recurring import router as recurring_router
+from backend.api.setup import router as setup_router
 from backend.api.templates import router as templates_router
 from backend.core.config import get_app_version, get_backups_dir, today_in_tz
 from backend.core.db import DB_LOCK, ensure_daily_snapshot, get_connection, init_db
@@ -189,6 +190,7 @@ def app_version() -> JSONResponse:
     )
 
 
+app.include_router(setup_router)
 app.include_router(auth_router)
 app.include_router(board_router)
 app.include_router(admin_router)

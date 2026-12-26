@@ -14,6 +14,8 @@
    - Never store personal Jira or Confluence PATs/cookies on the `worklog-gantt` server.
    - Live Jira/Confluence previews run client-side via the optional MV3 browser extension (`extension/`), reusing the user's existing browser session inside a closed Shadow DOM and revoking obsolete host permissions whenever configured URLs change.
 2. **Auth, RBAC & Session Hygiene**:
+   - **No default credentials**: a fresh database has no accounts. The first administrator comes from the one-time setup wizard (`POST /api/setup`, `409 SETUP_ALREADY_DONE` once any user exists, checked inside the write transaction) or from `ADMIN_PASSWORD` for unattended installs. Until then anyone who can reach the port can claim the instance — keep the `127.0.0.1` bind or set `ADMIN_PASSWORD` on shared networks. `SEED_DEMO_DATA=true` (off by default) creates demo members with the documented `user123` password and is for development/demo only; wizard-seeded demo members get random passwords.
+   - **Password floor & forced change**: passwords chosen in the app are 8–256 characters, not the username, not a 1–2 character repeat (`400 WEAK_PASSWORD`). Accounts whose password was set by an administrator carry `must_change_password`; until they change it (to something different) every endpoint except `GET /api/auth/me` and `PATCH /api/users/me/password` answers `403 PASSWORD_CHANGE_REQUIRED` — enforced in `get_current_user`, not just the UI.
    - Enforce sliding-window login rate limiting (`429 RATE_LIMITED`).
    - Revoke sibling/target sessions immediately on password or role changes.
    - Keep `COOKIE_SECURE=auto`, `TRUST_PROXY_HEADERS=false` by default, and audit-log actor, IP, and timestamp on board/admin mutations.

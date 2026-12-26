@@ -14,6 +14,7 @@ from backend.core.auth import (
     hash_password,
     record_login_failure,
     set_session_cookie,
+    validate_new_password,
     verify_password,
 )
 from backend.core.db import DB_LOCK, extract_client_ip, get_connection, record_audit_log, row_to_user
@@ -40,7 +41,8 @@ def login(request: Request, body: LoginRequest, response: Response) -> dict[str,
     with DB_LOCK, get_connection() as conn:
         row = conn.execute(
             """
-            SELECT id, username, display_name, password_hash, role, color, chat_handle
+            SELECT id, username, display_name, password_hash, role, color, chat_handle,
+                   must_change_password
             FROM users
             WHERE username = ?
             """,
@@ -109,6 +111,9 @@ def update_my_password(
 ) -> dict[str, bool]:
     if not body.new_password:
         raise AppError(400, "INVALID_INPUT", "New password cannot be empty")
+    validate_new_password(body.new_password, user["username"])
+    if body.new_password == body.current_password:
+        raise AppError(400, "WEAK_PASSWORD", "New password must differ from the current one")
     current_token = request.cookies.get(SESSION_COOKIE_NAME) or ""
     with DB_LOCK, get_connection() as conn:
         row = conn.execute(
@@ -118,7 +123,7 @@ def update_my_password(
         if row is None or not verify_password(body.current_password, row["password_hash"]):
             raise AppError(400, "INVALID_CREDENTIALS", "Current password is incorrect")
         conn.execute(
-            "UPDATE users SET password_hash = ? WHERE id = ?",
+            "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
             (hash_password(body.new_password), user["id"]),
         )
         # Invalidate all other sessions for this user immediately

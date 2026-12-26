@@ -54,10 +54,10 @@ awk '/^\*,/{body=1} body' frontend/styles/main.css | grep -nE 'font-size: *[0-9.
 Start an isolated server (never use `./data`):
 
 ```bash
-AGENT_PORT=18099 DATA_DIR=/workspace/.cache/e2e_design bash .agent/run.sh uv run uvicorn backend.main:app --host 0.0.0.0 --port 18099
+AGENT_PORT=18099 DATA_DIR=/workspace/.cache/e2e_design ADMIN_PASSWORD=admin123 SEED_DEMO_DATA=true bash .agent/run.sh uv run uvicorn backend.main:app --host 0.0.0.0 --port 18099
 ```
 
-Run it as a background task, wait for `GET http://127.0.0.1:18099/api/health` to return `200`, then open `http://localhost:18099/` in the browser tool and log in with the seeded demo admin from `README.md`.
+Run it as a background task, wait for `GET http://127.0.0.1:18099/api/health` to return `200`, then open `http://localhost:18099/` in the browser tool and log in as `admin` / `admin123` (the throwaway demo accounts these two variables create; without them the app shows the first-run setup wizard).
 
 ## 4. Screenshot Matrix
 

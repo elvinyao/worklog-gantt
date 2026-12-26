@@ -66,7 +66,8 @@ def get_admin_username() -> str:
 
 
 def get_admin_password() -> str:
-    return os.environ.get("ADMIN_PASSWORD", "admin123") or "admin123"
+    """Initial admin password for unattended installs; empty means "use the first-run setup wizard"."""
+    return os.environ.get("ADMIN_PASSWORD", "")
 
 
 def get_session_ttl_days() -> int:
@@ -77,7 +78,7 @@ def get_session_ttl_days() -> int:
 
 
 def get_seed_demo_data() -> bool:
-    return os.environ.get("SEED_DEMO_DATA", "true").strip().lower() in ("1", "true", "yes", "on")
+    return os.environ.get("SEED_DEMO_DATA", "false").strip().lower() in ("1", "true", "yes", "on")
 
 
 def get_trust_proxy_headers() -> bool:

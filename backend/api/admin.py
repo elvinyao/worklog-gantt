@@ -8,7 +8,13 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Query, Request
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from backend.core.auth import SESSION_COOKIE_NAME, get_current_user, hash_password, require_admin
+from backend.core.auth import (
+    SESSION_COOKIE_NAME,
+    get_current_user,
+    hash_password,
+    require_admin,
+    validate_new_password,
+)
 from backend.core.config import MAX_CSV_UPLOAD_BYTES, now_iso_in_tz
 from backend.core.db import (
     DB_LOCK,
@@ -59,6 +65,7 @@ def create_user(
     display_name = body.display_name.strip()
     if not username or not display_name or not body.password:
         raise AppError(400, "INVALID_INPUT", "username, display_name, and password are required")
+    validate_new_password(body.password, username)
     role = validate_role(body.role)
     color = validate_hex_color(body.color)
     chat_handle = normalize_chat_handle(body.chat_handle)
@@ -69,8 +76,9 @@ def create_user(
             cur = conn.execute(
                 """
                 INSERT INTO users (
-                    username, display_name, password_hash, role, color, chat_handle, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    username, display_name, password_hash, role, color, chat_handle, created_at,
+                    must_change_password
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 1)
                 """,
                 (username, display_name, hash_password(body.password), role, color, chat_handle, now_iso),
             )
@@ -137,13 +145,17 @@ def patch_user(
         password_changed = "password" in fields and bool(body.password)
         role_changed = role != row["role"]
         if password_changed and body.password:
+            validate_new_password(body.password, row["username"])
+            # A password handed out by someone else must be replaced at next sign-in.
+            must_change = 0 if user_id == admin["id"] else 1
             conn.execute(
                 """
                 UPDATE users
-                SET display_name = ?, role = ?, color = ?, chat_handle = ?, password_hash = ?
+                SET display_name = ?, role = ?, color = ?, chat_handle = ?, password_hash = ?,
+                    must_change_password = ?
                 WHERE id = ?
                 """,
-                (display_name, role, color, chat_handle, hash_password(body.password), user_id),
+                (display_name, role, color, chat_handle, hash_password(body.password), must_change, user_id),
             )
         else:
             conn.execute(

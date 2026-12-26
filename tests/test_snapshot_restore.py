@@ -32,7 +32,7 @@ def test_whole_board_atomic_snapshot_restore_with_pre_restore_and_fk_remap(admin
         json={
             "username": "snap_owner",
             "display_name": "Snap Owner",
-            "password": "pw",
+            "password": "pw-secret-1",
             "role": "user",
             "color": "#11aa44",
         },

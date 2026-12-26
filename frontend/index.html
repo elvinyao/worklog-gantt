@@ -27,7 +27,8 @@
         <h1 class="login-title" data-i18n="appTitle">WBS ガントカンバン</h1>
       </div>
 
-      <form id="login-form" class="login-form">
+      <!-- method="post": if the script fails to load, a native submit must never put the password in the URL -->
+      <form id="login-form" class="login-form" method="post">
         <div id="login-error" class="form-error" hidden></div>
 
         <div class="form-row">
@@ -57,6 +58,69 @@
         <button id="login-submit" type="submit" class="btn btn-primary btn-block" data-i18n="loginBtn">
           ログイン
         </button>
+      </form>
+
+      <!-- First-run setup (shown instead of the login form while no account exists) -->
+      <form id="setup-form" class="login-form" method="post" hidden>
+        <p class="setup-intro" data-i18n="setupIntro">初回セットアップ：管理者アカウントを作成します</p>
+        <div id="setup-error" class="form-error" hidden></div>
+
+        <div class="form-row">
+          <label class="form-label" for="setup-username" data-i18n="username">ユーザー名</label>
+          <input
+            id="setup-username"
+            class="form-input"
+            type="text"
+            name="username"
+            autocomplete="username"
+            maxlength="32"
+            required
+          />
+        </div>
+
+        <div class="form-row">
+          <label class="form-label" for="setup-display-name" data-i18n="setupDisplayName">表示名</label>
+          <input id="setup-display-name" class="form-input" type="text" name="display_name" maxlength="64" />
+        </div>
+
+        <div class="form-row">
+          <label class="form-label" for="setup-password">
+            <span data-i18n="password">パスワード</span>
+            <span class="form-label-hint" data-i18n="passwordRule">8文字以上</span>
+          </label>
+          <input
+            id="setup-password"
+            class="form-input"
+            type="password"
+            name="password"
+            autocomplete="new-password"
+            minlength="8"
+            required
+          />
+        </div>
+
+        <div class="form-row">
+          <label class="form-label" for="setup-password-confirm" data-i18n="setupPasswordConfirm">パスワード（確認）</label>
+          <input
+            id="setup-password-confirm"
+            class="form-input"
+            type="password"
+            name="password_confirm"
+            autocomplete="new-password"
+            minlength="8"
+            required
+          />
+        </div>
+
+        <label class="checkbox-row setup-seed-row">
+          <input id="setup-seed-demo" type="checkbox" />
+          <span data-i18n="setupSeedDemo">サンプルデータを入れる</span>
+        </label>
+
+        <button id="setup-submit" type="submit" class="btn btn-primary btn-block" data-i18n="setupSubmit">
+          セットアップを完了
+        </button>
+        <p id="setup-timezone" class="setup-hint" hidden></p>
       </form>
       <div id="login-version" class="login-version mono" hidden></div>
     </div>
@@ -294,10 +358,24 @@
           title="Resize"
         ></div>
         <div id="W" class="g-viewport">
-          <div id="G" class="g-body"></div>
+          <!-- Zero-height sticky anchor placed before #G so the message stays in view without offsetting the grid -->
           <div id="gantt-empty" class="gantt-empty" hidden>
+            <div class="gantt-empty-inner">
             <div class="gantt-empty-title" data-i18n="emptyBoard">タスクがまだありません</div>
+            <div id="gantt-empty-actions" class="gantt-empty-actions" hidden>
+              <button id="btn-empty-add" type="button" class="btn btn-sm btn-primary" data-i18n="emptyAddFirst">
+                最初のタスクを追加
+              </button>
+              <button id="btn-empty-template" type="button" class="btn btn-sm btn-secondary" data-i18n="emptyUseTemplate">
+                テンプレートから作成
+              </button>
+              <button id="btn-empty-restore" type="button" class="btn btn-sm btn-secondary" data-i18n="emptyRestoreBackup">
+                バックアップから復元
+              </button>
+            </div>
+            </div>
           </div>
+          <div id="G" class="g-body"></div>
         </div>
         <div id="drag-date-pill" class="drag-date-pill" aria-hidden="true"></div>
       </div>

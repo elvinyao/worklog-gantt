@@ -230,6 +230,8 @@ def run_migrations(conn: sqlite3.Connection) -> None:
     user_cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
     if "chat_handle" not in user_cols:
         conn.execute("ALTER TABLE users ADD COLUMN chat_handle TEXT NOT NULL DEFAULT ''")
+    if "must_change_password" not in user_cols:
+        conn.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
 
     task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
     if "progress" not in task_cols:
@@ -309,6 +311,9 @@ def row_to_user(row: sqlite3.Row) -> dict[str, Any]:
         "chat_handle": (
             row["chat_handle"] if ("chat_handle" in keys and row["chat_handle"] is not None) else ""
         ),
+        "must_change_password": bool(row["must_change_password"])
+        if "must_change_password" in keys
+        else False,
     }
 
 
@@ -803,27 +808,65 @@ def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], u
     )
 
 
-def _seed_initial_data(conn: sqlite3.Connection) -> None:
+DEFAULT_TASK_TYPES = [
+    ("調査", "调查", "#8ab4f8", 0),
+    ("準備", "准备", "#f6c177", 1),
+    ("コード", "开发", "#7fcf9b", 2),
+    ("テスト", "测试", "#d0aef0", 3),
+]
+
+# Password of the demo members created by the unattended `SEED_DEMO_DATA=true` path (dev / demo only).
+DEMO_MEMBER_PASSWORD = "user123"
+
+
+def is_setup_required(conn: sqlite3.Connection) -> bool:
+    """True until the first account exists (fresh install without ADMIN_PASSWORD)."""
+    return conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
+
+
+def create_initial_admin(
+    conn: sqlite3.Connection,
+    *,
+    username: str,
+    display_name: str,
+    password: str,
+    seed_demo: bool,
+    demo_member_password: str | None = None,
+) -> int:
+    """Create the first administrator, the default task types and (optionally) the demo board.
+
+    `demo_member_password=None` gives demo members a random password nobody knows, so they
+    cannot sign in until an administrator sets one.
+    """
+    import secrets
+
     from backend.core.auth import hash_password
 
     now_iso = now_iso_in_tz()
-    admin_user = get_admin_username()
-    admin_pass = get_admin_password()
 
     cur = conn.execute(
         """
         INSERT INTO users (username, display_name, password_hash, role, color, chat_handle, created_at)
         VALUES (?, ?, ?, 'admin', '#e5484d', '', ?)
         """,
-        (admin_user, "Kang", hash_password(admin_pass), now_iso),
+        (username, display_name, hash_password(password), now_iso),
     )
     assert cur.lastrowid is not None
     admin_id = int(cur.lastrowid)
 
-    if not get_seed_demo_data():
-        return
+    type_ids: list[int] = []
+    for name_ja, name_zh, color, sort_order in DEFAULT_TASK_TYPES:
+        c = conn.execute(
+            "INSERT INTO task_types (name_ja, name_zh, color, sort_order) VALUES (?, ?, ?, ?)",
+            (name_ja, name_zh, color, sort_order),
+        )
+        assert c.lastrowid is not None
+        type_ids.append(int(c.lastrowid))
 
-    member_hash = hash_password("user123")
+    if not seed_demo:
+        return admin_id
+
+    member_hash = hash_password(demo_member_password or secrets.token_urlsafe(32))
     demo_members = [
         ("member_a", "メンバーA", member_hash, "user", "#0e9bd8"),
         ("member_b", "メンバーB", member_hash, "user", "#2f9e6b"),
@@ -840,21 +883,6 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
         )
         assert c.lastrowid is not None
         user_ids[uname] = int(c.lastrowid)
-
-    task_types_seed = [
-        ("調査", "调查", "#8ab4f8", 0),
-        ("準備", "准备", "#f6c177", 1),
-        ("コード", "开发", "#7fcf9b", 2),
-        ("テスト", "测试", "#d0aef0", 3),
-    ]
-    type_ids: list[int] = []
-    for name_ja, name_zh, color, sort_order in task_types_seed:
-        c = conn.execute(
-            "INSERT INTO task_types (name_ja, name_zh, color, sort_order) VALUES (?, ?, ?, ?)",
-            (name_ja, name_zh, color, sort_order),
-        )
-        assert c.lastrowid is not None
-        type_ids.append(int(c.lastrowid))
 
     t_inv, t_prep, t_code, t_test = type_ids
     holidays = load_working_calendar()
@@ -1150,11 +1178,12 @@ def _seed_initial_data(conn: sqlite3.Connection) -> None:
             snap_created_at,
             snap_date,
             admin_id,
-            "Kang",
+            display_name,
             "初回計画 / 初始计划",
             json.dumps(snap_payload, ensure_ascii=False),
         ),
     )
+    return admin_id
 
 
 def init_db() -> None:
@@ -1169,9 +1198,17 @@ def init_db() -> None:
         try:
             conn.execute("PRAGMA journal_mode = WAL")
             run_migrations(conn)
-            user_count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-            if user_count == 0:
-                _seed_initial_data(conn)
+            # Unattended install: ADMIN_PASSWORD creates the first admin. Without it the database
+            # stays empty and the UI shows the first-run setup wizard (POST /api/setup).
+            if is_setup_required(conn) and get_admin_password():
+                create_initial_admin(
+                    conn,
+                    username=get_admin_username(),
+                    display_name=get_admin_username(),
+                    password=get_admin_password(),
+                    seed_demo=get_seed_demo_data(),
+                    demo_member_password=DEMO_MEMBER_PASSWORD,
+                )
             conn.commit()
         finally:
             conn.close()

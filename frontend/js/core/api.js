@@ -115,6 +115,10 @@ export const api = {
     request('/api/auth/login', { method: 'POST', body: { username, password } }),
   logout: () =>
     request('/api/auth/logout', { method: 'POST' }),
+  getSetupStatus: () =>
+    request('/api/setup/status'),
+  runSetup: (payload) =>
+    request('/api/setup', { method: 'POST', body: payload }),
   getMe: () =>
     request('/api/auth/me'),
   updateMyColor: (color) =>

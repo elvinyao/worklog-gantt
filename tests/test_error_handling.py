@@ -209,7 +209,7 @@ def test_auth_session_edge_cases_across_all_route_groups(app, data_dir: Path):
             json={
                 "username": "ephemeral_user",
                 "display_name": "Ephemeral",
-                "password": "pw1234",
+                "password": "pw123456",
                 "role": "user",
                 "color": "#112233",
             },
@@ -218,7 +218,7 @@ def test_auth_session_edge_cases_across_all_route_groups(app, data_dir: Path):
         with TestClient(app) as tmp_c:
             assert (
                 tmp_c.post(
-                    "/api/auth/login", json={"username": "ephemeral_user", "password": "pw1234"}
+                    "/api/auth/login", json={"username": "ephemeral_user", "password": "pw123456"}
                 ).status_code
                 == 200
             )

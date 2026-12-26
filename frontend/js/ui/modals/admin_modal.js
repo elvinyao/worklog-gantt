@@ -2,7 +2,7 @@
 import { api } from '../../core/api.js';
 import { parseIsoDay } from '../../core/calendar.js';
 import { getKindLabel, getLang, getTypeName, t, translateError } from '../../core/i18n.js';
-import { el, formatBytes, openConfirmModal, pushModal } from './shared.js';
+import { MIN_PASSWORD_LENGTH, el, formatBytes, openConfirmModal, pushModal } from './shared.js';
 import { renderTemplatesPanel } from './templates_modal.js';
 import { renderRecurringPanel } from './recurring_modal.js';
 
@@ -285,7 +285,7 @@ export function openAdminModal({
     const newInput = el('input', 'form-input');
     newInput.type = 'password';
     newInput.required = true;
-    newInput.minLength = 4;
+    newInput.minLength = MIN_PASSWORD_LENGTH;
     newInput.autocomplete = 'new-password';
     newField.appendChild(newInput);
 
@@ -294,7 +294,7 @@ export function openAdminModal({
     const confInput = el('input', 'form-input');
     confInput.type = 'password';
     confInput.required = true;
-    confInput.minLength = 4;
+    confInput.minLength = MIN_PASSWORD_LENGTH;
     confInput.autocomplete = 'new-password';
     confField.appendChild(confInput);
 
@@ -307,7 +307,7 @@ export function openAdminModal({
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       setErr(null);
-      if (newInput.value.length < 4) {
+      if (newInput.value.length < MIN_PASSWORD_LENGTH) {
         setErr(t('passwordTooShort'));
         return;
       }

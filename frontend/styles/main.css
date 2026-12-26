@@ -710,6 +710,29 @@ select.form-select-xs {
   margin-top: var(--space-8);
 }
 
+/* First-run setup form (shares the login card) */
+.setup-intro {
+  margin: 0 0 var(--space-12);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  text-align: center;
+}
+.setup-hint {
+  margin: var(--space-12) 0 0;
+  font-size: var(--fs-2xs);
+  color: var(--text-muted);
+  text-align: center;
+}
+.setup-seed-row {
+  display: flex;
+}
+.form-label-hint {
+  margin-left: var(--space-6);
+  font-size: var(--fs-2xs);
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
 /* --------------------------------------------------------------------------
    App Shell, Header, Toolbars, Banner, Legend
    -------------------------------------------------------------------------- */
@@ -2539,13 +2562,32 @@ select.form-select-xs {
 .gantt-empty {
   position: sticky;
   left: 0;
+  top: 0;
+  height: 0;
+  z-index: var(--z-raise);
+}
+.gantt-empty-inner {
   padding: var(--space-48) var(--space-24);
   text-align: center;
   color: var(--text-muted);
 }
 .gantt-empty-title {
+  display: inline-block;
+  padding: var(--space-2) var(--space-8);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface); /* keeps grid lines from crossing the text */
   font-size: var(--fs-base);
   font-weight: 600;
+}
+.gantt-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-8);
+  margin-top: var(--space-16);
+}
+.gantt-empty-actions[hidden] {
+  display: none;
 }
 
 /* Live Drag/Resize Date Pill */
@@ -2727,6 +2769,12 @@ select.form-select-xs {
   width: var(--checkbox-sz);
   height: var(--checkbox-sz);
   accent-color: var(--accent);
+}
+
+.modal-lead {
+  margin: 0 0 var(--space-12);
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
 }
 
 .confirm-msg {

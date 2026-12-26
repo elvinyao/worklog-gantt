@@ -28,6 +28,7 @@ import {
   hasOpenModal,
   openAdminModal,
   openConfirmModal,
+  openPasswordModal,
   openRecurringModal,
   openReportModal,
   openTaskModal,
@@ -211,6 +212,10 @@ function handleApiError(err, fallbackShowToast = true) {
     enterLoginScreen();
     return;
   }
+  if (err?.error_code === 'PASSWORD_CHANGE_REQUIRED') {
+    enterAppShell({ ...(state.user || {}), must_change_password: true });
+    return;
+  }
   if (err?.error_code === 'BOARD_CONFLICT') {
     if (Array.isArray(err.data?.tasks)) {
       state.board.tasks = err.data.tasks;
@@ -346,6 +351,9 @@ function applyI18nToStaticDom() {
   document.querySelectorAll('.lang-btn').forEach((btn) => {
     btn.classList.toggle('is-active', btn.dataset.lang === lang);
   });
+
+  const tzNote = document.getElementById('setup-timezone');
+  if (tzNote?.dataset.tz) tzNote.textContent = t('setupTimezone', { tz: tzNote.dataset.tz });
 
   const curTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   applyTheme(curTheme);
@@ -563,9 +571,57 @@ function enterLoginScreen() {
   $('login-error').hidden = true;
   $('login-password').value = '';
   $('login-username').focus();
+  refreshSetupMode();
+}
+
+// A fresh install has no accounts: show the first-run setup form instead of the login form.
+async function refreshSetupMode() {
+  let status = { setup_required: false };
+  try {
+    status = await api.getSetupStatus();
+  } catch {
+    // Keep the login form if the status call fails; the server still enforces setup rules.
+  }
+  if (state.user) return; // signed in while the request was in flight
+  const setupMode = Boolean(status.setup_required);
+  $('login-form').hidden = setupMode;
+  $('setup-form').hidden = !setupMode;
+  if (setupMode) {
+    const tzNote = $('setup-timezone');
+    tzNote.textContent = status.timezone ? t('setupTimezone', { tz: status.timezone }) : '';
+    tzNote.hidden = !status.timezone;
+    tzNote.dataset.tz = status.timezone || '';
+    $('setup-username').focus();
+  }
+}
+
+function logoutToLoginScreen() {
+  api.logout().catch(() => {});
+  enterLoginScreen();
 }
 
 async function enterAppShell(user) {
+  if (user?.must_change_password) {
+    // Password was handed out by an administrator: nothing else is reachable until it is replaced.
+    state.user = null;
+    $('app-shell').hidden = true;
+    $('login-screen').hidden = false;
+    closeAllModals({ silent: true });
+    openPasswordModal({
+      forced: true,
+      onToast: showToast,
+      onLogout: logoutToLoginScreen,
+      onDone: async () => {
+        try {
+          const res = await api.getMe();
+          await enterAppShell(res.user);
+        } catch {
+          enterLoginScreen();
+        }
+      },
+    });
+    return;
+  }
   state.user = user;
   state.activeSnapshot = null;
   state.editMode = false;
@@ -683,6 +739,8 @@ function renderAll() {
   renderSnapshotBanner();
   renderLegend();
   syncGanttData();
+  // Empty-board entry points create or restore data, so only administrators on the live board see them.
+  $('gantt-empty-actions').hidden = !(isAdmin() && state.activeSnapshot === null);
 }
 
 function renderRepairButton() {
@@ -1598,6 +1656,58 @@ function bindEvents() {
     }
   });
 
+  // First-run setup form
+  $('setup-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errBox = $('setup-error');
+    errBox.hidden = true;
+    const password = $('setup-password').value;
+    if (password !== $('setup-password-confirm').value) {
+      errBox.textContent = t('passwordMismatch');
+      errBox.hidden = false;
+      return;
+    }
+    const submitBtn = $('setup-submit');
+    submitBtn.disabled = true;
+    submitBtn.textContent = t('setupSubmitting');
+    try {
+      const res = await api.runSetup({
+        username: $('setup-username').value.trim(),
+        display_name: $('setup-display-name').value.trim(),
+        password,
+        seed_demo: $('setup-seed-demo').checked,
+      });
+      $('setup-password').value = '';
+      $('setup-password-confirm').value = '';
+      await enterAppShell(res.user);
+    } catch (err) {
+      errBox.textContent = translateError(err);
+      errBox.hidden = false;
+      if (err?.error_code === 'SETUP_ALREADY_DONE') refreshSetupMode();
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = t('setupSubmit');
+    }
+  });
+
+  // Empty-board entry points (administrators only)
+  $('btn-empty-add').addEventListener('click', () => {
+    if (!isAdmin()) return;
+    state.editMode = true;
+    renderAll();
+    $('qa-name').focus();
+  });
+  $('btn-empty-template').addEventListener('click', () => {
+    if (!isAdmin()) return;
+    state.editMode = true;
+    renderAll();
+    $('btn-templates').click();
+  });
+  $('btn-empty-restore').addEventListener('click', () => {
+    if (!isAdmin()) return;
+    openSettingsModal('backup');
+  });
+
   // Logout
   $('btn-logout').addEventListener('click', async () => {
     try {
@@ -1637,11 +1747,27 @@ function bindEvents() {
   }
 
   // Settings / Admin Settings Modal (normal users see Display + Password; admins see all tabs)
-  $('btn-admin').addEventListener('click', () => {
-    if (!state.user) return;
-    openAdminModal({
+  $('btn-admin').addEventListener('click', () => openSettingsModal());
+
+  // Display filter checkboxes (day scale only)
+  $('chk-hide-weekends').addEventListener('change', (e) => {
+    state.hideWeekends = e.target.checked;
+    gantt.setFilters({ hideWeekends: state.hideWeekends });
+  });
+  $('chk-hide-holidays').addEventListener('change', (e) => {
+    state.hideHolidays = e.target.checked;
+    gantt.setFilters({ hideHolidays: state.hideHolidays });
+  });
+
+  bindTimelineAndBoardEvents();
+}
+
+function openSettingsModal(initialTab = null) {
+  if (!state.user) return;
+  openAdminModal({
       currentUser: state.user,
       board: state.board,
+      initialTab,
       isAdminUser: isAdmin(),
       uiScale: state.uiScale,
       onLanguageChange: (lang) => switchLanguage(lang),
@@ -1655,19 +1781,10 @@ function bindEvents() {
       },
       onRestored: () => refreshAfterRestore(),
       onToast: showToast,
-    });
   });
+}
 
-  // Display filter checkboxes (day scale only)
-  $('chk-hide-weekends').addEventListener('change', (e) => {
-    state.hideWeekends = e.target.checked;
-    gantt.setFilters({ hideWeekends: state.hideWeekends });
-  });
-  $('chk-hide-holidays').addEventListener('change', (e) => {
-    state.hideHolidays = e.target.checked;
-    gantt.setFilters({ hideHolidays: state.hideHolidays });
-  });
-
+function bindTimelineAndBoardEvents() {
   // Timeline navigation & zoom
   $('btn-nav-m3').addEventListener('click', () => gantt.shiftViewportMonths(-3));
   $('btn-nav-m1').addEventListener('click', () => gantt.shiftViewportMonths(-1));
