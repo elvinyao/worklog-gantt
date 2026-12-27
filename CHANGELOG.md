@@ -2,6 +2,12 @@
 
 Notable changes per release. Versions follow [Semantic Versioning](https://semver.org/): a MAJOR bump means an upgrade needs manual steps, MINOR adds features, PATCH fixes bugs. Entries marked **Upgrade note** describe what an existing installation has to know; see [docs/UPGRADE.md](docs/UPGRADE.md) for the procedure.
 
+## [Unreleased]
+
+### Fixed
+- The legend bar stays on one row at every width; chips that do not fit scroll sideways while search and saved views stay at the right end. In English it used to wrap to two rows at 1280px.
+- On touch screens the collapse arrows in the task list are easier to hit: the touch area grew from 16×16px to 44px wide and the full height of the row.
+
 ## [0.3.0] - 2026-12-27
 
 **Upgrade note**: the database schema moves from version 1 to 6, or from 0 to 6 for a database last opened by a build older than 0.2.0, which [docs/RELEASE_NOTES.md](docs/RELEASE_NOTES.md) covers (multiple boards, task type names, user e-mail addresses, share links, task dependencies). The first start writes `backups/pre-upgrade-s1-to-s6-*.db`, turns each task type's Japanese / Chinese name pair into one name plus per-language names (nothing is lost; `GET /api/task-types` now returns `name` and `names` instead of `name_ja` / `name_zh`, which are still accepted on write), and puts all existing tasks, snapshots and recurring rules on the default board "Main"; existing links keep working. JSON exports are now `format_version: 3`; files exported by 0.2.0 and earlier still restore (into the default board), but a v3 file cannot be restored on 0.2.0.

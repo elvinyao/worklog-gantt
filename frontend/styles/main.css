@@ -166,6 +166,7 @@
   --edit-thumb-sz: 12px;
   --color-dot-sz: 22px;
   --checkbox-sz: 15px;
+  --collapse-btn-sz: 16px;
 }
 
 :root[data-ui-scale="compact"] {
@@ -1204,11 +1205,13 @@ select.form-select-xs {
   flex-shrink: 0;
 }
 
-/* Legend Bar */
+/* Legend Bar: always one row; chips that do not fit scroll sideways under the tools */
 .legend-bar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: var(--space-6) var(--space-12);
   padding: var(--space-4) var(--space-12);
   background: var(--bg-surface);
@@ -1222,7 +1225,8 @@ select.form-select-xs {
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .legend-group + .legend-group {
@@ -1230,12 +1234,19 @@ select.form-select-xs {
   border-left: 1px solid var(--border);
 }
 
-/* Task search + saved views, pushed to the right end of the legend bar */
+/* Task search + saved views, kept at the right end of the legend bar while the chips scroll */
 .legend-tools {
   display: inline-flex;
   align-items: center;
   gap: var(--space-6);
   margin-left: auto;
+  flex-shrink: 0;
+  position: sticky;
+  right: calc(-1 * var(--space-12));
+  margin-right: calc(-1 * var(--space-12));
+  padding: 0 var(--space-12) 0 var(--space-8);
+  background: var(--bg-surface);
+  z-index: var(--z-raise);
 }
 
 /* Narrow until used, so chips + tools stay on one row at 1280px with a small team */
@@ -1263,6 +1274,7 @@ select.form-select-xs {
   display: inline-flex;
   align-items: center;
   gap: var(--space-4);
+  white-space: nowrap;
 }
 
 .legend-filter-btn {
@@ -1436,8 +1448,8 @@ select.form-select-xs {
   font-size: var(--fs-3xs);
   line-height: 1;
   padding: 0;
-  width: 16px;
-  height: 16px;
+  width: var(--collapse-btn-sz);
+  height: var(--collapse-btn-sz);
   border-radius: var(--radius-xs);
   cursor: pointer;
   flex-shrink: 0;
@@ -4871,23 +4883,6 @@ body.is-shared .tb-divider:has(+ .tb-history-group) {
   .toolbar-quick-add.is-disabled .qa-toggle-btn {
     pointer-events: none;
   }
-
-  /* Legend: a single row that scrolls sideways */
-  .legend-bar {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
-  .legend-group {
-    flex-wrap: nowrap;
-    flex-shrink: 0;
-  }
-  .legend-item {
-    white-space: nowrap;
-  }
-  .legend-tools {
-    flex-shrink: 0;
-  }
 }
 
 @media (max-width: 671.98px) {
@@ -5009,6 +5004,33 @@ body.is-shared .tb-divider:has(+ .tb-history-group) {
   .edit-mode-toggle {
     min-height: 44px;
   }
+  /* Left-table collapse arrows: the glyph and the text after it stay where they are; the touch
+     area grows to the right over the start of the label and up and down to the row's edges.
+     The cells clip their content, so their clip box is opened vertically (padding cancelled by
+     an equal negative margin) or the arrow could only be hit inside the text line. */
+  .lt-cell-inner,
+  .lt-th-content {
+    padding-block: var(--space-12);
+    margin-block: calc(-1 * var(--space-12));
+  }
+  .lt-collapse-all-btn,
+  .lt-collapse-btn {
+    position: relative;
+    z-index: var(--z-raise);
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    padding-right: calc(44px - var(--collapse-btn-sz));
+    margin-block: calc((var(--collapse-btn-sz) - 44px) / 2);
+    margin-right: calc(var(--collapse-btn-sz) - 44px);
+  }
+  .lt-collapse-btn {
+    margin-right: calc(var(--collapse-btn-sz) - 44px + var(--space-2));
+  }
+  .lt-collapse-all-btn:hover,
+  .lt-collapse-btn:hover {
+    background: transparent;
+  }
 }
 
 /* Keyboard focus: one consistent ring; controls with their own focus treatment override it */
@@ -5036,6 +5058,15 @@ body.is-shared .tb-divider:has(+ .tb-history-group) {
   .app-shell {
     height: var(--print-shell-h, 100vh);
     overflow: visible;
+  }
+  /* Paper cannot scroll: show every legend chip */
+  .legend-bar {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .legend-group {
+    flex-wrap: wrap;
+    flex-shrink: 1;
   }
   .header-right,
   .toolbar-main,

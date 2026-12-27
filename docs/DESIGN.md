@@ -82,7 +82,7 @@ Every `font-size` must be one of these tokens. A literal `px` font size is a def
 | `--ctrl-h-sm` | 30 | 36 | 38 | Form controls |
 | `--ctrl-h-md` | 34 | 38 | 42 | Primary modal controls |
 
-Related: `--scale-btn-h`, `--icon-btn-sm`, `--tb-date-w`, `--qa-target-w`, `--header-h`, `--month-row-h`, `--day-row-h`, `--group-head-h`, `--checkbox-sz`, `--color-dot-sz`, `--legend-swatch-sz`, `--milestone-pin-sz`, `--milestone-flag-fs`, `--edit-track-*`.
+Related: `--scale-btn-h`, `--icon-btn-sm`, `--tb-date-w`, `--qa-target-w`, `--header-h`, `--month-row-h`, `--day-row-h`, `--group-head-h`, `--checkbox-sz`, `--color-dot-sz`, `--collapse-btn-sz`, `--legend-swatch-sz`, `--milestone-pin-sz`, `--milestone-flag-fs`, `--edit-track-*`.
 
 ### Radius & Elevation (Live)
 
@@ -162,13 +162,13 @@ CSS custom properties cannot be used in media queries, so these are fixed number
 | --- | --- | --- | --- |
 | `sm` | < 672px | 375×812 | Read-only board (no drag, quick add, archive or undo; the task dialog still follows the edit switch). Header: brand + `Filter` + `☰` menu holding the header actions. Toolbar: scale switch, Today, `⋯`. Legend hidden until `Filter` is pressed. Left table shows the task column only at 42% of the width |
 | `md` | 672–1055px | 768×1024 | Full editing. Toolbar keeps scale switch, ±1M, Today and the repair alert; everything else opens with `⋯`. Quick add is one `＋ Add` button with the form as a popover. Legend is a single row that scrolls sideways. Narrow left table, stacked settings nav, 2-column admin grids |
-| `lg` | ≥ 1056px | 1280×800 | Full editing; both toolbars on one row each; none of the toggles above exist |
+| `lg` | ≥ 1056px | 1280×800 | Full editing; both toolbars on one row each; none of the toggles above exist. The legend is a single row here too: chips that do not fit scroll sideways and the search / views tools stay pinned at the right end |
 
 Each chrome row (header, toolbar, quick add, legend) is one control line high at `md` and `sm` in all three UI scales. `resolveLayoutClass()` in `gantt_helpers.js` gives scripts the same three classes; keep its numbers equal to the media queries.
 
 Shell layout (Carbon hybrid model): header and toolbars are fluid width × fixed height; the left table is fixed width × fluid height; the chart is fluid in both directions and is the only region that scrolls horizontally. The document itself must never scroll horizontally.
 
-Pointer targets: mouse density follows `--ctrl-h-*`. Under `@media (pointer: coarse)` the `--ctrl-h-*`, `--scale-btn-h` and `--icon-btn-sm` tokens are all `44px` in every UI scale, and buttons get `min-width: 44px`, so a new control sized with those tokens meets the 44×44px touch target without extra rules.
+Pointer targets: mouse density follows `--ctrl-h-*`. Under `@media (pointer: coarse)` the `--ctrl-h-*`, `--scale-btn-h` and `--icon-btn-sm` tokens are all `44px` in every UI scale, and buttons get `min-width: 44px`, so a new control sized with those tokens meets the 44×44px touch target without extra rules. The left-table collapse arrows (`--collapse-btn-sz`) are the exception: the glyph and the label after it stay in place, and the touch area extends 44px wide over the start of the label and as high as the row allows (37px in a 42px group row). A cell that clips its content also clips touches, so measure such a target with `elementFromPoint`, not its bounding box.
 
 ## Component States
 
