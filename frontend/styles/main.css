@@ -3909,11 +3909,13 @@ select.form-select-xs {
   position: absolute;
   top: 0;
   bottom: 0;
-  right: calc(-1 * var(--space-20));
-  width: var(--space-20);
+  right: calc(-1 * var(--space-16));
+  width: var(--space-16);
   z-index: var(--z-bar-handle);
   cursor: crosshair;
   opacity: 0;
+  /* Reachable only from its own bar, so it never covers the start of the next bar. */
+  pointer-events: none;
 }
 
 .g-link-handle::after {
@@ -3930,9 +3932,9 @@ select.form-select-xs {
   box-sizing: border-box;
 }
 
-.g-bar:hover > .g-link-handle,
-.g-bar.is-selected > .g-link-handle {
+.g-bar:hover > .g-link-handle {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .g-body.is-linking .g-link-handle {

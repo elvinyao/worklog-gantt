@@ -169,6 +169,7 @@ async function request(path, options = {}) {
       path,
       rev: data.board_rev,
       tasks: Array.isArray(data.tasks) ? data.tasks : null,
+      dependencies: Array.isArray(data.dependencies) ? data.dependencies : null,
     });
   }
 

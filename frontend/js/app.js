@@ -169,6 +169,10 @@ let keyboardMovePending = false;
 const undoHistory = createUndoHistory();
 let undoBusy = false;
 setBoardObserver((event) => {
+  // Any answer that carries the links is the newest list of them (archive, undo, restore ...).
+  if (Array.isArray(event?.dependencies) && state.activeSnapshot === null) {
+    state.board.dependencies = event.dependencies;
+  }
   undoHistory.observe(event);
   updateUndoButtons();
 });

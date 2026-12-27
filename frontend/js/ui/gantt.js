@@ -3126,9 +3126,8 @@ export class GanttView {
 
   // Where a task is drawn, in grid coordinates. A task hidden inside a collapsed group is
   // represented by its group's bar; a group by its heading line.
-  _dependencyBox(taskId, tasksById, originRect) {
-    const { gridBody } = this.dom;
-    const find = (id) => gridBody.querySelector(`[data-task-id="${CSS.escape(String(id))}"]`);
+  _dependencyBox(taskId, tasksById, originRect, nodes) {
+    const find = (id) => nodes.get(String(id)) || null;
     let node = find(taskId);
     if (!node) {
       const parentId = tasksById.get(taskId)?.parent_id;
@@ -3145,6 +3144,7 @@ export class GanttView {
       bottom = headRect.bottom;
     }
     return {
+      node,
       left: rect.left - originRect.left,
       right: rect.right - originRect.left,
       top: top - originRect.top,
@@ -3187,15 +3187,21 @@ export class GanttView {
 
     const tasksById = new Map(tasks.map((task) => [task.id, task]));
     const originRect = gridBody.getBoundingClientRect();
+    // One pass over the bars instead of a query per link end.
+    const nodes = new Map();
+    for (const node of gridBody.querySelectorAll('[data-task-id]')) {
+      if (!nodes.has(node.dataset.taskId)) nodes.set(node.dataset.taskId, node);
+    }
     const boxes = new Map();
     const boxOf = (id) => {
-      if (!boxes.has(id)) boxes.set(id, this._dependencyBox(id, tasksById, originRect));
+      if (!boxes.has(id)) boxes.set(id, this._dependencyBox(id, tasksById, originRect, nodes));
       return boxes.get(id);
     };
     for (const dep of deps) {
       const from = boxOf(dep.predecessor_id);
       const to = boxOf(dep.successor_id);
-      if (!from || !to || from === to) continue;
+      // Two tasks inside one collapsed group resolve to the same bar: no line to draw.
+      if (!from || !to || from.node === to.node) continue;
       const isLate = lateIds.has(dep.id);
       const path = document.createElementNS(SVG_NS, 'path');
       path.setAttribute('class', `g-dep${isLate ? ' is-late' : ''}`);
@@ -3205,9 +3211,7 @@ export class GanttView {
     }
     gridBody.appendChild(svg);
     for (const id of this.lateSuccessorIds) {
-      gridBody
-        .querySelector(`[data-task-id="${CSS.escape(String(id))}"]`)
-        ?.classList.add('is-dep-late');
+      nodes.get(String(id))?.classList.add('is-dep-late');
     }
   }
 

@@ -286,3 +286,75 @@ def test_archived_board_refuses_dependency_writes(admin_client: TestClient):
     )
     assert_error_code(resp, "BOARD_ARCHIVED", 409)
     assert_error_code(admin_client.post(f"/api/dependencies/shift?board={board}"), "BOARD_ARCHIVED", 409)
+
+
+@pytest.mark.parametrize("child_link_first", [True, False])
+def test_shift_result_does_not_depend_on_link_order_when_group_and_child_are_both_late(child_link_first):
+    tasks = [
+        _task("x", "2026-12-14", 5, row=0),  # ends Fri 18: the group may start Mon 21
+        _task("y", "2026-12-07", 2, row=1),  # ends Tue 8: the child may start Thu 10
+        _task("g", "2026-12-07", 3, row=2, kind="group"),
+        _task("c", "2026-12-07", 2, parent="g"),
+    ]
+    child, group = _dep("y", "c", dep_id=1), _dep("x", "g", dep_id=2)
+    deps = [child, group] if child_link_first else [group, child]
+    updated, _ = shift_successors(tasks, deps, CAL)
+    by_id = {t["id"]: t for t in updated}
+    # The child rides along with its group and needs no further push of its own.
+    assert by_id["g"]["start_date"] == "2026-12-21"
+    assert by_id["c"]["start_date"] == "2026-12-21"
+    assert by_id["g"]["duration_days"] == 3
+
+
+def test_hidden_links_of_archived_tasks_count_for_loops_and_deleted_tasks_lose_theirs(
+    admin_client: TestClient,
+):
+    board = _new_board(admin_client)
+    ids = _ids(admin_client, board)
+    q = f"?board={board}"
+
+    def link(pred: str, succ: str):
+        return admin_client.post(
+            f"/api/dependencies{q}", json={"predecessor_id": ids[pred], "successor_id": ids[succ]}
+        )
+
+    assert link("A", "B").status_code == 201 and link("B", "C").status_code == 201
+    archived = admin_client.post(f"/api/tasks/{ids['B']}/archive{q}")
+    assert archived.status_code == 200 and archived.json()["dependencies"] == []
+    # C -> A would close A -> B -> C -> A as soon as B comes back.
+    assert_error_code(link("C", "A"), "DEPENDENCY_CYCLE", 409)
+    back = admin_client.post(f"/api/tasks/{ids['B']}/unarchive{q}")
+    assert back.status_code == 200 and len(back.json()["dependencies"]) == 2
+
+    # Deleting a task for good removes its links at once.
+    assert admin_client.post(f"/api/tasks/{ids['B']}/archive{q}").status_code == 200
+    assert admin_client.delete(f"/api/tasks/{ids['B']}{q}").status_code == 200
+    from backend.core.db import get_connection
+
+    with get_connection() as conn:
+        assert (
+            conn.execute("SELECT COUNT(*) FROM task_dependencies WHERE board_id = ?", (board,)).fetchone()[0]
+            == 0
+        )
+
+
+def test_shift_is_refused_while_the_board_has_other_conflicts(admin_client: TestClient):
+    from backend.core.db import get_connection
+
+    board = _new_board(admin_client)
+    ids = _ids(admin_client, board)
+    q = f"?board={board}"
+    made = admin_client.post(
+        f"/api/dependencies{q}", json={"predecessor_id": ids["A"], "successor_id": ids["B"]}
+    )
+    assert made.status_code == 201
+    # Put B on A's row by hand: the two now overlap, which is what board repair is for.
+    with get_connection() as conn:
+        row = conn.execute("SELECT row_index FROM tasks WHERE id = ?", (ids["A"],)).fetchone()[0]
+        conn.execute("UPDATE tasks SET row_index = ? WHERE id = ?", (row, ids["B"]))
+        conn.commit()
+    before = admin_client.get(f"/api/board{q}").json()
+    assert before["conflicts"]["overlaps"]
+    assert_error_code(admin_client.post(f"/api/dependencies/shift{q}"), "DEPENDENCY_UNRESOLVED", 409)
+    after = admin_client.get(f"/api/board{q}").json()
+    assert after["board_rev"] == before["board_rev"] and after["tasks"] == before["tasks"]

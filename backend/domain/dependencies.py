@@ -85,8 +85,15 @@ def validate_new_dependency(
     deps: list[dict[str, Any]],
     predecessor_id: str,
     successor_id: str,
+    *,
+    all_tasks: list[dict[str, Any]] | None = None,
+    all_deps: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Refuse a link that points nowhere, repeats one, ties a group to its own task, or loops."""
+    """Refuse a link that points nowhere, repeats one, ties a group to its own task, or loops.
+
+    `all_tasks` / `all_deps` add the archived tasks and their hidden links to the loop check:
+    they return when a task is unarchived and must not close a loop then.
+    """
     by_id = {t["id"]: t for t in tasks}
     pred, succ = by_id.get(predecessor_id), by_id.get(successor_id)
     if pred is None or succ is None:
@@ -104,8 +111,11 @@ def validate_new_dependency(
         raise AppError(
             400, "DEPENDENCY_LIMIT", f"At most {MAX_DEPENDENCIES_PER_BOARD} dependencies per board"
         )
-    candidate = [*deps, {"predecessor_id": predecessor_id, "successor_id": successor_id}]
-    if _has_cycle(_implied_edges(tasks, candidate)):
+    candidate = [
+        *(all_deps if all_deps is not None else deps),
+        {"predecessor_id": predecessor_id, "successor_id": successor_id},
+    ]
+    if _has_cycle(_implied_edges(all_tasks if all_tasks is not None else tasks, candidate)):
         raise AppError(409, "DEPENDENCY_CYCLE", "This dependency would make the tasks wait for each other")
 
 
@@ -169,9 +179,14 @@ def shift_successors(
             needed = parse_date(item["required_start"])
             if needed > targets.get(item["successor_id"], date.min):
                 targets[item["successor_id"]] = needed
-        for task_id, new_start in targets.items():
+        # Groups first: a group takes its tasks along, and a task that is late itself then
+        # only moves further if that is still needed. The result does not depend on link order.
+        ordered = sorted(targets.items(), key=lambda item: by_id[item[0]]["kind"] != "group")
+        for task_id, new_start in ordered:
             task = by_id[task_id]
             old_start = parse_date(task["start_date"])
+            if new_start <= old_start:
+                continue
             task["start_date"] = new_start.isoformat()
             if task["kind"] == "group":
                 delta = working_day_diff(old_start, new_start, cal)

@@ -79,6 +79,8 @@ def reset_share_rate_limiter() -> None:
     with _RATE_LOCK:
         _HITS.clear()
         _MISSES.clear()
+        _LAST_SWEEP.clear()
+        _AUDITED.clear()
 
 
 def _prune(bucket: deque[float], now: float) -> None:
@@ -91,12 +93,18 @@ def _too_many() -> AppError:
 
 
 _SWEEP_ABOVE = 2_000
+_SWEEP_EVERY = 10.0
+_LAST_SWEEP: dict[int, float] = {}
+# (link id, client address, day) already written to the audit log; forgotten on restart, which
+# costs one extra audit line.
+_AUDITED: set[tuple[int, str, str]] = set()
 
 
 def _sweep(table: dict[str, deque[float]], now: float) -> None:
     """Forget addresses with nothing left in the window, so one request each cannot fill memory."""
-    if len(table) <= _SWEEP_ABOVE:
+    if len(table) <= _SWEEP_ABOVE or now - _LAST_SWEEP.get(id(table), -_SWEEP_EVERY) < _SWEEP_EVERY:
         return
+    _LAST_SWEEP[id(table)] = now
     for key in list(table):
         _prune(table[key], now)
         if not table[key]:
@@ -318,17 +326,12 @@ def _open_link(request: Request, token: str, kind: str) -> dict[str, Any]:
         # Access audit: a counter and last-use time on every request, and one audit-log line per
         # link, client address and day (a calendar app polls many times a day, and one feed is
         # often read from several addresses in turn).
-        seen_today = (
-            conn.execute(
-                """
-                SELECT 1 FROM audit_logs
-                WHERE action = 'share_link_access' AND target_id = ? AND ip_address = ? AND created_at >= ?
-                LIMIT 1
-                """,
-                (str(row["id"]), client_ip, today_iso),
-            ).fetchone()
-            is not None
-        )
+        audit_key = (int(row["id"]), client_ip, today_iso)
+        with _RATE_LOCK:
+            if len(_AUDITED) > 20_000 or any(key[2] != today_iso for key in list(_AUDITED)[:1]):
+                _AUDITED.clear()
+            seen_today = audit_key in _AUDITED
+            _AUDITED.add(audit_key)
         conn.execute(
             "UPDATE share_links SET use_count = use_count + 1, last_used_at = ?, last_used_ip = ?"
             " WHERE id = ?",

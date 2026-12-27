@@ -59,7 +59,14 @@ export function createUndoHistory({ limit = UNDO_LIMIT } = {}) {
         return;
       }
       // Our write always lands exactly one revision after the board we were looking at.
-      if (undoable && current && rev === current.rev + 1) {
+      const sameTasks =
+        current !== null &&
+        (rev === current.rev || rev === current.rev + 1) &&
+        JSON.stringify(tasks) === JSON.stringify(current.tasks);
+      if (sameTasks) {
+        // Our own write that left every task as it was (a dependency added or removed, a
+        // shift with nothing to move): there is nothing to undo and nothing to forget.
+      } else if (undoable && current && rev === current.rev + 1) {
         undoStack.push({ before: current.tasks, after: tasks });
         if (undoStack.length > limit) undoStack.shift();
         redoStack = [];

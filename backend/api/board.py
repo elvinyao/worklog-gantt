@@ -716,6 +716,7 @@ def archive_task(
             "archived_ids": archived_ids,
             "archive_batch_id": batch_id,
             "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
             "board_rev": board_rev,
             "archived_count": count_archived_tasks(conn, board_id),
         }
@@ -901,6 +902,7 @@ def unarchive_task(
         return {
             "restored_ids": restored_ids,
             "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
             "board_rev": board_rev,
             "archived_count": count_archived_tasks(conn, board_id),
         }
@@ -929,6 +931,8 @@ def delete_task(
             conn.execute("DELETE FROM recurring_rules WHERE parent_id = ?", (task_id,))
         conn.execute("DELETE FROM tasks WHERE parent_id = ?", (task_id,))
         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        # A deleted task's links go with it, so an id that returns later starts without any.
+        prune_orphan_dependencies(conn, board_id)
         remaining = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, remaining, now_iso)
         if row["parent_id"] is not None:
@@ -1474,4 +1478,9 @@ def restore_single_task_from_snapshot(
             detail={"snapshot_id": snapshot_id},
         )
         conn.commit()
-        return {"ok": True, "tasks": fetch_all_tasks(conn, board_id), "board_rev": board_rev}
+        return {
+            "ok": True,
+            "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
+            "board_rev": board_rev,
+        }

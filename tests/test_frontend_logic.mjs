@@ -1520,3 +1520,19 @@ test("workload: tasks per owner and visible day, merged into runs", async () => 
   assert.deepEqual(rows[1].segments, [{ startCol: 8, endCol: 8, count: 1 }]);
   assert.deepEqual([0, 1, 3, 4, 9, -2].map(load.loadLevel), [0, 1, 3, 4, 4, 0]);
 });
+
+test("undo history survives a write that leaves every task as it was", async () => {
+  const { createUndoHistory } = await import("../frontend/js/core/undo_history.js");
+  const h = createUndoHistory();
+  const t1 = [{ id: "a", start_date: "2026-12-07" }];
+  const t2 = [{ id: "a", start_date: "2026-12-08" }];
+  h.sync(t1, 1);
+  h.record(t2, 2);
+  assert.equal(h.canUndo(), true);
+  // A dependency was added: the revision moves on, the tasks do not.
+  h.record(structuredClone(t2), 3, { undoable: false });
+  assert.equal(h.canUndo(), true);
+  // A write we cannot undo that did change tasks still clears the history.
+  h.record(t1, 4, { undoable: false });
+  assert.equal(h.canUndo(), false);
+});

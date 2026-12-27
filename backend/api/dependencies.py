@@ -16,6 +16,7 @@ from backend.core.db import (
     count_archived_tasks,
     ensure_daily_snapshot,
     fetch_all_tasks,
+    fetch_archived_tasks,
     fetch_dependencies,
     get_board_rev,
     get_connection,
@@ -31,6 +32,7 @@ from backend.domain.dependencies import (
     validate_new_dependency,
 )
 from backend.domain.holidays import load_working_calendar
+from backend.domain.scheduler import detect_board_conflicts
 from backend.domain.schemas import DependencyCreateRequest, DependencyPatchRequest, ExpectedRevRequest
 
 router = APIRouter(prefix="/api", tags=["dependencies"])
@@ -72,7 +74,14 @@ def create_dependency(
         check_expected_rev(conn, board_id, _rev_from(request, body.expected_rev))
         prune_orphan_dependencies(conn, board_id)
         tasks = fetch_all_tasks(conn, board_id)
-        validate_new_dependency(tasks, fetch_dependencies(conn, board_id), predecessor_id, successor_id)
+        validate_new_dependency(
+            tasks,
+            fetch_dependencies(conn, board_id),
+            predecessor_id,
+            successor_id,
+            all_tasks=[*tasks, *fetch_archived_tasks(conn, board_id)],
+            all_deps=fetch_dependencies(conn, board_id, include_archived=True),
+        )
         # A link to an archived task is hidden, not gone: the same pair must not be stored twice.
         conn.execute(
             "DELETE FROM task_dependencies WHERE board_id = ? AND predecessor_id = ? AND successor_id = ?",
@@ -172,6 +181,11 @@ def shift_late_successors(
         tasks = fetch_all_tasks(conn, board_id)
         deps = fetch_dependencies(conn, board_id)
         late_before = len(detect_dependency_conflicts(tasks, deps, holidays))
+        # Shifting ends with the same clean-up as board repair. On a board that already has
+        # out-of-range or overlapping tasks that would quietly change unrelated ones.
+        found = detect_board_conflicts(tasks, holidays)
+        if late_before and (found.get("out_of_bounds") or found.get("overlaps")):
+            raise AppError(409, "DEPENDENCY_UNRESOLVED", "Repair the board conflicts first, then shift again")
         updated, moved = shift_successors(tasks, deps, holidays)
         if not moved:
             board_rev = get_board_rev(conn, board_id)

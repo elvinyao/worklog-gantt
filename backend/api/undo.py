@@ -24,6 +24,7 @@ from backend.core.db import (
     count_archived_tasks,
     ensure_daily_snapshot,
     fetch_all_tasks,
+    fetch_dependencies,
     get_connection,
     persist_task_layout,
     record_audit_log,
@@ -284,6 +285,7 @@ def restore_board_state(
         conn.commit()
         return {
             "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
             "board_rev": board_rev,
             "archived_count": count_archived_tasks(conn, board_id),
             "changed_count": changed,

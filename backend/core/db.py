@@ -1146,8 +1146,13 @@ def ensure_daily_snapshot(conn: sqlite3.Connection, board_id: int) -> int | None
     return int(cur.lastrowid)
 
 
-def fetch_dependencies(conn: sqlite3.Connection, board_id: int) -> list[dict[str, Any]]:
+def fetch_dependencies(
+    conn: sqlite3.Connection, board_id: int, *, include_archived: bool = False
+) -> list[dict[str, Any]]:
     """A board's Finish-to-Start links whose two tasks are both on the board and not archived.
+
+    `include_archived` also returns the links of archived tasks: they come back with the task,
+    so a new link must not form a loop with them either.
 
     Links of archived tasks stay stored and come back with the task; links of deleted tasks are
     removed by `prune_orphan_dependencies`.
@@ -1156,12 +1161,12 @@ def fetch_dependencies(conn: sqlite3.Connection, board_id: int) -> list[dict[str
         """
         SELECT d.id, d.predecessor_id, d.successor_id, d.lag_days
         FROM task_dependencies d
-        JOIN tasks p ON p.id = d.predecessor_id AND p.board_id = d.board_id AND p.archived_at IS NULL
-        JOIN tasks s ON s.id = d.successor_id AND s.board_id = d.board_id AND s.archived_at IS NULL
-        WHERE d.board_id = ?
+        JOIN tasks p ON p.id = d.predecessor_id AND p.board_id = d.board_id
+        JOIN tasks s ON s.id = d.successor_id AND s.board_id = d.board_id
+        WHERE d.board_id = ? AND (? OR (p.archived_at IS NULL AND s.archived_at IS NULL))
         ORDER BY d.id ASC
         """,
-        (board_id,),
+        (board_id, 1 if include_archived else 0),
     ).fetchall()
     return [
         {
