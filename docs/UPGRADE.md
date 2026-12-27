@@ -4,7 +4,7 @@ All state lives in `./data` (`wbs.db`, `holidays.json`, `backups/`). The contain
 
 ## Before you upgrade
 
-1. Read the entries in [CHANGELOG.md](../CHANGELOG.md) between your version and the target, especially lines marked **Upgrade note**. Your current version is shown in the page header and at `GET /api/version`.
+1. Read the entries in [CHANGELOG.md](../CHANGELOG.md) between your version and the target, especially lines marked **Upgrade note**. Your current version is shown in the page header and at `GET /api/version`. Coming from a build without a version number (before 0.2.0)? [RELEASE_NOTES.md](RELEASE_NOTES.md) summarises that upgrade.
 2. Nothing else is required: when the new release changes the database layout, it copies the database to `./data/backups/pre-upgrade-s<old>-to-s<new>-<timestamp>.db` before touching it. The five newest such copies are kept.
 
 ## Upgrade
