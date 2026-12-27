@@ -103,6 +103,7 @@ export const EN_DICT = {
   bulkArchiveBtn: 'Archive',
   bulkClearBtn: 'Clear',
   bulkDone: '{count} task(s) updated',
+  bulkNothing: 'Nothing to change (a group takes its status from its tasks)',
   bulkArchived: '{count} task(s) archived',
   bulkArchiveConfirm: 'Archive the {count} selected task(s)? A group takes its tasks with it.',
   repairBtn: 'Move back in range ({count})',

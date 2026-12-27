@@ -230,3 +230,16 @@ def test_bulk_update_can_be_undone_and_respects_limits_and_archived_boards(admin
     assert_error_code(
         admin_client.post(f"/api/tasks/bulk/archive{q}", json={"task_ids": [ids["A"]]}), "BOARD_ARCHIVED", 409
     )
+
+
+def test_bulk_update_that_changes_nothing_leaves_the_revision_alone(admin_client: TestClient):
+    board, ids, owner = _board(admin_client)
+    q = f"?board={board}"
+    rev = admin_client.get(f"/api/board{q}").json()["board_rev"]
+    # A status is set on tasks only, so a selection of groups has nothing to change.
+    res = admin_client.post(f"/api/tasks/bulk/update{q}", json={"task_ids": [ids["G"]], "status": "done"})
+    assert res.status_code == 200, res.text
+    assert res.json()["changed_count"] == 0 and res.json()["board_rev"] == rev
+    same = admin_client.post(f"/api/tasks/bulk/update{q}", json={"task_ids": [ids["A"]], "owner_id": owner})
+    assert same.json()["changed_count"] == 0
+    assert admin_client.get(f"/api/board{q}").json()["board_rev"] == rev

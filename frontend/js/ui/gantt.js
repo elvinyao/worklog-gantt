@@ -35,7 +35,9 @@ import {
   buildTaskProgressBackground,
   computeDayOffsetScrollLeft,
   computeMilestoneGeometry,
+  LONG_PRESS_MS,
   computeNextZoomWidth,
+  shouldToggleMultiSelect,
   computeUiScaleTransition,
   getTaskBarTextStyle,
   normalizeUiScale,
@@ -806,7 +808,7 @@ export class GanttView {
       const task = this.board.tasks.find((item) => item.id === taskId);
       if (!task) return; // archived tasks are read-only & non-draggable
 
-      if (this.canEdit && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+      if (this.canEdit && shouldToggleMultiSelect(e, this.multiSelected.size)) {
         // Add to / take from the selection of several tasks; no drag starts from this press.
         e.preventDefault();
         this._toggleMultiSelected(taskId);
@@ -873,6 +875,18 @@ export class GanttView {
         lastValidPayload: null,
         lastValidTasks: null,
       };
+      if (e.pointerType === 'touch') {
+        // No modifier keys on a touch screen: holding a task still starts the selection.
+        clearTimeout(this._longPressTimer);
+        const pointerId = e.pointerId;
+        this._longPressTimer = setTimeout(() => {
+          const drag = this.drag;
+          if (!drag || drag.pointerId !== pointerId || drag.active || drag.taskId !== taskId) return;
+          this.drag = null;
+          this._lastDragEndAt = Date.now();
+          this._toggleMultiSelected(taskId);
+        }, LONG_PRESS_MS);
+      }
     });
 
     window.addEventListener('pointermove', (e) => {
@@ -897,6 +911,8 @@ export class GanttView {
 
     gridBody.addEventListener('dblclick', (e) => {
       if (e.target.closest('.g-expand-btn, .status-icon.is-clickable')) return;
+      // Two quick selection clicks are not a request to open the task.
+      if (e.ctrlKey || e.metaKey || e.shiftKey || this.multiSelected.size > 0) return;
       const target = e.target.closest('[data-task-id]');
       if (!target) return;
       const taskId = target.dataset.taskId;
@@ -1428,6 +1444,7 @@ export class GanttView {
   }
 
   _onDragEnd(cancelled) {
+    clearTimeout(this._longPressTimer);
     const drag = this.drag;
     this.drag = null;
     this.dropTargetBandKey = null;
@@ -1659,13 +1676,24 @@ export class GanttView {
 
     if (options.canEdit !== undefined) this.canEdit = options.canEdit;
     if (options.baselineTasks !== undefined) this.baselineTasks = options.baselineTasks;
+    if (options.baselineCalendar !== undefined) {
+      const cal = options.baselineCalendar;
+      this.baselineHolidaySet = cal
+        ? makeCalendarSet(cal.holidays, cal.special_workdays, cal.work_week)
+        : null;
+    }
     if (options.showLoad !== undefined) this.showLoad = Boolean(options.showLoad);
     if (options.multiSelectedIds !== undefined) {
       const live = new Set(this.board.tasks.map((task) => task.id));
       this.multiSelected = new Set(options.multiSelectedIds.filter((id) => live.has(id)));
     }
     this.baselineDeltas = this.baselineTasks
-      ? computeBaselineDeltas(this.board.tasks, this.baselineTasks, this.holidaySet)
+      ? computeBaselineDeltas(
+          this.board.tasks,
+          this.baselineTasks,
+          this.holidaySet,
+          this.baselineHolidaySet || this.holidaySet
+        )
       : null;
     if (options.canRestoreSingleTask !== undefined)
       this.canRestoreSingleTask = options.canRestoreSingleTask;
@@ -2743,6 +2771,11 @@ export class GanttView {
             e.stopPropagation();
             if (Date.now() - (this._lastDragEndAt || 0) < 120) return;
             this._blurActiveControl();
+            if (this.canEdit && shouldToggleMultiSelect(e, this.multiSelected.size)) {
+              this._toggleMultiSelected(primaryMs.id);
+              return;
+            }
+            if (this.multiSelected.size > 0) this.setMultiSelected([], { notify: true });
             if (this.selectedTaskId !== primaryMs.id) {
               this.selectedTaskId = primaryMs.id;
               this.cb.onSelect?.(primaryMs.id);
@@ -2827,7 +2860,7 @@ export class GanttView {
               e.stopPropagation();
               if (Date.now() - (this._lastDragEndAt || 0) < 120) return;
               this._blurActiveControl();
-              if (this.canEdit && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+              if (this.canEdit && shouldToggleMultiSelect(e, this.multiSelected.size)) {
                 this._toggleMultiSelected(item.id);
                 return;
               }
@@ -2837,8 +2870,13 @@ export class GanttView {
               this._updateSelectionClasses();
               this.ensureTaskVisibleX(item.id);
             });
+            nameBtn.addEventListener('mousedown', (e) => {
+              // Shift + click picks tasks here; keep the browser from selecting the text between.
+              if (this.canEdit && e.shiftKey) e.preventDefault();
+            });
             nameBtn.addEventListener('dblclick', (e) => {
               e.stopPropagation();
+              if (e.ctrlKey || e.metaKey || e.shiftKey || this.multiSelected.size > 0) return;
               this.cb.onOpenDetail?.(item.id);
             });
             cTaskInner.appendChild(nameBtn);

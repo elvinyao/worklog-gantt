@@ -716,3 +716,14 @@ export function buildMemberTaskPatch({ status, progress, note, originalFields = 
   }
   return payload;
 }
+
+// Whether a press on a task adds it to / takes it from the selection of several tasks instead
+// of selecting it alone. A touch screen has no modifier keys: there a long press starts the
+// selection and, while one exists, every tap changes it.
+export function shouldToggleMultiSelect(event, selectionSize) {
+  if (!event) return false;
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return true;
+  return event.pointerType === 'touch' && selectionSize > 0;
+}
+
+export const LONG_PRESS_MS = 500;

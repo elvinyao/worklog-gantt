@@ -1536,3 +1536,34 @@ test("undo history survives a write that leaves every task as it was", async () 
   h.record(t1, 4, { undoable: false });
   assert.equal(h.canUndo(), false);
 });
+
+test("baseline: planned end uses the calendar saved with the baseline; one key per board", async () => {
+  const base = await import("../frontend/js/core/baseline.js");
+  const { makeCalendarSet } = await import("../frontend/js/core/calendar.js");
+  const then = makeCalendarSet([], [], null);
+  const now = makeCalendarSet(["2026-12-08"], [], null); // a holiday added after the plan was saved
+  const planned = [{ id: "a", start_date: "2026-12-07", duration_days: 2 }]; // Mon + Tue
+  const live = [{ id: "a", start_date: "2026-12-07", duration_days: 2 }]; // now Mon + Wed
+  const sameCal = base.computeBaselineDeltas(live, planned, now);
+  assert.equal(sameCal.get("a").endDelta, 0); // the old reading hid the slip
+  const deltas = base.computeBaselineDeltas(live, planned, now, then);
+  assert.equal(deltas.get("a").end_date, "2026-12-08");
+  assert.equal(deltas.get("a").endDelta, 1);
+  assert.equal(deltas.get("a").startDelta, 0);
+
+  assert.deepEqual(base.baselineStorageKeys(1, true), ["wbs_baseline_1", "wbs_baseline_default"]);
+  assert.deepEqual(base.baselineStorageKeys(4, false), ["wbs_baseline_4"]);
+  assert.deepEqual(base.baselineStorageKeys(null, true), ["wbs_baseline_default"]);
+});
+
+test("multi-select: modifier keys anywhere, plain taps on touch once a selection exists", async () => {
+  const { shouldToggleMultiSelect, LONG_PRESS_MS } = await import("../frontend/js/core/gantt_helpers.js");
+  assert.equal(shouldToggleMultiSelect({ ctrlKey: true }, 0), true);
+  assert.equal(shouldToggleMultiSelect({ metaKey: true }, 0), true);
+  assert.equal(shouldToggleMultiSelect({ shiftKey: true }, 3), true);
+  assert.equal(shouldToggleMultiSelect({ pointerType: "mouse" }, 3), false);
+  assert.equal(shouldToggleMultiSelect({ pointerType: "touch" }, 0), false);
+  assert.equal(shouldToggleMultiSelect({ pointerType: "touch" }, 1), true);
+  assert.equal(shouldToggleMultiSelect(null, 1), false);
+  assert.ok(LONG_PRESS_MS >= 400);
+});

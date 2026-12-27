@@ -5,7 +5,7 @@
 import { api, getBoardId, setBoardId, setBoardObserver, setBoardRev } from './core/api.js';
 import { parseShareToken } from './core/share.js';
 import { findLateDependencies } from './core/dependencies.js';
-import { baselineStorageKey } from './core/baseline.js';
+import { baselineStorageKey, baselineStorageKeys } from './core/baseline.js';
 import { createUndoHistory } from './core/undo_history.js';
 import {
   applyReorderPreview,
@@ -1809,6 +1809,7 @@ function syncGanttData() {
     multiSelectedIds: canEditBoard() ? state.multiSelected : [],
     // The original plan is drawn under the live board only, not under another snapshot.
     baselineTasks: state.activeSnapshot === null && state.baseline ? state.baseline.tasks : null,
+    baselineCalendar: state.baseline?.calendar ?? null,
     canRestoreSingleTask: isAdmin() && state.editMode && state.activeSnapshot !== null,
     showArchived: state.showArchived && state.activeSnapshot === null,
     selectedTaskId: state.selectedTaskId,
@@ -2126,7 +2127,8 @@ async function runBulkUpdate(change) {
     syncGanttData();
     bulkBusy = false;
     renderBulkBar();
-    showToast(t('bulkDone', { count: res.changed_count ?? ids.length }), 'success');
+    if (res.changed_count === 0) showToast(t('bulkNothing'), 'info');
+    else showToast(t('bulkDone', { count: res.changed_count ?? ids.length }), 'success');
   } catch (err) {
     bulkBusy = false;
     if (err?.error_code === 'BOARD_CONFLICT') state.multiSelected = [];
@@ -2366,11 +2368,20 @@ async function enterSnapshotByDate(dateStr) {
 }
 
 // Baseline: one snapshot this browser compares the live board with (kept per board).
+// The board on screen by its own number, so the default board has one baseline whether or not
+// the address carries ?board=.
+function baselineBoardKeyId() {
+  return state.board.board?.id ?? getBoardId();
+}
+
 function readStoredBaselineId() {
   try {
-    const raw = localStorage.getItem(baselineStorageKey(getBoardId()));
-    const id = Number.parseInt(raw, 10);
-    return Number.isInteger(id) && id > 0 ? id : null;
+    const keys = baselineStorageKeys(baselineBoardKeyId(), state.board.board?.is_default === true);
+    for (const key of keys) {
+      const id = Number.parseInt(localStorage.getItem(key), 10);
+      if (Number.isInteger(id) && id > 0) return id;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -2378,8 +2389,9 @@ function readStoredBaselineId() {
 
 function storeBaselineId(id) {
   try {
-    if (id === null) localStorage.removeItem(baselineStorageKey(getBoardId()));
-    else localStorage.setItem(baselineStorageKey(getBoardId()), String(id));
+    const keys = baselineStorageKeys(baselineBoardKeyId(), state.board.board?.is_default === true);
+    for (const key of keys) localStorage.removeItem(key);
+    if (id !== null) localStorage.setItem(baselineStorageKey(baselineBoardKeyId()), String(id));
   } catch {
     // ignore storage errors
   }
@@ -2400,6 +2412,8 @@ async function restoreBaseline() {
     renderAll();
   } catch (err) {
     if (err?.status === 404) storeBaselineId(null);
+    // Anything else (network, server restart) is tried again with the next board load.
+    else if (state.baselineBoardId === boardId) state.baselineBoardId = undefined;
   }
 }
 
@@ -2408,6 +2422,14 @@ function snapshotToBaseline(snap) {
     id: snap.id,
     label: formatVersion(snap.version, snap.id),
     tasks: snap.payload?.tasks || [],
+    // The days off the plan was saved with; snapshots from before these were stored have none.
+    calendar: Array.isArray(snap.payload?.holidays)
+      ? {
+          holidays: snap.payload.holidays,
+          special_workdays: snap.payload.special_workdays || [],
+          work_week: snap.payload.work_week ?? null,
+        }
+      : null,
   };
 }
 

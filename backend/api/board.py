@@ -722,6 +722,17 @@ def bulk_update_tasks(
             validate_board(shifted, holidays)
             persist_task_layout(conn, shifted, now_iso)
             changed = len(ids)
+        if changed == 0:
+            # Nothing differs (same owner, or a status given for groups only): no new revision,
+            # no audit line.
+            conn.rollback()
+            return {
+                "changed_count": 0,
+                "tasks": tasks,
+                "dependencies": fetch_dependencies(conn, board_id),
+                "board_rev": get_board_rev(conn, board_id),
+                "archived_count": count_archived_tasks(conn, board_id),
+            }
         sync_parent_progress(conn)
         board_rev = bump_board_rev(conn, board_id)
         ensure_daily_snapshot(conn, board_id)
