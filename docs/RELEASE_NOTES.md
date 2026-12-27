@@ -1,6 +1,6 @@
-# Release notes: `66f50d6` → current
+# Release notes: 0.3.0
 
-What changed between commit `66f50d6` (2026-12-25, the last build identified only by its build time, i.e. 0.1.0) and the current code: release 0.2.0 plus everything under **Unreleased** in [CHANGELOG.md](../CHANGELOG.md). 26 commits. The changelog has the full per-item list; this page is the summary and the upgrade answer for an installation still running `66f50d6`.
+What changed between commit `66f50d6` (2026-12-25, the last build identified only by its build time, i.e. 0.1.0) and release 0.3.0 (2026-12-27): releases 0.2.0 and 0.3.0 in [CHANGELOG.md](../CHANGELOG.md). The changelog has the full per-item list; this page is the summary and the upgrade answer for an installation still running `66f50d6`.
 
 ## Is my existing data compatible?
 

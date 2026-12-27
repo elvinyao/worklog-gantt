@@ -12,11 +12,11 @@ All state lives in `./data` (`wbs.db`, `holidays.json`, `backups/`). The contain
 Prebuilt image (published to GHCR when a `vX.Y.Z` tag is pushed):
 
 ```bash
-IMAGE_NAME=ghcr.io/elvinyao/worklog-gantt IMAGE_TAG=0.2.0 docker compose pull
+IMAGE_NAME=ghcr.io/elvinyao/worklog-gantt IMAGE_TAG=0.3.0 docker compose pull
 ```
 
 ```bash
-IMAGE_NAME=ghcr.io/elvinyao/worklog-gantt IMAGE_TAG=0.2.0 docker compose up -d
+IMAGE_NAME=ghcr.io/elvinyao/worklog-gantt IMAGE_TAG=0.3.0 docker compose up -d
 ```
 
 Put `IMAGE_NAME` / `IMAGE_TAG` in `.env` to avoid repeating them. Pin a version tag rather than `latest` so a restart never upgrades by surprise.
@@ -81,7 +81,7 @@ Restoring a `.db` through **Admin Settings → Backup & Restore** also works for
 ```json
 {
   "status": "ok",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "database": "ok",
   "schema_version": 6,
   "loops": { "maintenance": "running", "reminders": "running" }
