@@ -3755,9 +3755,11 @@ select.form-select-xs {
    the first task does not push the board down under the pointer */
 .bulk-bar {
   position: absolute;
-  left: 50%;
+  left: 0;
+  right: 0;
   bottom: var(--space-16);
-  transform: translateX(-50%);
+  width: fit-content;
+  margin: 0 auto;
   z-index: var(--z-drag);
   display: flex;
   align-items: center;
@@ -3810,6 +3812,7 @@ select.form-select-xs {
 /* Workload rows under the grid */
 .gantt-load-row {
   display: flex;
+  align-items: flex-start;
   flex-shrink: 0;
   max-height: 35%;
   overflow-y: auto;

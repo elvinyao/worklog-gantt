@@ -328,7 +328,7 @@ def _open_link(request: Request, token: str, kind: str) -> dict[str, Any]:
         # often read from several addresses in turn).
         audit_key = (int(row["id"]), client_ip, today_iso)
         with _RATE_LOCK:
-            if len(_AUDITED) > 20_000 or any(key[2] != today_iso for key in list(_AUDITED)[:1]):
+            if len(_AUDITED) > 20_000 or next(iter(_AUDITED), audit_key)[2] != today_iso:
                 _AUDITED.clear()
             seen_today = audit_key in _AUDITED
             _AUDITED.add(audit_key)

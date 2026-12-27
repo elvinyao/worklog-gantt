@@ -13,8 +13,8 @@ from backend.domain.scheduler import (
     HolidaySpec,
     _to_calendar,
     compact_board,
+    detect_board_conflicts,
     parse_date,
-    repair_board_conflicts,
     shift_working_days,
     task_span,
     working_day_diff,
@@ -76,7 +76,8 @@ def bulk_shift(
     """Move the selection by `delta_days` working days, keeping every duration.
 
     A group moves with its tasks. A task moved on its own stretches its group when it leaves the
-    group's range. Rows and lanes that collide afterwards are separated the way board repair does.
+    group's range. A move that would land on a task outside the selection (same row or lane) is
+    refused: making room would send that task to a row nobody chose.
     """
     cal = _to_calendar(holidays)
     updated = copy.deepcopy(tasks)
@@ -96,5 +97,11 @@ def bulk_shift(
         if (new_start, new_end) != (p_start, p_end):
             parent["start_date"] = new_start.isoformat()
             parent["duration_days"] = working_day_diff(new_start, new_end, cal) + 1
-    repaired, _ = repair_board_conflicts(updated, cal)
-    return compact_board(repaired)
+    found = detect_board_conflicts(updated, cal)
+    if found.get("overlaps") or found.get("out_of_bounds"):
+        raise AppError(
+            409,
+            "BULK_SHIFT_OVERLAP",
+            "The move would overlap a task that is not selected; select it too or move it first",
+        )
+    return compact_board(updated)

@@ -6,7 +6,7 @@ import uuid
 from datetime import date, datetime
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from backend.core.errors import AppError
 
@@ -302,7 +302,7 @@ class TaskPatchRequest(BaseModel):
 
 
 class TaskBulkUpdateRequest(BaseModel):
-    task_ids: list[Any]
+    task_ids: list[Any] = Field(max_length=5000)
     owner_id: int | None = None
     status: str | None = None
     shift_days: Any = None
@@ -310,7 +310,7 @@ class TaskBulkUpdateRequest(BaseModel):
 
 
 class TaskBulkArchiveRequest(BaseModel):
-    task_ids: list[Any]
+    task_ids: list[Any] = Field(max_length=5000)
     expected_rev: int | None = None
 
 

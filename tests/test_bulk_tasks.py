@@ -155,3 +155,78 @@ def test_bulk_archive_is_one_batch_and_scoped_to_the_board(admin_client: TestCli
     back = admin_client.post(f"/api/tasks/{ids['G']}/unarchive{q}")
     assert back.status_code == 200
     assert {"G", "K"} <= {t["name"] for t in back.json()["tasks"]}
+
+
+def test_shift_onto_an_unselected_row_mate_is_refused_instead_of_relocating_it():
+    import pytest
+
+    # The app fixtures reload backend modules, so the error class is matched by its fields.
+    tasks = [
+        _task("top", "2026-12-07", 1, row=0),
+        _task("t1", "2026-12-07", 5, row=1),
+        _task("t2", "2026-12-14", 5, row=1),
+    ]
+    with pytest.raises(Exception) as caught:
+        bulk_shift(tasks, ["t1"], 3, CAL)
+    assert getattr(caught.value, "error_code", None) == "BULK_SHIFT_OVERLAP"
+    assert getattr(caught.value, "status_code", None) == 409
+    # Moving both keeps them side by side on their own row.
+    moved = {x["id"]: x for x in bulk_shift(tasks, ["t1", "t2"], 3, CAL)}
+    assert moved["t1"]["row_index"] == moved["t2"]["row_index"] == 1
+    assert moved["t1"]["start_date"] == "2026-12-10" and moved["t2"]["start_date"] == "2026-12-17"
+    # A lone task that would stretch its group into the group next to it is refused as well.
+    grouped = [
+        _task("g", "2026-12-07", 5, kind="group"),
+        _task("c", "2026-12-07", 5, parent="g"),
+        _task("n", "2026-12-14", 2, row=0),
+    ]
+    with pytest.raises(Exception) as stretched:
+        bulk_shift(grouped, ["c"], 2, CAL)
+    assert getattr(stretched.value, "error_code", None) == "BULK_SHIFT_OVERLAP"
+
+
+def test_bulk_update_can_be_undone_and_respects_limits_and_archived_boards(admin_client: TestClient):
+    board, ids, owner = _board(admin_client)
+    q = f"?board={board}"
+    url = f"/api/tasks/bulk/update{q}"
+    before = admin_client.get(f"/api/board{q}").json()
+    other = next(u["id"] for u in before["users"] if u["id"] != owner)
+
+    assert_error_code(
+        admin_client.post(url, json={"task_ids": [ids["A"]], "shift_days": 366}), "INVALID_INPUT", 400
+    )
+    too_many = admin_client.post(url, json={"task_ids": ["x"] * 5001, "status": "done"})
+    assert too_many.status_code in (400, 422)
+
+    # A negative shift moves earlier and skips the weekend: Mon 14 - 2 working days = Thu 10.
+    res = admin_client.post(
+        url, json={"task_ids": [ids["B"], ids["A"]], "shift_days": -2, "owner_id": other, "status": "done"}
+    )
+    assert res.status_code == 200, res.text
+    after = {t["name"]: t for t in res.json()["tasks"]}
+    assert after["B"]["start_date"] == "2026-12-10" and after["A"]["start_date"] == "2026-12-03"
+    assert res.json()["changed_count"] == 2
+
+    # Undo puts dates, owner, status and progress back.
+    undone = admin_client.put(
+        f"/api/board/state{q}", json={"tasks": before["tasks"], "expected_rev": res.json()["board_rev"]}
+    )
+    assert undone.status_code == 200, undone.text
+    restored = {t["name"]: t for t in undone.json()["tasks"]}
+    for name in ("A", "B"):
+        was = next(t for t in before["tasks"] if t["name"] == name)
+        for field in ("start_date", "owner_id", "status", "progress", "row_index"):
+            assert restored[name][field] == was[field], (name, field)
+
+    # Archiving the only task of a group resets the group, and the answer lists the links.
+    gone = admin_client.post(f"/api/tasks/bulk/archive{q}", json={"task_ids": [ids["K"]]})
+    assert gone.status_code == 200 and gone.json()["archived_ids"] == [ids["K"]]
+    assert next(t for t in gone.json()["tasks"] if t["name"] == "G")["progress"] == 0
+
+    assert admin_client.post(f"/api/boards/{board}/archive").status_code == 200
+    assert_error_code(
+        admin_client.post(url, json={"task_ids": [ids["A"]], "status": "todo"}), "BOARD_ARCHIVED", 409
+    )
+    assert_error_code(
+        admin_client.post(f"/api/tasks/bulk/archive{q}", json={"task_ids": [ids["A"]]}), "BOARD_ARCHIVED", 409
+    )

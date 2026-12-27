@@ -715,13 +715,13 @@ def bulk_update_tasks(
         if shift_days is not None:
             found = detect_board_conflicts(tasks, holidays)
             if found.get("out_of_bounds") or found.get("overlaps"):
-                # The shift ends with the same clean-up as board repair; on a board that is
-                # already off it would change tasks nobody selected.
+                # A shift is refused when it leaves a collision, so on a board that already
+                # has one it could never succeed; say what to do instead.
                 raise AppError(409, "BULK_SHIFT_BLOCKED", "Repair the board conflicts first, then shift")
             shifted = bulk_shift(fetch_all_tasks(conn, board_id), ids, shift_days, holidays)
             validate_board(shifted, holidays)
             persist_task_layout(conn, shifted, now_iso)
-            changed = max(changed, len(expand_selection(tasks, ids)))
+            changed = len(ids)
         sync_parent_progress(conn)
         board_rev = bump_board_rev(conn, board_id)
         ensure_daily_snapshot(conn, board_id)
@@ -1105,6 +1105,7 @@ def delete_task(
         conn.commit()
         return {
             "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
             "board_rev": board_rev,
             "archived_count": count_archived_tasks(conn, board_id),
         }

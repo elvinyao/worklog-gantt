@@ -171,7 +171,7 @@ const undoHistory = createUndoHistory();
 let undoBusy = false;
 setBoardObserver((event) => {
   // Any answer that carries the links is the newest list of them (archive, undo, restore ...).
-  if (Array.isArray(event?.dependencies) && state.activeSnapshot === null) {
+  if (Array.isArray(event?.dependencies)) {
     state.board.dependencies = event.dependencies;
   }
   undoHistory.observe(event);
@@ -2081,8 +2081,11 @@ function selectedForBulk() {
 function renderBulkBar() {
   const bar = $('bulk-bar');
   if (!bar) return;
+  // A selection does not outlive the state it was made in (edit mode off, a snapshot on screen).
+  if (!canEditBoard() && state.multiSelected.length > 0) state.multiSelected = [];
   const ids = canEditBoard() ? selectedForBulk() : [];
   bar.hidden = ids.length === 0;
+  for (const control of bar.querySelectorAll('select, input, button')) control.disabled = bulkBusy;
   if (ids.length === 0) return;
   $('bulk-count').textContent = t('bulkSelected', { count: ids.length });
   const ownerSel = $('bulk-owner');
@@ -2107,17 +2110,26 @@ function clearBulkSelection() {
   renderBulkBar();
 }
 
+// One bulk request at a time: a second one sent with the same revision would end in a conflict
+// that reloads the board and drops the undo history of the first.
+let bulkBusy = false;
+
 async function runBulkUpdate(change) {
   const ids = selectedForBulk();
-  if (!canEditBoard() || ids.length === 0) return;
+  if (bulkBusy || !canEditBoard() || ids.length === 0) return;
+  bulkBusy = true;
+  renderBulkBar();
   try {
     const res = await api.bulkUpdateTasks({ task_ids: ids, ...change });
     state.board.tasks = res.tasks;
     renderQuickAddControls();
     syncGanttData();
+    bulkBusy = false;
     renderBulkBar();
     showToast(t('bulkDone', { count: res.changed_count ?? ids.length }), 'success');
   } catch (err) {
+    bulkBusy = false;
+    if (err?.error_code === 'BOARD_CONFLICT') state.multiSelected = [];
     renderBulkBar();
     handleApiError(err);
   }
@@ -2125,19 +2137,25 @@ async function runBulkUpdate(change) {
 
 async function handleBulkArchive() {
   const ids = selectedForBulk();
-  if (!canEditBoard() || ids.length === 0) return;
+  if (bulkBusy || !canEditBoard() || ids.length === 0) return;
   const ok = await openConfirmModal({
     message: t('bulkArchiveConfirm', { count: ids.length }),
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || bulkBusy) return;
+  bulkBusy = true;
+  renderBulkBar();
   try {
     const res = await api.bulkArchiveTasks(ids);
+    bulkBusy = false;
     state.multiSelected = [];
     await applyArchiveMutationResult(res, { selectTaskId: null });
     renderBulkBar();
     showToast(t('bulkArchived', { count: res.archived_ids?.length ?? ids.length }), 'success');
   } catch (err) {
+    bulkBusy = false;
+    if (err?.error_code === 'BOARD_CONFLICT') state.multiSelected = [];
+    renderBulkBar();
     handleApiError(err);
   }
 }
@@ -2892,13 +2910,23 @@ function bindTimelineAndBoardEvents() {
       openDetailForTask(state.selectedTaskId);
     } else if (
       (e.key === 'Delete' || e.key === 'Backspace') &&
+      canEditBoard() &&
+      selectedForBulk().length > 0
+    ) {
+      e.preventDefault();
+      handleBulkArchive();
+    } else if (
+      (e.key === 'Delete' || e.key === 'Backspace') &&
       state.selectedTaskId &&
       canEditBoard()
     ) {
       e.preventDefault();
       handleArchiveSelected(false);
     } else if (e.key === 'Escape') {
-      if (state.armedArchiveTaskId) {
+      if (state.multiSelected.length > 0) {
+        e.preventDefault();
+        clearBulkSelection();
+      } else if (state.armedArchiveTaskId) {
         e.preventDefault();
         state.armedArchiveTaskId = null;
         updateSelectionButtons();
@@ -2916,7 +2944,7 @@ function bindTimelineAndBoardEvents() {
         syncQuickAddTargetForSelection(null);
         gantt?.setSelectedTask(null);
       }
-    } else if (state.selectedTaskId && canEditBoard()) {
+    } else if (state.selectedTaskId && canEditBoard() && state.multiSelected.length === 0) {
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
         handleKeyboardSchedule(e.shiftKey ? 'resize_shorter' : 'move_left');

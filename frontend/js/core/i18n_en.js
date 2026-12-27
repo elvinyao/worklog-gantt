@@ -509,6 +509,7 @@ export const EN_ERRORS = {
   DEPENDENCY_CYCLE: 'This would make the tasks wait for each other',
   DEPENDENCY_UNRESOLVED: 'The tasks could not be shifted. Adjust the dates by hand',
   BULK_SHIFT_BLOCKED: 'Repair the other conflicts on the board first, then move',
+  BULK_SHIFT_OVERLAP: 'The move would overlap a task that is not selected; select it too or move it first',
   BOARD_CONFLICT: 'The board was changed in another session. The latest state has been reloaded',
   UNDO_UNAVAILABLE: 'This step can no longer be undone',
   BOARD_NOT_FOUND: 'Board not found',
