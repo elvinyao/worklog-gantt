@@ -49,6 +49,11 @@ def test_stored_password_is_not_sent_in_clear_or_to_another_server(admin_client:
     # Pointing the channel at another server, port or account needs the password again.
     for change in ({"smtp_host": "mail.other.example"}, {"smtp_port": 465}, {"smtp_username": "someone"}):
         assert_error_code(admin_client.put(url, json={"config": change}), "INVALID_NOTIFICATION_CONFIG", 400)
+    # Sending the same values again, an empty port (falls back to the stored default) or the
+    # host in another case is not a change.
+    same = {"smtp_host": "SMTP.example.com", "smtp_port": None, "smtp_username": "wbs", "smtp_password": ""}
+    kept = admin_client.put(url, json={"config": same})
+    assert kept.status_code == 200 and kept.json()["channel"]["config"]["smtp_password_set"] is True
     moved = admin_client.put(
         url, json={"config": {"smtp_host": "mail.other.example", "smtp_password": "new"}}
     )

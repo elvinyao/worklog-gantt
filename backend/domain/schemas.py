@@ -301,6 +301,18 @@ class TaskPatchRequest(BaseModel):
     expected_rev: int | None = None
 
 
+class DependencyCreateRequest(BaseModel):
+    predecessor_id: str
+    successor_id: str
+    lag_days: Any = 0
+    expected_rev: int | None = None
+
+
+class DependencyPatchRequest(BaseModel):
+    lag_days: Any = 0
+    expected_rev: int | None = None
+
+
 class TaskMoveRequest(BaseModel):
     task_id: str
     mode: str

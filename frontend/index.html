@@ -131,8 +131,9 @@
   <!-- A share link that was revoked, expired or mistyped -->
   <div id="share-gone" class="login-screen" hidden>
     <div class="login-card share-gone-card">
-      <h1 class="share-gone-title" data-i18n="shareGoneTitle">このリンクは利用できません</h1>
-      <p class="share-gone-text" data-i18n="shareGoneText">共有リンクが取り消されたか、期限が切れています。</p>
+      <h1 id="share-gone-title" class="share-gone-title" data-i18n="shareGoneTitle">このリンクは利用できません</h1>
+      <p id="share-gone-text" class="share-gone-text" data-i18n="shareGoneText">共有リンクが取り消されたか、期限が切れています。</p>
+      <button id="btn-share-retry" type="button" class="btn btn-sm btn-primary share-gone-retry" data-i18n="shareRetryBtn" hidden>再読み込み</button>
     </div>
   </div>
 
@@ -340,6 +341,17 @@
         </button>
       </div>
     </section>
+
+    <!-- Tasks that start before the task they wait for ends -->
+    <div id="dep-banner" class="snapshot-banner dep-banner" hidden>
+      <div class="snapshot-banner-left">
+        <span class="snapshot-dot" aria-hidden="true"></span>
+        <span id="dep-banner-text"></span>
+      </div>
+      <div class="snapshot-banner-actions">
+        <button id="btn-dep-shift" type="button" class="btn btn-xs btn-primary" data-i18n="depShiftBtn" hidden>順延する</button>
+      </div>
+    </div>
 
     <!-- Read-Only Snapshot Banner -->
     <div id="snapshot-banner" class="snapshot-banner" hidden>

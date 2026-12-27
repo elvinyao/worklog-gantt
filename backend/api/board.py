@@ -20,10 +20,13 @@ from backend.core.db import (
     fetch_all_users,
     fetch_archived_tasks,
     fetch_boards,
+    fetch_dependencies,
     get_board_rev,
     get_connection,
     persist_task_layout,
+    prune_orphan_dependencies,
     record_audit_log,
+    replace_dependencies,
     require_board,
     row_to_snapshot_full,
     row_to_snapshot_meta,
@@ -151,6 +154,7 @@ def get_board(
             conn.commit()
         boards = fetch_boards(conn, include_archived=user.get("role") == "admin")
         tasks = fetch_all_tasks(conn, board_id)
+        dependencies = fetch_dependencies(conn, board_id)
         users = fetch_all_users(conn)
         task_types = fetch_all_task_types(conn)
         board_rev = get_board_rev(conn, board_id)
@@ -164,6 +168,7 @@ def get_board(
     conflicts = detect_board_conflicts(tasks, cal)
     resp: dict[str, Any] = {
         "tasks": tasks,
+        "dependencies": dependencies,
         "users": users,
         "task_types": task_types,
         "holidays": hol_data["holidays"],
@@ -982,6 +987,7 @@ def create_snapshot(
         require_board(conn, board_id, writable=True)
         payload = {
             "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
             "users": fetch_all_users(conn),
             "task_types": fetch_all_task_types(conn),
             "holidays": hol_data["holidays"],
@@ -1162,6 +1168,7 @@ def restore_snapshot(
         current_active = fetch_all_tasks(conn, board_id)
         pre_payload = {
             "tasks": current_active,
+            "dependencies": fetch_dependencies(conn, board_id),
             "users": fetch_all_users(conn),
             "task_types": fetch_all_task_types(conn),
             "holidays": hol_data["holidays"],
@@ -1275,6 +1282,12 @@ def restore_snapshot(
         compacted = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, compacted, now_iso)
         sync_parent_progress(conn)
+        # The links the snapshot was taken with come back too. Snapshots from before links
+        # existed record none: the board keeps its current ones, minus those of tasks now gone.
+        if isinstance(snap_payload, dict) and "dependencies" in snap_payload:
+            replace_dependencies(conn, board_id, snap_payload["dependencies"], now_iso)
+        else:
+            prune_orphan_dependencies(conn, board_id)
         board_rev = bump_board_rev(conn, board_id)
         record_audit_log(
             conn,
@@ -1291,6 +1304,7 @@ def restore_snapshot(
             "pre_restore_snapshot_id": pre_restore_id,
             "changed_count": changed_count,
             "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
             "board_rev": board_rev,
         }
 

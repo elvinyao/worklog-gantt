@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -20,6 +21,7 @@ from backend.api.auth import router as auth_router
 from backend.api.backup import router as backup_router
 from backend.api.board import router as board_router
 from backend.api.boards import router as boards_router
+from backend.api.dependencies import router as dependencies_router
 from backend.api.notifications import router as notifications_router
 from backend.api.recurring import router as recurring_router
 from backend.api.setup import router as setup_router
@@ -44,6 +46,25 @@ from backend.domain.reminders import run_reminder_check
 from backend.services.backup import run_rolling_backup
 
 logger = logging.getLogger(__name__)
+
+_TOKEN_IN_PATH = re.compile(r"(/share/|/api/share/|/api/ical/)[A-Za-z0-9_-]{8,}")
+
+
+def mask_share_token(path: str) -> str:
+    """`/share/<token>` and the two public API paths with the token replaced."""
+    return _TOKEN_IN_PATH.sub(lambda m: f"{m.group(1)}***", path)
+
+
+class _ShareTokenLogFilter(logging.Filter):
+    """uvicorn's access log writes the request path; a share token in it is a working link."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(mask_share_token(a) if isinstance(a, str) else a for a in record.args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_ShareTokenLogFilter())
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
@@ -216,7 +237,7 @@ async def http_exception_handler(_request: Request, exc: StarletteHTTPException)
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    logger.exception("Unhandled exception on %s %s", request.method, mask_share_token(request.url.path))
     return JSONResponse(
         status_code=500,
         content={"detail": "Internal server error", "error_code": "INTERNAL_ERROR"},
@@ -273,6 +294,7 @@ app.include_router(setup_router)
 app.include_router(auth_router)
 app.include_router(board_router)
 app.include_router(task_import_router)
+app.include_router(dependencies_router)
 app.include_router(share_router)
 app.include_router(boards_router)
 app.include_router(admin_router)

@@ -93,6 +93,18 @@ const DICT = {
     pushMemoPlaceholder: 'メモ',
     pushBtn: 'Push',
     pushSuccess: 'スナップショット v{version} を保存しました',
+    depSectionTitle: '依存関係',
+    depPredecessor: '先行',
+    depSuccessor: '後続',
+    depLagLabel: '間隔（営業日）',
+    depAddPlaceholder: '先行タスクを追加…',
+    depRemoveTip: '依存関係を削除',
+    depLinkHandleTip: 'ドラッグして後続タスクにつなぐ',
+    depCreated: '依存関係を追加しました',
+    depLateHint: '{date} 以降に開始',
+    depShiftBtn: '順延する',
+    depLateBanner: '先行タスクの完了前に始まるタスクが {count} 件あります',
+    depShiftDone: '{count}件のタスクを順延しました',
     repairBtn: '範囲内に戻す ({count})',
     repairDone: '{count}件のずれを修正しました',
     reportBtn: 'レポート',
@@ -289,6 +301,9 @@ const DICT = {
     tabAudit: '監査ログ',
     tabSharing: '共有リンク',
     shareBadge: '閲覧専用の共有ビュー',
+    shareFailedTitle: 'ボードを読み込めませんでした',
+    shareFailedText: 'サーバーが混み合っているか、接続できません。しばらくしてからもう一度お試しください。',
+    shareRetryBtn: '再読み込み',
     shareGoneTitle: 'このリンクは利用できません',
     shareGoneText: '共有リンクが取り消されたか、期限が切れています。発行した管理者に確認してください。',
     shareDisabledNote: '共有リンクはこのサーバーで無効になっています（SHARE_LINKS_ENABLED=true で有効化）。既存のリンクは取り消しのみ可能です。',
@@ -536,6 +551,18 @@ const DICT = {
     pushMemoPlaceholder: '备注',
     pushBtn: 'Push',
     pushSuccess: '已保存快照 v{version}',
+    depSectionTitle: '依赖关系',
+    depPredecessor: '前置',
+    depSuccessor: '后续',
+    depLagLabel: '间隔（工作日）',
+    depAddPlaceholder: '添加前置任务…',
+    depRemoveTip: '删除依赖',
+    depLinkHandleTip: '拖到后续任务上建立依赖',
+    depCreated: '已添加依赖',
+    depLateHint: '最早 {date} 开始',
+    depShiftBtn: '一键顺延',
+    depLateBanner: '有 {count} 个任务在前置任务完成前就开始了',
+    depShiftDone: '已顺延 {count} 个任务',
     repairBtn: '拉回范围 ({count})',
     repairDone: '已修复 {count} 处冲突',
     reportBtn: '报告',
@@ -732,6 +759,9 @@ const DICT = {
     tabAudit: '操作日志',
     tabSharing: '分享链接',
     shareBadge: '只读分享视图',
+    shareFailedTitle: '看板加载失败',
+    shareFailedText: '服务器繁忙或暂时无法连接，请稍后再试。',
+    shareRetryBtn: '重试',
     shareGoneTitle: '此链接已不可用',
     shareGoneText: '分享链接已被撤销或已过期，请联系发给你链接的管理员。',
     shareDisabledNote: '本服务器未开启分享链接（设置 SHARE_LINKS_ENABLED=true 开启）。已有链接只能撤销。',
@@ -931,6 +961,11 @@ const ERROR_MESSAGES = {
     SNAPSHOT_NOT_FOUND_FOR_DATE: '指定日以前のスナップショットは見つかりませんでした',
     INVALID_BACKUP: 'バックアップファイルが不正または破損しています',
     INVALID_INPUT: '入力値が正しくありません',
+    DEPENDENCY_INVALID: 'この2つのタスクはつなげません',
+    DEPENDENCY_EXISTS: 'この依存関係はすでにあります',
+    DEPENDENCY_LIMIT: '依存関係の数が上限に達しました',
+    DEPENDENCY_CYCLE: '依存関係が循環するため追加できません',
+    DEPENDENCY_UNRESOLVED: '順延できませんでした。日程を手動で調整してください',
     BOARD_CONFLICT: '他のセッションで更新されました。最新状態を再読み込みしました',
     UNDO_UNAVAILABLE: 'この操作は元に戻せなくなりました',
     BOARD_NOT_FOUND: 'ボードが見つかりません',
@@ -981,6 +1016,11 @@ const ERROR_MESSAGES = {
     SNAPSHOT_NOT_FOUND_FOR_DATE: '未找到该日期及之前的历史快照',
     INVALID_BACKUP: '备份文件格式无效或已损坏',
     INVALID_INPUT: '输入参数无效，请检查后重试',
+    DEPENDENCY_INVALID: '这两个任务不能建立依赖',
+    DEPENDENCY_EXISTS: '该依赖已存在',
+    DEPENDENCY_LIMIT: '依赖数量已达上限',
+    DEPENDENCY_CYCLE: '会形成循环依赖，无法添加',
+    DEPENDENCY_UNRESOLVED: '无法自动顺延，请手动调整日期',
     BOARD_CONFLICT: '看板已被其他会话更新，已自动刷新为最新状态',
     UNDO_UNAVAILABLE: '这一步已无法撤销',
     BOARD_NOT_FOUND: '找不到该看板',
@@ -1023,6 +1063,29 @@ try {
 
 export function getLang() {
   return currentLang;
+}
+
+// The first of the browser's languages this app speaks, or null.
+export function pickBrowserLang(languages) {
+  for (const tag of languages || []) {
+    const base = String(tag || '').toLowerCase().split('-')[0];
+    if (LANG_CODES.has(base)) return base;
+  }
+  return null;
+}
+
+// For pages without a language switch (a share link): follow the browser unless the visitor
+// already chose a language here. Nothing is saved.
+export function useBrowserLangIfUnset(languages) {
+  let saved = null;
+  try {
+    saved = localStorage.getItem(STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+  if (LANG_CODES.has(saved)) return;
+  const picked = pickBrowserLang(languages);
+  if (picked) currentLang = picked;
 }
 
 export function setLang(lang) {

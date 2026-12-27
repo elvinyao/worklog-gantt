@@ -3751,6 +3751,144 @@ select.form-select-xs {
   margin-top: var(--space-4);
 }
 
+/* Dependencies: lines behind the bars, a handle to draw a new one */
+.g-deps {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: var(--z-milestone-guide);
+  pointer-events: none;
+  overflow: visible;
+}
+
+.g-deps-drag {
+  z-index: var(--z-drag);
+}
+
+.g-dep {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.g-dep.is-late {
+  stroke: var(--danger);
+  stroke-width: 2;
+}
+
+.g-dep.is-drawing {
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+}
+
+.g-dep-arrow path {
+  fill: var(--text-muted);
+}
+
+.g-dep-arrow.is-late path {
+  fill: var(--danger);
+}
+
+.g-bar.is-dep-late,
+.g-group-frame.is-dep-late,
+.g-group-collapsed.is-dep-late {
+  outline: 2px dashed var(--danger);
+  outline-offset: 1px;
+}
+
+.g-link-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(-1 * var(--space-20));
+  width: var(--space-20);
+  z-index: var(--z-bar-handle);
+  cursor: crosshair;
+  opacity: 0;
+}
+
+.g-link-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  width: var(--space-10);
+  height: var(--space-10);
+  margin-top: calc(-1 * var(--space-10) / 2);
+  border-radius: var(--radius-pill);
+  border: 2px solid var(--accent);
+  background: var(--bg-surface);
+  box-sizing: border-box;
+}
+
+.g-bar:hover > .g-link-handle,
+.g-bar.is-selected > .g-link-handle {
+  opacity: 1;
+}
+
+.g-body.is-linking .g-link-handle {
+  opacity: 0;
+}
+
+.g-body.is-linking [data-task-id] {
+  cursor: crosshair;
+}
+
+[data-task-id].is-link-target {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.dep-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.dep-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+  min-width: 0;
+}
+
+.dep-kind {
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.dep-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+
+.dep-late {
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+  color: var(--danger);
+}
+
+.dep-item.is-late .dep-name {
+  color: var(--danger);
+}
+
+.dep-add {
+  display: flex;
+}
+
+.dep-add select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 /* Share links (settings) and the share view */
 .share-add-grid {
   display: grid;
@@ -3834,7 +3972,6 @@ body.is-shared #btn-logout,
 body.is-shared #sel-board,
 body.is-shared #app-version,
 body.is-shared .tb-history-group,
-body.is-shared .tb-divider:has(+ .tb-history-group),
 body.is-shared #btn-report,
 body.is-shared #btn-repair,
 body.is-shared #push-group,
@@ -3846,6 +3983,15 @@ body.is-shared .legend-mine-group,
 body.is-shared .legend-archived-group,
 body.is-shared #gantt-empty-actions {
   display: none;
+}
+
+/* On its own: a browser without :has() drops the whole rule it appears in. */
+body.is-shared .tb-divider:has(+ .tb-history-group) {
+  display: none;
+}
+
+.share-gone-retry {
+  margin-top: var(--space-16);
 }
 
 .notif-span-2 {

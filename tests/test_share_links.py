@@ -142,8 +142,86 @@ def test_wrong_tokens_are_rate_limited(sharing_on, admin_client: TestClient, cli
     for i in range(20):
         assert client.get(f"/api/share/{'w' * 40}{i:03d}/board").status_code == 404
     assert_error_code(client.get(f"/api/share/{'w' * 43}/board"), "RATE_LIMITED", 429)
-    # Guessing locks the guesser out of valid links too, for the same window.
-    assert_error_code(client.get(f"/api/share/{token}/board"), "RATE_LIMITED", 429)
+    # Behind a proxy every visitor shares one address: guessing must not close valid links.
+    assert client.get(f"/api/share/{token}/board").status_code == 200
+
+
+def test_rate_tables_forget_idle_addresses_and_cap_requests(sharing_on):
+    from backend.api import share
+    from backend.core.errors import AppError
+
+    share.reset_share_rate_limiter()
+    for i in range(share._SWEEP_ABOVE + 50):
+        share._check_rate(f"10.0.{i // 250}.{i % 250}", now=1000.0)
+        share._record_miss(f"10.1.{i // 250}.{i % 250}", now=1000.0)
+    assert len(share._HITS) > share._SWEEP_ABOVE
+    # A window later one more request sweeps everything that went quiet.
+    share._check_rate("192.0.2.1", now=1000.0 + share._WINDOW_SECONDS + 1)
+    share._record_miss("192.0.2.1", now=1000.0 + share._WINDOW_SECONDS + 1)
+    assert len(share._HITS) == 1 and len(share._MISSES) == 1
+
+    for _ in range(share._MAX_REQUESTS_PER_WINDOW):
+        share._check_rate("192.0.2.1", now=2000.0)
+    try:
+        share._check_rate("192.0.2.1", now=2000.0)
+        raise AssertionError("expected RATE_LIMITED")
+    except AppError as exc:
+        assert exc.status_code == 429
+    share.reset_share_rate_limiter()
+
+
+def test_archived_board_links_stop_and_only_owners_on_the_board_are_listed(
+    sharing_on, admin_client: TestClient, client: TestClient
+):
+    board = admin_client.post("/api/boards", json={"name": "Side"}).json()["board"]["id"]
+    me = admin_client.get("/api/auth/me").json()["user"]["id"]
+    made = admin_client.post(
+        f"/api/tasks?board={board}",
+        json={"kind": "task", "name": "Only", "owner_id": me, "start_date": "2026-12-07", "duration_days": 1},
+    )
+    assert made.status_code in (200, 201), made.text
+    link = admin_client.post(f"/api/share-links?board={board}", json={"kind": "view"}).json()
+    shared = client.get(f"/api/share/{link['token']}/board")
+    assert shared.status_code == 200 and shared.headers["cache-control"] == "no-store"
+    # The instance has four people; this board shows only the one who owns a task on it.
+    assert [u["id"] for u in shared.json()["users"]] == [me]
+    assert shared.json()["dependencies"] == []
+
+    assert admin_client.post(f"/api/boards/{board}/archive").status_code == 200
+    assert_error_code(client.get(f"/api/share/{link['token']}/board"), "SHARE_NOT_FOUND", 404)
+    assert_error_code(
+        admin_client.post(f"/api/share-links?board={board}", json={"kind": "view"}), "BOARD_ARCHIVED", 409
+    )
+    # Closing a link is still possible.
+    assert admin_client.delete(f"/api/share-links/{link['link']['id']}?board={board}").status_code == 200
+
+
+def test_share_tokens_are_masked_in_logs():
+    from backend.main import mask_share_token
+
+    token = "KUkV5au3MaYBbpLkMkpGC9GrCArzT6s3T79vt_93uOo"
+    assert mask_share_token(f"/share/{token}") == "/share/***"
+    assert mask_share_token(f"/api/share/{token}/board") == "/api/share/***/board"
+    assert mask_share_token(f"/api/ical/{token}.ics?x=1") == "/api/ical/***.ics?x=1"
+    assert mask_share_token("/api/share-links") == "/api/share-links"
+    assert mask_share_token("/api/board") == "/api/board"
+
+
+def test_ics_skips_a_task_it_cannot_read():
+    from backend.domain.ical_export import build_tasks_ics
+    from backend.domain.scheduler import WorkingCalendar
+
+    cal = WorkingCalendar(holidays=frozenset(), workdays=frozenset(), work_week=frozenset(range(5)))
+    base = {"kind": "task", "parent_id": None, "status": "todo", "progress": 0, "owner_id": None}
+    text = build_tasks_ics(
+        [
+            {**base, "id": "bad", "name": "Broken", "start_date": "not-a-date", "duration_days": 1},
+            {**base, "id": "ok", "name": "Fine", "start_date": "2026-12-07", "duration_days": 1},
+        ],
+        cal,
+        calendar_name="Main",
+    )
+    assert text.count("BEGIN:VEVENT") == 1 and "UID:ok@wbs-gantt" in text
 
 
 def test_ical_feed_lists_tasks_as_all_day_events(sharing_on, admin_client: TestClient, client: TestClient):

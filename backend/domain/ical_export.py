@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from backend.core.errors import AppError
 from backend.domain.scheduler import WorkingCalendar, end_date, parse_date
 
 PRODID = "-//WBS Gantt//Task feed//EN"
@@ -66,8 +67,11 @@ def build_tasks_ics(
             continue  # a group is the frame around its tasks, not something to do on a day
         if owner_id is not None and task.get("owner_id") != owner_id:
             continue
-        start = parse_date(task["start_date"])
-        last = end_date(start, int(task["duration_days"]), calendar)
+        try:
+            start = parse_date(task["start_date"])
+            last = end_date(start, int(task["duration_days"]), calendar)
+        except (AppError, KeyError, TypeError, ValueError):
+            continue  # one unreadable task must not take the whole calendar down
         parent = by_id.get(task.get("parent_id")) if task.get("parent_id") else None
         owner = users_by_id.get(task.get("owner_id")) if task.get("owner_id") is not None else None
         summary = ("🚩 " if task.get("is_milestone") else "") + str(task.get("name") or "")

@@ -209,6 +209,18 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS task_dependencies (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    board_id INTEGER NOT NULL,
+    predecessor_id TEXT NOT NULL,
+    successor_id TEXT NOT NULL,
+    lag_days INTEGER NOT NULL DEFAULT 0 CHECK (lag_days >= 0),
+    created_at TEXT NOT NULL,
+    UNIQUE (predecessor_id, successor_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_task_dependencies_board ON task_dependencies(board_id);
+
 CREATE TABLE IF NOT EXISTS share_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK (kind IN ('view', 'ical')),
@@ -258,7 +270,7 @@ def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
 # Bump whenever `run_migrations()` changes the stored shape (new table, column, index, or data
 # rewrite). An existing database below this number gets a `pre-upgrade-*` backup before migrating;
 # one above it was written by a newer release and is refused (no silent downgrade).
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # The board every pre-multi-board database is migrated into; requests without a board land here.
 DEFAULT_BOARD_ID = 1
@@ -1107,6 +1119,7 @@ def ensure_daily_snapshot(conn: sqlite3.Connection, board_id: int) -> int | None
     hol_data = load_holidays_data()
     payload = {
         "tasks": active_tasks,
+        "dependencies": fetch_dependencies(conn, board_id),
         "users": fetch_all_users(conn),
         "task_types": fetch_all_task_types(conn),
         "holidays": hol_data["holidays"],
@@ -1131,6 +1144,74 @@ def ensure_daily_snapshot(conn: sqlite3.Connection, board_id: int) -> int | None
     )
     assert cur.lastrowid is not None
     return int(cur.lastrowid)
+
+
+def fetch_dependencies(conn: sqlite3.Connection, board_id: int) -> list[dict[str, Any]]:
+    """A board's Finish-to-Start links whose two tasks are both on the board and not archived.
+
+    Links of archived tasks stay stored and come back with the task; links of deleted tasks are
+    removed by `prune_orphan_dependencies`.
+    """
+    rows = conn.execute(
+        """
+        SELECT d.id, d.predecessor_id, d.successor_id, d.lag_days
+        FROM task_dependencies d
+        JOIN tasks p ON p.id = d.predecessor_id AND p.board_id = d.board_id AND p.archived_at IS NULL
+        JOIN tasks s ON s.id = d.successor_id AND s.board_id = d.board_id AND s.archived_at IS NULL
+        WHERE d.board_id = ?
+        ORDER BY d.id ASC
+        """,
+        (board_id,),
+    ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "predecessor_id": str(r["predecessor_id"]),
+            "successor_id": str(r["successor_id"]),
+            "lag_days": int(r["lag_days"]),
+        }
+        for r in rows
+    ]
+
+
+def prune_orphan_dependencies(conn: sqlite3.Connection, board_id: int) -> None:
+    """Drop links whose predecessor or successor no longer exists on the board at all."""
+    conn.execute(
+        """
+        DELETE FROM task_dependencies
+        WHERE board_id = ?
+          AND (
+              predecessor_id NOT IN (SELECT id FROM tasks WHERE board_id = ?)
+              OR successor_id NOT IN (SELECT id FROM tasks WHERE board_id = ?)
+          )
+        """,
+        (board_id, board_id, board_id),
+    )
+
+
+def replace_dependencies(conn: sqlite3.Connection, board_id: int, deps: Any, now_iso: str) -> None:
+    """Make a board's links equal to `deps` (from a snapshot or a backup), keeping only usable ones."""
+    task_ids = {str(r[0]) for r in conn.execute("SELECT id FROM tasks WHERE board_id = ?", (board_id,))}
+    conn.execute("DELETE FROM task_dependencies WHERE board_id = ?", (board_id,))
+    seen: set[tuple[str, str]] = set()
+    for dep in deps if isinstance(deps, list) else []:
+        if not isinstance(dep, dict):
+            continue
+        pred, succ = str(dep.get("predecessor_id") or ""), str(dep.get("successor_id") or "")
+        lag = dep.get("lag_days", 0)
+        if isinstance(lag, bool) or not isinstance(lag, int) or not 0 <= lag <= 365:
+            lag = 0
+        if pred == succ or pred not in task_ids or succ not in task_ids or (pred, succ) in seen:
+            continue
+        seen.add((pred, succ))
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO task_dependencies (
+                board_id, predecessor_id, successor_id, lag_days, created_at
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (board_id, pred, succ, lag, now_iso),
+        )
 
 
 def persist_task_layout(conn: sqlite3.Connection, tasks: list[dict[str, Any]], updated_at: str) -> None:

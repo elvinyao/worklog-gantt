@@ -1400,3 +1400,55 @@ test("share links: address parsing, link state and local expiry day", async () =
   assert.match(share.formatLocalDay("2026-12-27T12:00:00+00:00"), /^2026-12-2[78]$/);
   assert.ok(share.SHARE_EXPIRY_CHOICES.includes(0));
 });
+
+test("i18n: a page without a language switch follows the browser", async () => {
+  const i18n = await import("../frontend/js/core/i18n.js");
+  assert.equal(i18n.pickBrowserLang(["fr-FR", "zh-TW", "en"]), "zh");
+  assert.equal(i18n.pickBrowserLang(["EN-us"]), "en");
+  assert.equal(i18n.pickBrowserLang(["fr", "de"]), null);
+  assert.equal(i18n.pickBrowserLang(undefined), null);
+});
+
+test("dependencies: late links, task links, candidates and the connector path", async () => {
+  const deps = await import("../frontend/js/core/dependencies.js");
+  const { makeCalendarSet } = await import("../frontend/js/core/calendar.js");
+  const cal = makeCalendarSet(["2026-12-09"], [], null);
+  const tasks = [
+    { id: "a", name: "A", start_date: "2026-12-07", duration_days: 2, parent_id: null },
+    { id: "b", name: "B", start_date: "2026-12-09", duration_days: 1, parent_id: null },
+    { id: "c", name: "C", start_date: "2026-12-14", duration_days: 1, parent_id: null },
+    { id: "g", name: "G", start_date: "2026-12-07", duration_days: 5, parent_id: null, kind: "group" },
+    { id: "k", name: "K", start_date: "2026-12-07", duration_days: 1, parent_id: "g" },
+  ];
+  const links = [
+    { id: 1, predecessor_id: "a", successor_id: "b", lag_days: 0 },
+    { id: 2, predecessor_id: "a", successor_id: "c", lag_days: 1 },
+    { id: 3, predecessor_id: "a", successor_id: "gone", lag_days: 0 },
+  ];
+  // A ends Tue 12-08; 12-09 is a holiday, so the next working day is Thu 12-10.
+  assert.deepEqual(deps.findLateDependencies(tasks, links, cal), [
+    { id: 1, predecessor_id: "a", successor_id: "b", required_start: "2026-12-10" },
+  ]);
+  assert.deepEqual(deps.visibleDependencies(tasks, links).map((d) => d.id), [1, 2]);
+  const ofA = deps.linksOfTask("a", tasks, links);
+  assert.equal(ofA.predecessors.length, 0);
+  assert.deepEqual(ofA.successors.map((l) => l.task.id), ["b", "c"]);
+  assert.deepEqual(deps.linksOfTask("b", tasks, links).predecessors.map((l) => l.task.id), ["a"]);
+  // Not itself, not already linked; a child cannot wait for its own group, nor a group for its child.
+  assert.deepEqual(deps.predecessorCandidates("b", tasks, links).map((t) => t.id), ["c", "g", "k"]);
+  assert.deepEqual(deps.predecessorCandidates("k", tasks, links).map((t) => t.id), ["a", "b", "c"]);
+  assert.deepEqual(deps.predecessorCandidates("g", tasks, links).map((t) => t.id), ["a", "b", "c"]);
+
+  const from = { left: 0, right: 100, top: 0, bottom: 20 };
+  assert.equal(deps.buildDependencyPath(from, { left: 140, right: 200, top: 0, bottom: 20 }), "M100 10H140");
+  assert.equal(deps.buildDependencyPath(from, { left: 104, right: 200, top: 0, bottom: 20 }), "M100 10H104");
+  assert.equal(
+    deps.buildDependencyPath(from, { left: 140, right: 200, top: 40, bottom: 60 }),
+    "M100 10H108V50H140"
+  );
+  // The target starts before the source ends: the line goes round through the gap between rows.
+  assert.equal(
+    deps.buildDependencyPath(from, { left: 60, right: 90, top: 40, bottom: 60 }),
+    "M100 10H108V30H52V50H60"
+  );
+});

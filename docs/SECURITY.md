@@ -33,10 +33,11 @@
 4. **Share Links (unauthenticated read-only access)**:
    - Opt-in per deployment (`SHARE_LINKS_ENABLED`); with it off every public address answers `404` and links cannot be created, but existing ones can still be revoked.
    - A token is 32 random bytes; the database and backups hold only its SHA-256 and first four characters. The address is shown once, when the link is created.
-   - A wrong, revoked, expired or wrong-kind token gets the same `404 SHARE_NOT_FOUND`. Requests are limited per client address (120 a minute, 20 wrong tokens a minute → `429 RATE_LIMITED`).
+   - A wrong, revoked, expired or wrong-kind token gets the same `404 SHARE_NOT_FOUND`. Requests are limited per client address (120 a minute, 20 wrong tokens a minute → `429 RATE_LIMITED`); wrong tokens never block a valid one, because behind a reverse proxy without `TRUST_PROXY_HEADERS` every visitor shares the proxy's address.
    - Field trimming is an allow-list (`SHARED_TASK_FIELDS` in `backend/api/share.py`): no notes, custom fields, reminder settings, links, user names, chat handles, e-mail addresses, other boards, snapshots or archive. A new task field is not shared until it is added there on purpose.
-   - The share page is the normal app shell under the same strict CSP, served `no-store`, `noindex` and with `Referrer-Policy: no-referrer` so the token is not sent to other sites. It never calls a session endpoint.
+   - The share page is the normal app shell under the same strict CSP, served `no-store`, `noindex` and with `Referrer-Policy: no-referrer` so the token is not sent to other sites. It never calls a session endpoint. The token is masked in uvicorn's access log and in error logs; a reverse proxy in front keeps its own log, which should be treated as holding working links.
    - Every use bumps the link's counter and last-use time; the audit log gets `share_link_access` once per link, client address and day, plus `create_share_link` / `revoke_share_link`.
+   - A link answers only while its board is active, lists only the people who own a task on that board, and is revoked by any restore (JSON or `.db`), since a backup can predate a revoke.
    - Links are board-scoped, die with a JSON restore, and a `.db` restore brings back the links of that database (review them after restoring).
 
 ## Explicitly Out of Scope (Avoid Over-Engineering)

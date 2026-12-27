@@ -15,6 +15,7 @@ const UNDOABLE_REQUESTS = [
   ['DELETE', /^\/api\/tasks\/[^/]+$/],
   ['PUT', /^\/api\/board\/tasks\/(move|reorder)$/],
   ['POST', /^\/api\/templates\/[^/]+\/apply$/],
+  ['POST', /^\/api\/dependencies\/shift$/],
 ];
 
 function barePath(path) {

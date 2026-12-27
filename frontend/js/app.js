@@ -4,6 +4,7 @@
 
 import { api, getBoardId, setBoardId, setBoardObserver, setBoardRev } from './core/api.js';
 import { parseShareToken } from './core/share.js';
+import { findLateDependencies } from './core/dependencies.js';
 import { createUndoHistory } from './core/undo_history.js';
 import {
   applyReorderPreview,
@@ -32,6 +33,7 @@ import {
 import { GanttView } from './ui/gantt.js';
 import {
   getLang,
+  useBrowserLangIfUnset,
   getStatusInfo,
   getTypeName,
   setLang,
@@ -101,8 +103,10 @@ const state = {
   user: null,
   // Set on a `/share/<token>` address: the board is read through the link, without an account.
   shareToken: parseShareToken(window.location.pathname),
+  shareLoaded: false,
   board: {
     tasks: [],
+    dependencies: [],
     archived_tasks: [],
     archived_count: 0,
     users: [],
@@ -472,6 +476,7 @@ function getEffectiveBoard() {
   if (state.activeSnapshot?.payload) {
     return {
       tasks: state.activeSnapshot.payload.tasks || [],
+      dependencies: state.activeSnapshot.payload.dependencies || [],
       archived_tasks: [],
       archived_count: 0,
       users: state.activeSnapshot.payload.users || [],
@@ -552,6 +557,7 @@ function handleApiError(err, fallbackShowToast = true) {
   if (state.shareToken) {
     // No account behind a share link: a link that stopped working ends on its own page.
     if (err?.status === 401 || err?.status === 403 || err?.status === 404) enterShareGone();
+    else if (!state.shareLoaded) enterShareGone({ failed: true });
     else if (fallbackShowToast) showToast(translateError(err), 'error');
     return;
   }
@@ -953,15 +959,23 @@ function logoutToLoginScreen() {
   enterLoginScreen();
 }
 
-function enterShareGone() {
+// The page a share link ends on when it cannot show its board: `failed` is a load that may
+// work on another try (too many requests, server or network trouble), otherwise the link is gone.
+function enterShareGone({ failed = false } = {}) {
   closeAllModals({ silent: true });
   $('app-shell').hidden = true;
   $('login-screen').hidden = true;
+  $('share-gone-title').textContent = t(failed ? 'shareFailedTitle' : 'shareGoneTitle');
+  $('share-gone-text').textContent = t(failed ? 'shareFailedText' : 'shareGoneText');
+  $('btn-share-retry').hidden = !failed;
   $('share-gone').hidden = false;
 }
 
 // A share link shows one board, read-only, to someone who is not signed in.
 async function enterSharedView() {
+  // There is no language switch here, so follow the browser unless a language was chosen before.
+  useBrowserLangIfUnset(navigator.languages);
+  applyI18nToStaticDom();
   state.user = { id: 0, username: '', display_name: '', role: 'viewer' };
   state.editMode = false;
   state.activeSnapshot = null;
@@ -1027,12 +1041,14 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
           api.listSnapshots(),
         ]);
     if (state.shareToken) {
+      state.shareLoaded = true;
       const nameEl = $('share-board-name');
       nameEl.textContent = boardRes.board?.name || '';
       nameEl.hidden = !nameEl.textContent;
     }
     state.board = {
       tasks: boardRes.tasks || [],
+      dependencies: boardRes.dependencies || [],
       archived_tasks: state.showArchived ? boardRes.archived_tasks || [] : [],
       archived_count: Number.isInteger(boardRes.archived_count)
         ? boardRes.archived_count
@@ -1736,6 +1752,7 @@ function syncGanttData() {
     hideHolidays: state.hideHolidays,
     legendFilter: getEffectiveFilter(board),
   });
+  renderDependencyShiftButton();
 }
 
 // ---------------------------------------------------------------------------
@@ -1884,6 +1901,9 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
     onBoardConflict: (err) => {
       handleApiError(err);
     },
+    onDependenciesChanged: (res) => {
+      applyDependencyResult(res);
+    },
     onSaved: (updatedTasks) => {
       state.board.tasks = updatedTasks;
       renderQuickAddControls();
@@ -1927,6 +1947,63 @@ async function handleArchiveSelected(immediate = false) {
   } catch (err) {
     updateSelectionButtons();
     handleApiError(err);
+  }
+}
+
+// A dependency was added, changed or removed, or late tasks were shifted.
+function applyDependencyResult(res) {
+  state.board.dependencies = res.dependencies || [];
+  if (Array.isArray(res.tasks)) state.board.tasks = res.tasks;
+  if (res.conflicts) state.board.conflicts = res.conflicts;
+  renderQuickAddControls();
+  renderRepairButton();
+  syncGanttData();
+}
+
+function countLateDependencies(board) {
+  const calendar = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
+  return findLateDependencies(board.tasks, board.dependencies, calendar).length;
+}
+
+// Nothing moves on its own when a predecessor slips: the late links turn red, a line above the
+// board says how many there are, and an editor gets a button that pushes the waiting tasks back.
+function renderDependencyShiftButton() {
+  const banner = $('dep-banner');
+  if (!banner) return;
+  const count = state.activeSnapshot === null ? countLateDependencies(state.board) : 0;
+  banner.hidden = count === 0;
+  if (count === 0) return;
+  $('dep-banner-text').textContent = t('depLateBanner', { count });
+  $('btn-dep-shift').hidden = !canEditBoard();
+}
+
+async function handleCreateDependency(predecessorId, successorId) {
+  if (!canEditBoard()) return;
+  try {
+    const res = await api.createDependency({
+      predecessor_id: predecessorId,
+      successor_id: successorId,
+      lag_days: 0,
+    });
+    applyDependencyResult(res);
+    showToast(t('depCreated'), 'success');
+  } catch (err) {
+    handleApiError(err);
+  }
+}
+
+async function handleShiftDependents() {
+  if (!canEditBoard()) return;
+  const btn = $('btn-dep-shift');
+  btn.disabled = true;
+  try {
+    const res = await api.shiftDependents();
+    applyDependencyResult(res);
+    showToast(t('depShiftDone', { count: res.moved_count ?? 0 }), 'success');
+  } catch (err) {
+    handleApiError(err);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -2334,6 +2411,7 @@ function bindTimelineAndBoardEvents() {
   $('btn-back-latest').addEventListener('click', exitSnapshotMode);
   $('btn-restore-snapshot')?.addEventListener('click', handleRestoreActiveSnapshot);
   $('btn-repair')?.addEventListener('click', handleRepairBoard);
+  $('btn-dep-shift')?.addEventListener('click', handleShiftDependents);
   $('btn-report')?.addEventListener('click', () => {
     if (!state.user) return;
     openReportModal({
@@ -2625,8 +2703,10 @@ function bindTimelineAndBoardEvents() {
   });
 
   // Sync filters & ?task=<id> when navigating browser history (back/forward)
+  $('btn-share-retry').addEventListener('click', () => enterSharedView());
+
   window.addEventListener('popstate', async () => {
-    if (!state.user) return;
+    if (!state.user || state.shareToken) return;
     const urlBoardId = parseBoardIdFromUrl();
     const shownBoard = state.board.board;
     const sameBoard = urlBoardId === null ? shownBoard?.is_default !== false : urlBoardId === shownBoard?.id;
@@ -2699,6 +2779,9 @@ async function bootstrap() {
         state.selectedTaskId = taskId;
         updateSelectionButtons();
         syncQuickAddTargetForSelection(taskId);
+      },
+      onCreateDependency: (predecessorId, successorId) => {
+        handleCreateDependency(predecessorId, successorId);
       },
       onOpenDetail: (taskId) => {
         const isArch = (state.board.archived_tasks || []).some(

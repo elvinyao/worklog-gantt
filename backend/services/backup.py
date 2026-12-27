@@ -35,6 +35,7 @@ from backend.core.db import (
     get_connection,
     mark_db_uninitialized,
     merge_type_naming,
+    replace_dependencies,
     row_to_audit_log,
     row_to_notification_channel,
     row_to_task_type,
@@ -392,6 +393,15 @@ def export_full_json() -> dict[str, Any]:
                 """
             ).fetchall()
         ]
+        task_dependencies = [
+            {
+                "board_id": int(r["board_id"]),
+                "predecessor_id": str(r["predecessor_id"]),
+                "successor_id": str(r["successor_id"]),
+                "lag_days": int(r["lag_days"]),
+            }
+            for r in conn.execute("SELECT * FROM task_dependencies ORDER BY id ASC").fetchall()
+        ]
         recurring_rules = [
             {
                 "id": r["id"],
@@ -449,6 +459,7 @@ def export_full_json() -> dict[str, Any]:
         "tasks": tasks,
         "snapshots": snapshots,
         "recurring_rules": recurring_rules,
+        "task_dependencies": task_dependencies,
         "task_templates": task_templates,
         "notification_channels": notification_channels,
         "audit_logs": audit_logs,
@@ -554,6 +565,11 @@ def restore_db_bytes(
                     dst_conn.execute("PRAGMA foreign_keys = ON")
                     run_migrations(dst_conn)
                     sync_parent_progress(dst_conn)
+                    # A copy can predate a revoke: every share link ends with a restore, as it
+                    # does for a JSON restore, and has to be handed out again on purpose.
+                    dst_conn.execute(
+                        "UPDATE share_links SET revoked_at = ? WHERE revoked_at IS NULL", (now_iso_in_tz(),)
+                    )
                     _preserve_admin_session(dst_conn, session_token, current_user)
                     dst_conn.commit()
                     dst_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -844,6 +860,7 @@ def restore_json_payload(
                 conn.execute("DELETE FROM task_templates")
                 conn.execute("DELETE FROM recurring_rules")
                 conn.execute("DELETE FROM snapshots")
+                conn.execute("DELETE FROM task_dependencies")
                 conn.execute("DELETE FROM tasks")
                 conn.execute("DELETE FROM task_types")
                 conn.execute("DELETE FROM sessions")
@@ -994,6 +1011,17 @@ def restore_json_payload(
                             str(rr.get("updated_at") or now_iso),
                         ),
                     )
+
+                # Links between tasks (absent in backups from before they existed).
+                raw_deps = payload.get("task_dependencies") if isinstance(payload, dict) else None
+                deps_by_board: dict[int, list[Any]] = {}
+                for dep in raw_deps if isinstance(raw_deps, list) else []:
+                    if isinstance(dep, dict):
+                        bid = dep.get("board_id", DEFAULT_BOARD_ID)
+                        if isinstance(bid, int) and not isinstance(bid, bool):
+                            deps_by_board.setdefault(bid, []).append(dep)
+                for bid, board_deps in deps_by_board.items():
+                    replace_dependencies(conn, bid, board_deps, now_iso)
 
                 for tpl in task_templates:
                     cjson = (

@@ -44,6 +44,7 @@ const BOARD_SCOPED_PATHS = [
   /^\/api\/snapshots(\/|$)/,
   /^\/api\/recurring(\/|$)/,
   /^\/api\/share-links(\/|$)/,
+  /^\/api\/dependencies(\/|$)/,
   /^\/api\/templates\/from-group\//,
   /^\/api\/templates\/[^/]+\/apply$/,
 ];
@@ -238,6 +239,18 @@ export const api = {
       method: 'DELETE',
       sendRev: true,
     }),
+  createDependency: (payload) =>
+    request('/api/dependencies', { method: 'POST', body: payload, sendRev: true }),
+  updateDependency: (id, payload) =>
+    request(`/api/dependencies/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: payload,
+      sendRev: true,
+    }),
+  deleteDependency: (id) =>
+    request(`/api/dependencies/${encodeURIComponent(id)}`, { method: 'DELETE', sendRev: true }),
+  shiftDependents: () =>
+    request('/api/dependencies/shift', { method: 'POST', sendRev: true }),
   repairBoard: () =>
     request('/api/board/repair', { method: 'POST', sendRev: true }),
   // Undo / redo: put the active tasks back to a list this browser saw earlier

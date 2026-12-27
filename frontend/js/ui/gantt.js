@@ -48,6 +48,11 @@ import {
   computeFitAllView,
 } from '../core/gantt_helpers.js';
 import {
+  buildDependencyPath,
+  findLateDependencies,
+  visibleDependencies,
+} from '../core/dependencies.js';
+import {
   formatDays,
   formatMonthHeader,
   formatMonthLabel,
@@ -61,6 +66,7 @@ import {
 
 const ZOOM_STEPS = [18, 22, 26, 30, 36, 44, 54, 66, 84];
 const DRAG_THRESHOLD_PX = 4;
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const SCALE_ORDER = ['quarter', 'month', 'week', 'day'];
 const SCALE_PRESETS = {
@@ -767,6 +773,16 @@ export class GanttView {
 
       this._blurActiveControl();
 
+      const linkEl = e.target.closest('.g-link-handle');
+      if (linkEl && this.canEdit) {
+        const fromId = linkEl.closest('[data-task-id]')?.dataset.taskId;
+        if (fromId && this.board.tasks.some((item) => item.id === fromId)) {
+          e.preventDefault();
+          this._startLinkDrag(fromId, e);
+        }
+        return;
+      }
+
       const handleEl = e.target.closest('.g-handle-l, .g-handle-r');
       const barEl = e.target.closest('[data-task-id]');
       if (!barEl) {
@@ -844,11 +860,19 @@ export class GanttView {
     });
 
     window.addEventListener('pointermove', (e) => {
+      if (this.linkDrag && e.pointerId === this.linkDrag.pointerId) {
+        this._onLinkDragMove(e);
+        return;
+      }
       if (!this.drag || e.pointerId !== this.drag.pointerId) return;
       this._onDragMove(e);
     });
 
     const onEnd = (e) => {
+      if (this.linkDrag && e.pointerId === this.linkDrag.pointerId) {
+        this._onLinkDragEnd(e, e.type === 'pointercancel');
+        return;
+      }
       if (!this.drag || e.pointerId !== this.drag.pointerId) return;
       this._onDragEnd(e.type === 'pointercancel');
     };
@@ -1585,6 +1609,7 @@ export class GanttView {
   setData(board, options = {}) {
     this.board = {
       tasks: board.tasks || [],
+      dependencies: board.dependencies || [],
       archived_tasks: board.archived_tasks || [],
       users: board.users || [],
       task_types: board.task_types || [],
@@ -3079,6 +3104,156 @@ export class GanttView {
 
     gFrag.appendChild(tasksLayer);
     gridBody.appendChild(gFrag);
+    // Drawn from where the bars ended up, so the lines follow a drag preview too.
+    this._renderDependencyLines(tasks);
+  }
+
+  // --- Dependencies: lines between bars, and dragging a new one from a bar's link handle ---
+
+  // Where a task is drawn, in grid coordinates. A task hidden inside a collapsed group is
+  // represented by its group's bar; a group by its heading line.
+  _dependencyBox(taskId, tasksById, originRect) {
+    const { gridBody } = this.dom;
+    const find = (id) => gridBody.querySelector(`[data-task-id="${CSS.escape(String(id))}"]`);
+    let node = find(taskId);
+    if (!node) {
+      const parentId = tasksById.get(taskId)?.parent_id;
+      if (parentId) node = find(parentId);
+    }
+    if (!node) return null;
+    const rect = node.getBoundingClientRect();
+    let top = rect.top;
+    let bottom = rect.bottom;
+    const head = node.classList.contains('g-group-frame') ? node.querySelector('.g-group-head') : null;
+    if (head) {
+      const headRect = head.getBoundingClientRect();
+      top = headRect.top;
+      bottom = headRect.bottom;
+    }
+    return {
+      left: rect.left - originRect.left,
+      right: rect.right - originRect.left,
+      top: top - originRect.top,
+      bottom: bottom - originRect.top,
+    };
+  }
+
+  _renderDependencyLines(tasks) {
+    const { gridBody } = this.dom;
+    this.lateSuccessorIds = new Set();
+    const deps = visibleDependencies(tasks, this.board.dependencies);
+    if (deps.length === 0) return;
+    const late = findLateDependencies(tasks, deps, this.holidaySet);
+    const lateIds = new Set(late.map((item) => item.id));
+    this.lateSuccessorIds = new Set(late.map((item) => item.successor_id));
+
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'g-deps');
+    svg.setAttribute('width', String(Math.round(this.visibleDays.length * this.dayWidth)));
+    svg.setAttribute('height', String(this.totalBodyHeight));
+    svg.setAttribute('aria-hidden', 'true');
+    const defs = document.createElementNS(SVG_NS, 'defs');
+    for (const kind of ['ok', 'late']) {
+      const marker = document.createElementNS(SVG_NS, 'marker');
+      marker.setAttribute('id', `g-dep-arrow-${kind}`);
+      marker.setAttribute('class', `g-dep-arrow is-${kind}`);
+      marker.setAttribute('viewBox', '0 0 8 8');
+      marker.setAttribute('refX', '7');
+      marker.setAttribute('refY', '4');
+      marker.setAttribute('markerUnits', 'userSpaceOnUse');
+      marker.setAttribute('markerWidth', '8');
+      marker.setAttribute('markerHeight', '8');
+      marker.setAttribute('orient', 'auto');
+      const tip = document.createElementNS(SVG_NS, 'path');
+      tip.setAttribute('d', 'M0 0L8 4L0 8Z');
+      marker.appendChild(tip);
+      defs.appendChild(marker);
+    }
+    svg.appendChild(defs);
+
+    const tasksById = new Map(tasks.map((task) => [task.id, task]));
+    const originRect = gridBody.getBoundingClientRect();
+    const boxes = new Map();
+    const boxOf = (id) => {
+      if (!boxes.has(id)) boxes.set(id, this._dependencyBox(id, tasksById, originRect));
+      return boxes.get(id);
+    };
+    for (const dep of deps) {
+      const from = boxOf(dep.predecessor_id);
+      const to = boxOf(dep.successor_id);
+      if (!from || !to || from === to) continue;
+      const isLate = lateIds.has(dep.id);
+      const path = document.createElementNS(SVG_NS, 'path');
+      path.setAttribute('class', `g-dep${isLate ? ' is-late' : ''}`);
+      path.setAttribute('d', buildDependencyPath(from, to));
+      path.setAttribute('marker-end', `url(#g-dep-arrow-${isLate ? 'late' : 'ok'})`);
+      svg.appendChild(path);
+    }
+    gridBody.appendChild(svg);
+    for (const id of this.lateSuccessorIds) {
+      gridBody
+        .querySelector(`[data-task-id="${CSS.escape(String(id))}"]`)
+        ?.classList.add('is-dep-late');
+    }
+  }
+
+  _startLinkDrag(taskId, e) {
+    const { gridBody } = this.dom;
+    const originRect = gridBody.getBoundingClientRect();
+    const bar = e.target.closest('[data-task-id]').getBoundingClientRect();
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'g-deps g-deps-drag');
+    svg.setAttribute('width', String(gridBody.scrollWidth));
+    svg.setAttribute('height', String(gridBody.scrollHeight));
+    const line = document.createElementNS(SVG_NS, 'path');
+    line.setAttribute('class', 'g-dep is-drawing');
+    svg.appendChild(line);
+    gridBody.appendChild(svg);
+    this.linkDrag = {
+      pointerId: e.pointerId,
+      fromId: taskId,
+      x1: bar.right - originRect.left,
+      y1: (bar.top + bar.bottom) / 2 - originRect.top,
+      svg,
+      line,
+      targetEl: null,
+    };
+    gridBody.classList.add('is-linking');
+    this._onLinkDragMove(e);
+  }
+
+  _linkTargetAt(clientX, clientY, fromId) {
+    const hit = document.elementFromPoint(clientX, clientY)?.closest?.('[data-task-id]');
+    if (!hit || !this.dom.gridBody.contains(hit)) return null;
+    const id = hit.dataset.taskId;
+    if (id === fromId) return null;
+    // Only tasks of the live board can be linked (not archived rows).
+    return this.board.tasks.some((task) => task.id === id) ? hit : null;
+  }
+
+  _onLinkDragMove(e) {
+    const drag = this.linkDrag;
+    const originRect = this.dom.gridBody.getBoundingClientRect();
+    const x = e.clientX - originRect.left;
+    const y = e.clientY - originRect.top;
+    drag.line.setAttribute('d', `M${Math.round(drag.x1)} ${Math.round(drag.y1)}L${Math.round(x)} ${Math.round(y)}`);
+    const target = this._linkTargetAt(e.clientX, e.clientY, drag.fromId);
+    if (target !== drag.targetEl) {
+      drag.targetEl?.classList.remove('is-link-target');
+      target?.classList.add('is-link-target');
+      drag.targetEl = target;
+    }
+  }
+
+  _onLinkDragEnd(e, cancelled) {
+    const drag = this.linkDrag;
+    this.linkDrag = null;
+    const target = cancelled ? null : this._linkTargetAt(e.clientX, e.clientY, drag.fromId);
+    drag.targetEl?.classList.remove('is-link-target');
+    drag.svg.remove();
+    this.dom.gridBody.classList.remove('is-linking');
+    this._lastDragEndAt = Date.now();
+    if (target) this.cb.onCreateDependency?.(drag.fromId, target.dataset.taskId);
   }
 
   _createCollapsedGroupBar(group, topPx, heightPx, childrenByParent) {
@@ -3359,7 +3534,12 @@ export class GanttView {
 
     if (this.canEdit) {
       if (!span.clippedLeft) bar.appendChild(el('div', 'g-handle-l'));
-      if (!span.clippedRight) bar.appendChild(el('div', 'g-handle-r'));
+      if (!span.clippedRight) {
+        bar.appendChild(el('div', 'g-handle-r'));
+        const link = el('div', 'g-link-handle');
+        link.title = t('depLinkHandleTip');
+        bar.appendChild(link);
+      }
     }
 
     return bar;

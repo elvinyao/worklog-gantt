@@ -1,6 +1,12 @@
 // Task Detail / Edit Modal (Focalboard-style custom fields & per-task reminders)
 import { api } from '../../core/api.js';
 import { endIso, makeCalendarSet, parseIsoDay } from '../../core/calendar.js';
+import {
+  MAX_LAG_DAYS,
+  findLateDependencies,
+  linksOfTask,
+  predecessorCandidates,
+} from '../../core/dependencies.js';
 import { buildMemberTaskPatch } from '../../core/gantt_helpers.js';
 import {
   getKindLabel,
@@ -37,6 +43,7 @@ export function openTaskModal({
   onUnarchived,
   onPurged,
   onTemplateSaved,
+  onDependenciesChanged,
   onToast,
 }) {
   const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
@@ -305,6 +312,114 @@ export function openTaskModal({
   noteInput.disabled = !canEditValues;
   noteRow.appendChild(noteInput);
   body.appendChild(noteRow);
+
+  // Dependencies (Finish-to-Start). A change here is saved at once, apart from the form.
+  let depState = isArchived ? [] : board.dependencies || [];
+  let depTasks = board.tasks || [];
+  const canLink = isAdminUser && !isArchived;
+  const depRow = el('div', 'form-row dep-section');
+  const runDep = async (call) => {
+    try {
+      const res = await call();
+      depState = res.dependencies || [];
+      if (Array.isArray(res.tasks)) depTasks = res.tasks;
+      onDependenciesChanged?.(res);
+    } catch (err) {
+      if (err?.error_code === 'BOARD_CONFLICT') {
+        close();
+        onBoardConflict?.(err);
+        return;
+      }
+      showErr(err);
+    }
+    renderDeps();
+  };
+  const renderDeps = () => {
+    depRow.innerHTML = '';
+    const { predecessors, successors } = linksOfTask(task.id, depTasks, depState);
+    depRow.hidden = !canLink && predecessors.length + successors.length === 0;
+    if (depRow.hidden) return;
+    depRow.appendChild(el('label', 'form-label', t('depSectionTitle')));
+    const late = new Map(
+      findLateDependencies(depTasks, depState, holidaySet).map((item) => [item.id, item])
+    );
+    const list = el('div', 'dep-list');
+    const addItem = (kindLabel, link, showHint) => {
+      const { dependency, task: other } = link;
+      const item = el('div', 'dep-item');
+      item.appendChild(el('span', 'dep-kind', kindLabel));
+      const name = el('span', 'dep-name', other.name);
+      name.title = other.name;
+      item.appendChild(name);
+      const lateInfo = late.get(dependency.id);
+      if (lateInfo) {
+        item.classList.add('is-late');
+        if (showHint) {
+          item.appendChild(
+            el('span', 'dep-late', t('depLateHint', { date: lateInfo.required_start }))
+          );
+        }
+      }
+      const lag = el('input', 'form-input form-input-sm input-num-xs dep-lag');
+      lag.type = 'number';
+      lag.min = '0';
+      lag.max = String(MAX_LAG_DAYS);
+      lag.value = String(dependency.lag_days);
+      lag.title = t('depLagLabel');
+      lag.setAttribute('aria-label', t('depLagLabel'));
+      lag.disabled = !canLink;
+      lag.addEventListener('change', () => {
+        const value = parseInt(lag.value, 10);
+        if (!Number.isInteger(value) || value < 0 || value > MAX_LAG_DAYS) {
+          lag.value = String(dependency.lag_days);
+          return;
+        }
+        if (value === dependency.lag_days) return;
+        runDep(() => api.updateDependency(dependency.id, { lag_days: value }));
+      });
+      item.appendChild(lag);
+      if (canLink) {
+        const del = el('button', 'btn btn-xs btn-ghost dep-del', '×');
+        del.type = 'button';
+        del.title = t('depRemoveTip');
+        del.setAttribute('aria-label', t('depRemoveTip'));
+        del.addEventListener('click', () => runDep(() => api.deleteDependency(dependency.id)));
+        item.appendChild(del);
+      }
+      list.appendChild(item);
+    };
+    for (const link of predecessors) addItem(t('depPredecessor'), link, true);
+    for (const link of successors) addItem(t('depSuccessor'), link, false);
+    if (list.childElementCount > 0) depRow.appendChild(list);
+    if (canLink) {
+      const candidates = predecessorCandidates(task.id, depTasks, depState);
+      const addBox = el('div', 'dep-add');
+      const select = el('select', 'form-select form-select-sm');
+      select.setAttribute('aria-label', t('depAddPlaceholder'));
+      const first = el('option', '', t('depAddPlaceholder'));
+      first.value = '';
+      select.appendChild(first);
+      const byId = new Map(depTasks.map((item) => [item.id, item]));
+      for (const cand of candidates) {
+        const parent = cand.parent_id ? byId.get(cand.parent_id) : null;
+        const opt = el('option', '', parent ? `${parent.name} / ${cand.name}` : cand.name);
+        opt.value = cand.id;
+        select.appendChild(opt);
+      }
+      select.disabled = candidates.length === 0;
+      select.addEventListener('change', () => {
+        if (!select.value) return;
+        const predecessorId = select.value;
+        runDep(() =>
+          api.createDependency({ predecessor_id: predecessorId, successor_id: task.id, lag_days: 0 })
+        );
+      });
+      addBox.appendChild(select);
+      depRow.appendChild(addBox);
+    }
+  };
+  renderDeps();
+  body.appendChild(depRow);
 
   // Custom Fields (Focalboard-style 2-column properties + Select dropdown)
   const cfState = (task.custom_fields || []).map((cf) => ({

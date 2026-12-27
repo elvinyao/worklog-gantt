@@ -305,20 +305,23 @@ def update_channel(
                     incoming.pop(key, None)
                 incoming.pop(f"{key}_set", None)
             merged_config.update(incoming)
-            has_secret = any(current["config"].get(key) for key in plugin.secret_fields)
-            moved = [
-                key
-                for key in getattr(plugin, "secret_bound_fields", ())
-                if key in incoming
-                and str(incoming[key]).strip() != str(current["config"].get(key, "")).strip()
-            ]
-            if has_secret and moved and not secret_given:
-                raise AppError(
-                    400,
-                    "INVALID_NOTIFICATION_CONFIG",
-                    "Enter the password again when the server, port or user name changes",
-                )
+        else:
+            secret_given = True
         validated_config = plugin.validate_config(merged_config, require_complete=enabled)
+        # Compared after validation, so an empty port that falls back to the stored default, or a
+        # host typed in another case, does not count as a change.
+        has_secret = any(current["config"].get(key) for key in plugin.secret_fields)
+        moved = [
+            key
+            for key in getattr(plugin, "secret_bound_fields", ())
+            if str(validated_config.get(key, "")).lower() != str(current["config"].get(key, "")).lower()
+        ]
+        if has_secret and moved and not secret_given:
+            raise AppError(
+                400,
+                "INVALID_NOTIFICATION_CONFIG",
+                "Enter the password again when the server, port or user name changes",
+            )
         # Which boards the channel reports on is the same for every plugin, so it is kept here
         # rather than in each plugin's own validation. Empty = every active board.
         known_board_ids = {int(r[0]) for r in conn.execute("SELECT id FROM boards")}

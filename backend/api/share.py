@@ -30,6 +30,7 @@ from backend.core.db import (
     fetch_all_tasks,
     fetch_all_users,
     fetch_board,
+    fetch_dependencies,
     get_board_rev,
     get_connection,
     record_audit_log,
@@ -85,26 +86,49 @@ def _prune(bucket: deque[float], now: float) -> None:
         bucket.popleft()
 
 
-def _check_rate(client_ip: str) -> None:
-    now = time.monotonic()
+def _too_many() -> AppError:
+    return AppError(429, "RATE_LIMITED", "Too many requests; please try again later")
+
+
+_SWEEP_ABOVE = 2_000
+
+
+def _sweep(table: dict[str, deque[float]], now: float) -> None:
+    """Forget addresses with nothing left in the window, so one request each cannot fill memory."""
+    if len(table) <= _SWEEP_ABOVE:
+        return
+    for key in list(table):
+        _prune(table[key], now)
+        if not table[key]:
+            del table[key]
+
+
+def _check_rate(client_ip: str, now: float | None = None) -> None:
+    """Every public request counts against its address, whatever token it carries."""
+    now = time.monotonic() if now is None else now
     with _RATE_LOCK:
+        _sweep(_HITS, now)
         hits = _HITS.setdefault(client_ip, deque())
-        misses = _MISSES.setdefault(client_ip, deque())
         _prune(hits, now)
-        _prune(misses, now)
-        if len(hits) >= _MAX_REQUESTS_PER_WINDOW or len(misses) >= _MAX_MISSES_PER_WINDOW:
-            raise AppError(429, "RATE_LIMITED", "Too many requests; please try again later")
+        if len(hits) >= _MAX_REQUESTS_PER_WINDOW:
+            raise _too_many()
         hits.append(now)
-        # Keep the tables from growing without bound when many addresses each ask once.
-        if len(_HITS) > 10_000:
-            for key in [k for k, v in _HITS.items() if not v]:
-                _HITS.pop(key, None)
-                _MISSES.pop(key, None)
 
 
-def _record_miss(client_ip: str) -> None:
+def _record_miss(client_ip: str, now: float | None = None) -> None:
+    """A wrong token. Past the limit the address is told to slow down instead of "not found".
+
+    Only wrong tokens are held back: behind a reverse proxy every visitor has the proxy's
+    address, and one person guessing must not close valid links for everyone else.
+    """
+    now = time.monotonic() if now is None else now
     with _RATE_LOCK:
-        _MISSES.setdefault(client_ip, deque()).append(time.monotonic())
+        _sweep(_MISSES, now)
+        misses = _MISSES.setdefault(client_ip, deque())
+        _prune(misses, now)
+        if len(misses) >= _MAX_MISSES_PER_WINDOW:
+            raise _too_many()
+        misses.append(now)
 
 
 def hash_share_token(token: str) -> str:
@@ -180,14 +204,18 @@ def create_share_link(
     token = secrets.token_urlsafe(32)
     with DB_LOCK, get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        require_board(conn, board_id)
+        require_board(conn, board_id, writable=True)
         if (
             owner_id is not None
             and conn.execute("SELECT 1 FROM users WHERE id = ?", (owner_id,)).fetchone() is None
         ):
             raise AppError(400, "INVALID_INPUT", "owner_id names a user that does not exist")
         live = conn.execute(
-            "SELECT COUNT(*) FROM share_links WHERE board_id = ? AND revoked_at IS NULL", (board_id,)
+            """
+            SELECT COUNT(*) FROM share_links
+            WHERE board_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+            """,
+            (board_id, datetime.now(UTC).isoformat(timespec="seconds")),
         ).fetchone()[0]
         if live >= MAX_SHARE_LINKS_PER_BOARD:
             raise AppError(400, "SHARE_LINK_LIMIT", f"At most {MAX_SHARE_LINKS_PER_BOARD} links per board")
@@ -271,20 +299,36 @@ def _open_link(request: Request, token: str, kind: str) -> dict[str, Any]:
     now_iso = datetime.now(UTC).isoformat(timespec="seconds")
     today_iso = today_in_tz().isoformat()
     with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM share_links WHERE token_hash = ? AND kind = ?", (hash_share_token(token), kind)
         ).fetchone()
+        board = fetch_board(conn, int(row["board_id"])) if row is not None else None
         if (
             row is None
             or row["revoked_at"] is not None
             or (row["expires_at"] and row["expires_at"] <= now_iso)
-            or fetch_board(conn, int(row["board_id"])) is None
+            # An archived board is put away: its links stop answering until it is brought back.
+            or board is None
+            or board["archived"]
         ):
+            conn.rollback()
             _record_miss(client_ip)
             raise not_found
         # Access audit: a counter and last-use time on every request, and one audit-log line per
-        # link, client address and day (a calendar app polls many times a day).
-        seen_today = (row["last_used_at"] or "")[:10] == today_iso and row["last_used_ip"] == client_ip
+        # link, client address and day (a calendar app polls many times a day, and one feed is
+        # often read from several addresses in turn).
+        seen_today = (
+            conn.execute(
+                """
+                SELECT 1 FROM audit_logs
+                WHERE action = 'share_link_access' AND target_id = ? AND ip_address = ? AND created_at >= ?
+                LIMIT 1
+                """,
+                (str(row["id"]), client_ip, today_iso),
+            ).fetchone()
+            is not None
+        )
         conn.execute(
             "UPDATE share_links SET use_count = use_count + 1, last_used_at = ?, last_used_ip = ?"
             " WHERE id = ?",
@@ -313,8 +357,10 @@ def _calendar(hol_data: dict[str, Any]) -> WorkingCalendar:
 
 
 @router.get("/share/{token}/board")
-def get_shared_board(token: str, request: Request) -> dict[str, Any]:
+def get_shared_board(token: str, request: Request, response: Response) -> dict[str, Any]:
     link = _open_link(request, token, "view")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Robots-Tag"] = "noindex"
     hol_data = load_holidays_data()
     with get_connection() as conn:
         board = require_board(conn, link["board_id"])
@@ -322,6 +368,8 @@ def get_shared_board(token: str, request: Request) -> dict[str, Any]:
         users = fetch_all_users(conn)
         task_types = fetch_all_task_types(conn)
         board_rev = get_board_rev(conn, link["board_id"])
+        dependencies = fetch_dependencies(conn, link["board_id"])
+    owner_ids = {t.get("owner_id") for t in tasks}
     return {
         "shared": True,
         "tasks": [
@@ -337,8 +385,12 @@ def get_shared_board(token: str, request: Request) -> dict[str, Any]:
                 "color": u["color"],
             }
             for u in users
+            # Only the people who own something on this board: the user list is instance-wide.
+            if u["id"] in owner_ids
         ],
         "task_types": task_types,
+        # Which bar waits for which: ids and a day count, nothing else.
+        "dependencies": dependencies,
         "holidays": hol_data["holidays"],
         "holiday_names": hol_data["holiday_names"],
         "special_workdays": hol_data["special_workdays"],
