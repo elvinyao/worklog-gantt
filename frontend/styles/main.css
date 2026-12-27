@@ -4592,6 +4592,19 @@ body.is-shared .tb-divider:has(+ .tb-history-group) {
   gap: var(--space-6);
   align-items: center;
 }
+.tpl-child-th {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+.tpl-child-pad-ms {
+  width: 35px;
+}
+.tpl-child-pad-btn {
+  width: var(--ctrl-h-sm);
+}
 .tpl-child-row .input-num-xs {
   width: 100%;
   min-width: 0;

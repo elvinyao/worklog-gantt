@@ -218,6 +218,19 @@ export async function renderTemplatesPanel(
     const childList = el('div', 'tpl-children-list');
     const renderChildrenRows = () => {
       childList.innerHTML = '';
+      if (draft.children.length > 0) {
+        // Column names: three of the fields are bare numbers that mean nothing without one.
+        const head = el('div', 'tpl-child-row tpl-child-head');
+        head.setAttribute('aria-hidden', 'true');
+        for (const key of ['fieldName', 'fieldType', 'fieldOwner', 'tplOffset', 'colDays', 'tplLane']) {
+          const cell = el('span', 'tpl-child-th', t(key));
+          cell.title = t(key);
+          head.appendChild(cell);
+        }
+        // Stand-ins for the milestone box and the remove button, so the columns line up.
+        head.append(el('span', 'tpl-child-pad-ms'), el('span', 'tpl-child-pad-btn'));
+        childList.appendChild(head);
+      }
       draft.children.forEach((c, idx) => {
         const row = el('div', 'tpl-child-row');
 
