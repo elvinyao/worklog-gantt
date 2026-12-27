@@ -115,6 +115,7 @@ const state = {
   // Set on a `/share/<token>` address: the board is read through the link, without an account.
   shareToken: parseShareToken(window.location.pathname),
   shareLoaded: false,
+  multiSelected: [],
   showLoad: readShowLoad(),
   baseline: null,
   baselineBoardId: undefined,
@@ -290,6 +291,7 @@ async function switchBoard(boardId, { push = true, updateUrl = true } = {}) {
   setBoardId(boardId);
   setBoardRev(null);
   undoHistory.invalidate();
+  state.multiSelected = [];
   state.activeSnapshot = null;
   state.selectedTaskId = null;
   state.suggestedTarget = null;
@@ -1804,6 +1806,7 @@ function syncGanttData() {
   gantt.setData(board, {
     canEdit: canEditBoard(),
     showLoad: state.showLoad,
+    multiSelectedIds: canEditBoard() ? state.multiSelected : [],
     // The original plan is drawn under the live board only, not under another snapshot.
     baselineTasks: state.activeSnapshot === null && state.baseline ? state.baseline.tasks : null,
     canRestoreSingleTask: isAdmin() && state.editMode && state.activeSnapshot !== null,
@@ -1814,6 +1817,7 @@ function syncGanttData() {
     legendFilter: getEffectiveFilter(board),
   });
   renderDependencyShiftButton();
+  renderBulkBar();
 }
 
 // ---------------------------------------------------------------------------
@@ -2066,6 +2070,104 @@ async function handleShiftDependents() {
   } finally {
     btn.disabled = false;
   }
+}
+
+// Bulk actions: Ctrl / Cmd / Shift + click picks several tasks; a strip above the board acts on them.
+function selectedForBulk() {
+  const live = new Set(state.board.tasks.map((task) => task.id));
+  return state.multiSelected.filter((id) => live.has(id));
+}
+
+function renderBulkBar() {
+  const bar = $('bulk-bar');
+  if (!bar) return;
+  const ids = canEditBoard() ? selectedForBulk() : [];
+  bar.hidden = ids.length === 0;
+  if (ids.length === 0) return;
+  $('bulk-count').textContent = t('bulkSelected', { count: ids.length });
+  const ownerSel = $('bulk-owner');
+  ownerSel.innerHTML = '';
+  const ownerFirst = new Option(t('bulkOwnerPlaceholder'), '');
+  ownerSel.appendChild(ownerFirst);
+  for (const user of state.board.users) {
+    ownerSel.appendChild(new Option(user.display_name || user.username, String(user.id)));
+  }
+  const statusSel = $('bulk-status');
+  statusSel.innerHTML = '';
+  statusSel.appendChild(new Option(t('bulkStatusPlaceholder'), ''));
+  for (const key of ['todo', 'in_progress', 'done']) {
+    const info = getStatusInfo(key);
+    statusSel.appendChild(new Option(`${info.icon} ${info.label}`, key));
+  }
+}
+
+function clearBulkSelection() {
+  state.multiSelected = [];
+  gantt?.setMultiSelected([]);
+  renderBulkBar();
+}
+
+async function runBulkUpdate(change) {
+  const ids = selectedForBulk();
+  if (!canEditBoard() || ids.length === 0) return;
+  try {
+    const res = await api.bulkUpdateTasks({ task_ids: ids, ...change });
+    state.board.tasks = res.tasks;
+    renderQuickAddControls();
+    syncGanttData();
+    renderBulkBar();
+    showToast(t('bulkDone', { count: res.changed_count ?? ids.length }), 'success');
+  } catch (err) {
+    renderBulkBar();
+    handleApiError(err);
+  }
+}
+
+async function handleBulkArchive() {
+  const ids = selectedForBulk();
+  if (!canEditBoard() || ids.length === 0) return;
+  const ok = await openConfirmModal({
+    message: t('bulkArchiveConfirm', { count: ids.length }),
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    const res = await api.bulkArchiveTasks(ids);
+    state.multiSelected = [];
+    await applyArchiveMutationResult(res, { selectTaskId: null });
+    renderBulkBar();
+    showToast(t('bulkArchived', { count: res.archived_ids?.length ?? ids.length }), 'success');
+  } catch (err) {
+    handleApiError(err);
+  }
+}
+
+function bindBulkBar() {
+  $('bulk-owner').addEventListener('change', (e) => {
+    const ownerId = Number.parseInt(e.target.value, 10);
+    if (Number.isInteger(ownerId)) runBulkUpdate({ owner_id: ownerId });
+  });
+  $('bulk-status').addEventListener('change', (e) => {
+    if (e.target.value) runBulkUpdate({ status: e.target.value });
+  });
+  const shift = () => {
+    const input = $('bulk-shift-days');
+    const days = Number.parseInt(input.value, 10);
+    if (!Number.isInteger(days) || days === 0 || Math.abs(days) > 365) {
+      input.focus();
+      return;
+    }
+    runBulkUpdate({ shift_days: days });
+  };
+  $('btn-bulk-shift').addEventListener('click', shift);
+  $('bulk-shift-days').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      shift();
+    }
+  });
+  $('btn-bulk-archive').addEventListener('click', handleBulkArchive);
+  $('btn-bulk-clear').addEventListener('click', clearBulkSelection);
 }
 
 async function handleRepairBoard() {
@@ -2540,6 +2642,7 @@ function bindTimelineAndBoardEvents() {
   $('btn-restore-snapshot')?.addEventListener('click', handleRestoreActiveSnapshot);
   $('btn-repair')?.addEventListener('click', handleRepairBoard);
   $('btn-dep-shift')?.addEventListener('click', handleShiftDependents);
+  bindBulkBar();
   $('btn-report')?.addEventListener('click', () => {
     if (!state.user) return;
     openReportModal({
@@ -2911,6 +3014,10 @@ async function bootstrap() {
         state.selectedTaskId = taskId;
         updateSelectionButtons();
         syncQuickAddTargetForSelection(taskId);
+      },
+      onMultiSelect: (ids) => {
+        state.multiSelected = ids;
+        renderBulkBar();
       },
       onCreateDependency: (predecessorId, successorId) => {
         handleCreateDependency(predecessorId, successorId);

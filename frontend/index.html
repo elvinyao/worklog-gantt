@@ -447,6 +447,20 @@
           <div id="load-grid" class="load-grid"></div>
         </div>
       </div>
+      <!-- Bulk actions on several selected tasks -->
+      <div id="bulk-bar" class="bulk-bar" hidden>
+        <div class="bulk-count">
+          <span id="bulk-count"></span>
+        </div>
+        <div class="bulk-actions">
+          <select id="bulk-owner" class="form-select form-select-xs" data-i18n-aria-label="bulkOwnerPlaceholder"></select>
+          <select id="bulk-status" class="form-select form-select-xs" data-i18n-aria-label="bulkStatusPlaceholder"></select>
+          <input id="bulk-shift-days" type="number" class="form-input form-input-xs input-num-xs" min="-365" max="365" step="1" data-i18n-placeholder="bulkShiftPlaceholder" data-i18n-aria-label="bulkShiftTooltip" data-i18n-title="bulkShiftTooltip">
+          <button id="btn-bulk-shift" type="button" class="btn btn-xs btn-secondary" data-i18n="bulkShiftBtn">移動</button>
+          <button id="btn-bulk-archive" type="button" class="btn btn-xs btn-danger" data-i18n="bulkArchiveBtn">アーカイブ</button>
+          <button id="btn-bulk-clear" type="button" class="btn btn-xs btn-ghost" data-i18n="bulkClearBtn">選択解除</button>
+        </div>
+      </div>
     </main>
   </div>
 

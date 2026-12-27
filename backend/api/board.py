@@ -34,6 +34,7 @@ from backend.core.db import (
     sync_parent_progress,
 )
 from backend.core.errors import AppError
+from backend.domain.bulk import bulk_shift, expand_selection, validate_bulk_ids, validate_shift_days
 from backend.domain.holidays import load_holidays_data, load_working_calendar, redact_sync_config_for
 from backend.domain.scheduler import (
     HolidaySpec,
@@ -52,6 +53,7 @@ from backend.domain.scheduler import (
     ranges_overlap,
     repair_board_conflicts,
     task_span,
+    validate_board,
     validate_duration,
     validate_tasks_scoped,
 )
@@ -60,6 +62,8 @@ from backend.domain.schemas import (
     VALID_KINDS,
     ExpectedRevRequest,
     SnapshotCreateRequest,
+    TaskBulkArchiveRequest,
+    TaskBulkUpdateRequest,
     TaskCreateRequest,
     TaskMoveRequest,
     TaskPatchRequest,
@@ -651,6 +655,155 @@ def reorder_task(
         conn.commit()
         return {
             "tasks": fetch_all_tasks(conn, board_id),
+            "board_rev": board_rev,
+            "archived_count": count_archived_tasks(conn, board_id),
+        }
+
+
+@router.post("/tasks/bulk/update")
+def bulk_update_tasks(
+    request: Request,
+    body: TaskBulkUpdateRequest,
+    _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
+) -> dict[str, Any]:
+    """Set the owner and / or status of several tasks, and / or move them by working days."""
+    ids = validate_bulk_ids(body.task_ids)
+    status = validate_status(body.status) if body.status is not None else None
+    shift_days = validate_shift_days(body.shift_days) if body.shift_days is not None else None
+    if body.owner_id is None and status is None and shift_days is None:
+        raise AppError(400, "INVALID_INPUT", "Nothing to change: give owner_id, status or shift_days")
+    expected_rev = _resolve_expected_rev(request, body.expected_rev)
+    holidays = load_working_calendar()
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        check_expected_rev(conn, board_id, expected_rev)
+        tasks = fetch_all_tasks(conn, board_id)
+        by_id = {t["id"]: t for t in tasks}
+        missing = [tid for tid in ids if tid not in by_id]
+        if missing:
+            raise AppError(404, "NOT_FOUND", f"Active task {missing[0]} not found")
+        if (
+            body.owner_id is not None
+            and conn.execute("SELECT 1 FROM users WHERE id = ?", (body.owner_id,)).fetchone() is None
+        ):
+            raise AppError(404, "NOT_FOUND", f"Owner user {body.owner_id} not found")
+
+        changed = 0
+        for tid in ids:
+            task = by_id[tid]
+            owner_id = body.owner_id if body.owner_id is not None else task["owner_id"]
+            new_status, progress = task["status"], int(task.get("progress", 0))
+            # A group's state follows its tasks, so a status is set on tasks only.
+            if status is not None and task["kind"] != "group":
+                if status == "done" and task["status"] != "done":
+                    progress = 100
+                new_status = status
+            if (owner_id, new_status, progress) != (
+                task["owner_id"],
+                task["status"],
+                task.get("progress", 0),
+            ):
+                conn.execute(
+                    "UPDATE tasks SET owner_id = ?, status = ?, progress = ?, updated_at = ? WHERE id = ?",
+                    (owner_id, new_status, progress, now_iso, tid),
+                )
+                changed += 1
+
+        if shift_days is not None:
+            found = detect_board_conflicts(tasks, holidays)
+            if found.get("out_of_bounds") or found.get("overlaps"):
+                # The shift ends with the same clean-up as board repair; on a board that is
+                # already off it would change tasks nobody selected.
+                raise AppError(409, "BULK_SHIFT_BLOCKED", "Repair the board conflicts first, then shift")
+            shifted = bulk_shift(fetch_all_tasks(conn, board_id), ids, shift_days, holidays)
+            validate_board(shifted, holidays)
+            persist_task_layout(conn, shifted, now_iso)
+            changed = max(changed, len(expand_selection(tasks, ids)))
+        sync_parent_progress(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
+        fields = [
+            name
+            for name, given in (
+                ("owner_id", body.owner_id is not None),
+                ("status", status is not None),
+                ("shift_days", shift_days is not None),
+            )
+            if given
+        ]
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "bulk_update_tasks",
+            detail={"count": len(ids), "fields": fields, "shift_days": shift_days},
+        )
+        conn.commit()
+        return {
+            "changed_count": changed,
+            "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
+            "board_rev": board_rev,
+            "archived_count": count_archived_tasks(conn, board_id),
+        }
+
+
+@router.post("/tasks/bulk/archive")
+def bulk_archive_tasks(
+    request: Request,
+    body: TaskBulkArchiveRequest,
+    _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
+) -> dict[str, Any]:
+    """Archive several tasks as one batch; a group takes its tasks with it."""
+    ids = validate_bulk_ids(body.task_ids)
+    expected_rev = _resolve_expected_rev(request, body.expected_rev)
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        check_expected_rev(conn, board_id, expected_rev)
+        tasks = fetch_all_tasks(conn, board_id)
+        by_id = {t["id"]: t for t in tasks}
+        missing = [tid for tid in ids if tid not in by_id]
+        if missing:
+            raise AppError(404, "NOT_FOUND", f"Active task {missing[0]} not found")
+
+        archived_ids = expand_selection(tasks, ids)
+        gone = set(archived_ids)
+        batch_id = f"arch_{uuid.uuid4().hex[:8]}"
+        conn.executemany(
+            "UPDATE tasks SET archived_at = ?, archive_batch_id = ?, updated_at = ? WHERE id = ?",
+            [(now_iso, batch_id, now_iso, tid) for tid in archived_ids],
+        )
+        remaining = compact_board(fetch_all_tasks(conn, board_id))
+        persist_task_layout(conn, remaining, now_iso)
+        emptied = {
+            str(by_id[tid]["parent_id"])
+            for tid in archived_ids
+            if by_id[tid].get("parent_id") and by_id[tid]["parent_id"] not in gone
+        }
+        if emptied:
+            sync_parent_progress(conn, sorted(emptied), reset_empty=True)
+        sync_parent_progress(conn)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "bulk_archive_tasks",
+            detail={"count": len(archived_ids), "archive_batch_id": batch_id},
+        )
+        conn.commit()
+        return {
+            "archived_ids": archived_ids,
+            "archive_batch_id": batch_id,
+            "tasks": fetch_all_tasks(conn, board_id),
+            "dependencies": fetch_dependencies(conn, board_id),
             "board_rev": board_rev,
             "archived_count": count_archived_tasks(conn, board_id),
         }

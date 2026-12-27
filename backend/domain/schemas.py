@@ -301,6 +301,19 @@ class TaskPatchRequest(BaseModel):
     expected_rev: int | None = None
 
 
+class TaskBulkUpdateRequest(BaseModel):
+    task_ids: list[Any]
+    owner_id: int | None = None
+    status: str | None = None
+    shift_days: Any = None
+    expected_rev: int | None = None
+
+
+class TaskBulkArchiveRequest(BaseModel):
+    task_ids: list[Any]
+    expected_rev: int | None = None
+
+
 class DependencyCreateRequest(BaseModel):
     predecessor_id: str
     successor_id: str

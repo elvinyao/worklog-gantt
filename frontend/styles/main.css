@@ -3751,6 +3751,62 @@ select.form-select-xs {
   margin-top: var(--space-4);
 }
 
+/* Bulk actions on several selected tasks: floats over the bottom of the chart so that picking
+   the first task does not push the board down under the pointer */
+.bulk-bar {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-16);
+  transform: translateX(-50%);
+  z-index: var(--z-drag);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-12);
+  max-width: calc(100% - var(--space-24));
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+
+.bulk-bar[hidden] {
+  display: none;
+}
+
+.bulk-count {
+  white-space: nowrap;
+}
+
+.bulk-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-6);
+}
+
+.bulk-actions select {
+  width: auto;
+  max-width: 100%;
+}
+
+.g-bar.is-multi,
+.g-group-frame.is-multi,
+.g-group-collapsed.is-multi {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.lt-item.is-multi {
+  outline: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+}
+
 /* Workload rows under the grid */
 .gantt-load-row {
   display: flex;

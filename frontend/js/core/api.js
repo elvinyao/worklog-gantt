@@ -240,6 +240,14 @@ export const api = {
       method: 'DELETE',
       sendRev: true,
     }),
+  bulkUpdateTasks: (payload) =>
+    request('/api/tasks/bulk/update', { method: 'POST', body: payload, sendRev: true }),
+  bulkArchiveTasks: (taskIds) =>
+    request('/api/tasks/bulk/archive', {
+      method: 'POST',
+      body: { task_ids: taskIds },
+      sendRev: true,
+    }),
   createDependency: (payload) =>
     request('/api/dependencies', { method: 'POST', body: payload, sendRev: true }),
   updateDependency: (id, payload) =>

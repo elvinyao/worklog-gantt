@@ -184,6 +184,7 @@ export class GanttView {
       timezone: 'Asia/Tokyo',
     };
     this.showArchived = false;
+    this.multiSelected = new Set();
     this.holidaySet = new Set();
     this.holidayNames = {};
     this.conflictOutOfBounds = new Set();
@@ -804,6 +805,14 @@ export class GanttView {
       const taskId = barEl.dataset.taskId;
       const task = this.board.tasks.find((item) => item.id === taskId);
       if (!task) return; // archived tasks are read-only & non-draggable
+
+      if (this.canEdit && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+        // Add to / take from the selection of several tasks; no drag starts from this press.
+        e.preventDefault();
+        this._toggleMultiSelected(taskId);
+        return;
+      }
+      if (this.multiSelected.size > 0) this.setMultiSelected([], { notify: true });
 
       if (this.selectedTaskId !== taskId) {
         this.selectedTaskId = taskId;
@@ -1651,6 +1660,10 @@ export class GanttView {
     if (options.canEdit !== undefined) this.canEdit = options.canEdit;
     if (options.baselineTasks !== undefined) this.baselineTasks = options.baselineTasks;
     if (options.showLoad !== undefined) this.showLoad = Boolean(options.showLoad);
+    if (options.multiSelectedIds !== undefined) {
+      const live = new Set(this.board.tasks.map((task) => task.id));
+      this.multiSelected = new Set(options.multiSelectedIds.filter((id) => live.has(id)));
+    }
     this.baselineDeltas = this.baselineTasks
       ? computeBaselineDeltas(this.board.tasks, this.baselineTasks, this.holidaySet)
       : null;
@@ -2814,6 +2827,11 @@ export class GanttView {
               e.stopPropagation();
               if (Date.now() - (this._lastDragEndAt || 0) < 120) return;
               this._blurActiveControl();
+              if (this.canEdit && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+                this._toggleMultiSelected(item.id);
+                return;
+              }
+              if (this.multiSelected.size > 0) this.setMultiSelected([], { notify: true });
               this.selectedTaskId = item.id;
               this.cb.onSelect?.(item.id);
               this._updateSelectionClasses();
@@ -3120,6 +3138,7 @@ export class GanttView {
     this._renderDependencyLines(tasks);
     this._renderBaseline();
     this._renderLoad(tasks);
+    if (this.multiSelected.size > 0) this._updateSelectionClasses();
   }
 
   // --- Dependencies: lines between bars, and dragging a new one from a bar's link handle ---
@@ -3727,11 +3746,33 @@ export class GanttView {
 
   _updateSelectionClasses() {
     const sel = this.selectedTaskId;
+    const multi = this.multiSelected;
     this.dom.gridBody.querySelectorAll('[data-task-id]').forEach((node) => {
       node.classList.toggle('is-selected', node.dataset.taskId === sel);
+      node.classList.toggle('is-multi', multi.has(node.dataset.taskId));
     });
     this.dom.ltBody.querySelectorAll('.lt-item[data-task-id]').forEach((node) => {
       node.classList.toggle('is-selected', node.dataset.taskId === sel);
+      node.classList.toggle('is-multi', multi.has(node.dataset.taskId));
     });
+  }
+
+  // Several tasks picked for a bulk action (live tasks only).
+  setMultiSelected(ids, { notify = false } = {}) {
+    const live = new Set(this.board.tasks.map((task) => task.id));
+    this.multiSelected = new Set((ids || []).filter((id) => live.has(id)));
+    this._updateSelectionClasses();
+    if (notify) this.cb.onMultiSelect?.([...this.multiSelected]);
+  }
+
+  _toggleMultiSelected(taskId) {
+    const next = new Set(this.multiSelected);
+    // The task that was selected the ordinary way joins the selection it starts.
+    if (next.size === 0 && this.selectedTaskId && this.selectedTaskId !== taskId) {
+      next.add(this.selectedTaskId);
+    }
+    if (next.has(taskId)) next.delete(taskId);
+    else next.add(taskId);
+    this.setMultiSelected([...next], { notify: true });
   }
 }
