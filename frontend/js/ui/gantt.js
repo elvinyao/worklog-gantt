@@ -53,6 +53,12 @@ import {
   visibleDependencies,
 } from '../core/dependencies.js';
 import {
+  computeBaselineDeltas,
+  formatSignedDays,
+  hasBaselineChange,
+} from '../core/baseline.js';
+import { computeOwnerLoad, loadLevel } from '../core/load.js';
+import {
   formatDays,
   formatMonthHeader,
   formatMonthLabel,
@@ -466,6 +472,7 @@ export class GanttView {
 
     viewport.addEventListener('scroll', () => {
       headWrap.scrollLeft = viewport.scrollLeft;
+      if (this.dom.loadGridWrap) this.dom.loadGridWrap.scrollLeft = viewport.scrollLeft;
       ltBodyWrap.scrollTop = viewport.scrollTop;
       if (!this.drag) {
         this._maybeExtendRange();
@@ -1642,6 +1649,11 @@ export class GanttView {
     this.todayDay = getTodayInTz(this.board.timezone);
 
     if (options.canEdit !== undefined) this.canEdit = options.canEdit;
+    if (options.baselineTasks !== undefined) this.baselineTasks = options.baselineTasks;
+    if (options.showLoad !== undefined) this.showLoad = Boolean(options.showLoad);
+    this.baselineDeltas = this.baselineTasks
+      ? computeBaselineDeltas(this.board.tasks, this.baselineTasks, this.holidaySet)
+      : null;
     if (options.canRestoreSingleTask !== undefined)
       this.canRestoreSingleTask = options.canRestoreSingleTask;
     if (options.showArchived !== undefined)
@@ -3106,6 +3118,8 @@ export class GanttView {
     gridBody.appendChild(gFrag);
     // Drawn from where the bars ended up, so the lines follow a drag preview too.
     this._renderDependencyLines(tasks);
+    this._renderBaseline();
+    this._renderLoad(tasks);
   }
 
   // --- Dependencies: lines between bars, and dragging a new one from a bar's link handle ---
@@ -3195,6 +3209,82 @@ export class GanttView {
         .querySelector(`[data-task-id="${CSS.escape(String(id))}"]`)
         ?.classList.add('is-dep-late');
     }
+  }
+
+  // --- Baseline: where each task was in the chosen snapshot, and how far its end has moved ---
+  _renderBaseline() {
+    if (!this.baselineDeltas || this.baselineDeltas.size === 0) return;
+    const { gridBody } = this.dom;
+    const originRect = gridBody.getBoundingClientRect();
+    const frag = document.createDocumentFragment();
+    for (const [taskId, delta] of this.baselineDeltas) {
+      if (!hasBaselineChange(delta)) continue;
+      const bar = gridBody.querySelector(`.g-bar[data-task-id="${CSS.escape(String(taskId))}"]`);
+      if (!bar) continue;
+      const rect = bar.getBoundingClientRect();
+      const top = rect.top - originRect.top;
+      const span = mapSpanToColumns(delta.startDay, delta.endDay, this.visibleDays);
+      if (span) {
+        const strip = el('div', 'g-baseline');
+        const left = Math.round(span.startCol * this.dayWidth) + 1;
+        const width = Math.max(4, Math.round((span.endCol - span.startCol + 1) * this.dayWidth) - 2);
+        strip.style.left = `${left}px`;
+        strip.style.width = `${width}px`;
+        strip.style.top = `${Math.round(top + rect.height)}px`;
+        frag.appendChild(strip);
+      }
+      if (delta.endDelta !== 0) {
+        const pill = el(
+          'div',
+          `g-base-delta ${delta.endDelta > 0 ? 'is-late' : 'is-early'}`,
+          `${formatSignedDays(delta.endDelta)}${t('daysUnit')}`
+        );
+        pill.style.left = `${Math.round(rect.right - originRect.left)}px`;
+        pill.style.top = `${Math.round(top)}px`;
+        frag.appendChild(pill);
+      }
+      bar.title = `${bar.title}\n${t('baselineTip', { start: delta.start_date, end: delta.end_date })}`;
+    }
+    gridBody.appendChild(frag);
+  }
+
+  // --- Workload: one row per owner under the grid, coloured by tasks at once per day ---
+  _renderLoad(tasks) {
+    const { loadRow, loadNames, loadGrid, loadGridWrap, viewport } = this.dom;
+    if (!loadRow) return;
+    const rows = this.showLoad
+      ? computeOwnerLoad(tasks, this.board.users, this.visibleDays, this.holidaySet)
+      : [];
+    loadRow.hidden = rows.length === 0;
+    loadNames.innerHTML = '';
+    loadGrid.innerHTML = '';
+    if (rows.length === 0) return;
+    loadGrid.style.width = `${Math.round(this.visibleDays.length * this.dayWidth)}px`;
+    const names = document.createDocumentFragment();
+    const grid = document.createDocumentFragment();
+    for (const row of rows) {
+      const nameEl = el('div', 'load-name');
+      const dot = el('span', 'owner-dot');
+      if (row.color) dot.style.background = row.color;
+      nameEl.append(dot, el('span', 'load-name-text', row.name));
+      nameEl.title = t('loadPeakTip', { name: row.name, count: row.peak });
+      names.appendChild(nameEl);
+
+      const line = el('div', 'load-line');
+      for (const seg of row.segments) {
+        const left = Math.round(seg.startCol * this.dayWidth);
+        const width = Math.round((seg.endCol + 1) * this.dayWidth) - left;
+        const cell = el('div', `load-seg is-l${loadLevel(seg.count)}`);
+        cell.style.left = `${left}px`;
+        cell.style.width = `${width}px`;
+        if (width >= 14) cell.textContent = String(seg.count);
+        line.appendChild(cell);
+      }
+      grid.appendChild(line);
+    }
+    loadNames.appendChild(names);
+    loadGrid.appendChild(grid);
+    loadGridWrap.scrollLeft = viewport.scrollLeft;
   }
 
   _startLinkDrag(taskId, e) {

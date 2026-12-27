@@ -1452,3 +1452,71 @@ test("dependencies: late links, task links, candidates and the connector path", 
     "M100 10H108V30H52V50H60"
   );
 });
+
+test("baseline: how far each task moved from the chosen snapshot, in working days", async () => {
+  const base = await import("../frontend/js/core/baseline.js");
+  const { makeCalendarSet } = await import("../frontend/js/core/calendar.js");
+  const cal = makeCalendarSet([], [], null);
+  const planned = [
+    { id: "a", start_date: "2026-12-07", duration_days: 3 },
+    { id: "b", start_date: "2026-12-07", duration_days: 2 },
+    { id: "c", start_date: "2026-12-10", duration_days: 1 },
+    { id: "g", kind: "group", start_date: "2026-12-07", duration_days: 5 },
+    { id: "old", start_date: "2026-12-07", duration_days: 1 },
+  ];
+  const live = [
+    { id: "a", start_date: "2026-12-07", duration_days: 3 }, // unchanged
+    { id: "b", start_date: "2026-12-11", duration_days: 2 }, // Fri + Mon: over a weekend
+    { id: "c", start_date: "2026-12-09", duration_days: 1 }, // one day earlier
+    { id: "g", kind: "group", start_date: "2026-12-07", duration_days: 9 },
+    { id: "new", start_date: "2026-12-07", duration_days: 1 },
+  ];
+  const deltas = base.computeBaselineDeltas(live, planned, cal);
+  assert.deepEqual([...deltas.keys()], ["a", "b", "c"]);
+  assert.equal(base.hasBaselineChange(deltas.get("a")), false);
+  assert.deepEqual(
+    { s: deltas.get("b").startDelta, e: deltas.get("b").endDelta, end: deltas.get("b").end_date },
+    { s: 4, e: 4, end: "2026-12-08" }
+  );
+  assert.deepEqual({ s: deltas.get("c").startDelta, e: deltas.get("c").endDelta }, { s: -1, e: -1 });
+  assert.equal(base.hasBaselineChange(undefined), false);
+  assert.equal(base.formatSignedDays(4), "+4");
+  assert.equal(base.formatSignedDays(-1), "-1");
+  assert.equal(base.baselineStorageKey(3), "wbs_baseline_3");
+  assert.equal(base.baselineStorageKey(null), "wbs_baseline_default");
+});
+
+test("workload: tasks per owner and visible day, merged into runs", async () => {
+  const load = await import("../frontend/js/core/load.js");
+  const cal = await import("../frontend/js/core/calendar.js");
+  const holidays = cal.makeCalendarSet([], [], null);
+  const days = cal.buildVisibleDays(cal.parseIsoDay("2026-12-07"), cal.parseIsoDay("2026-12-15"), {
+    hideWeekends: false,
+    hideHolidays: false,
+    holidaySet: holidays,
+  });
+  const users = [
+    { id: 1, display_name: "Ann", color: "#111111" },
+    { id: 2, display_name: "Bob", color: "#222222" },
+    { id: 3, display_name: "Idle", color: "#333333" },
+  ];
+  const tasks = [
+    { id: "a", owner_id: 1, start_date: "2026-12-07", duration_days: 3 }, // Mon-Wed
+    { id: "b", owner_id: 1, start_date: "2026-12-09", duration_days: 4 }, // Wed-Mon, over a weekend
+    { id: "g", owner_id: 1, kind: "group", start_date: "2026-12-07", duration_days: 7 },
+    { id: "c", owner_id: 2, start_date: "2026-12-15", duration_days: 1 },
+    { id: "n", owner_id: null, start_date: "2026-12-07", duration_days: 1 },
+  ];
+  const rows = load.computeOwnerLoad(tasks, users, days, holidays);
+  assert.deepEqual(rows.map((r) => r.name), ["Ann", "Bob"]);
+  // Columns: 0 Mon, 1 Tue, 2 Wed, 3 Thu, 4 Fri, 5 Sat, 6 Sun, 7 Mon, 8 Tue
+  assert.deepEqual(rows[0].segments, [
+    { startCol: 0, endCol: 1, count: 1 },
+    { startCol: 2, endCol: 2, count: 2 },
+    { startCol: 3, endCol: 4, count: 1 },
+    { startCol: 7, endCol: 7, count: 1 },
+  ]);
+  assert.equal(rows[0].peak, 2);
+  assert.deepEqual(rows[1].segments, [{ startCol: 8, endCol: 8, count: 1 }]);
+  assert.deepEqual([0, 1, 3, 4, 9, -2].map(load.loadLevel), [0, 1, 3, 4, 4, 0]);
+});

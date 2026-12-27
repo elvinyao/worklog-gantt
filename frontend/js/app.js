@@ -5,6 +5,7 @@
 import { api, getBoardId, setBoardId, setBoardObserver, setBoardRev } from './core/api.js';
 import { parseShareToken } from './core/share.js';
 import { findLateDependencies } from './core/dependencies.js';
+import { baselineStorageKey } from './core/baseline.js';
 import { createUndoHistory } from './core/undo_history.js';
 import {
   applyReorderPreview,
@@ -99,11 +100,24 @@ function saveViewPrefs(prefs) {
 
 const savedPrefs = loadViewPrefs();
 
+const SHOW_LOAD_KEY = 'wbs_show_load';
+
+function readShowLoad() {
+  try {
+    return localStorage.getItem(SHOW_LOAD_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const state = {
   user: null,
   // Set on a `/share/<token>` address: the board is read through the link, without an account.
   shareToken: parseShareToken(window.location.pathname),
   shareLoaded: false,
+  showLoad: readShowLoad(),
+  baseline: null,
+  baselineBoardId: undefined,
   board: {
     tasks: [],
     dependencies: [],
@@ -1095,6 +1109,7 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
     }
 
     renderAll();
+    restoreBaseline();
     if (fitToToday) {
       requestAnimationFrame(() =>
         gantt.fitToday({ preserveSavedDayWidth: state.hasSavedDayWidth })
@@ -1269,6 +1284,9 @@ function renderSnapshotBanner() {
   const banner = $('snapshot-banner');
   const snap = state.activeSnapshot;
   $('btn-back-latest').hidden = !snap;
+  const baselineBtn = $('btn-set-baseline');
+  baselineBtn.hidden = !snap || Boolean(state.shareToken);
+  baselineBtn.textContent = t(snap && state.baseline?.id === snap.id ? 'baselineClearBtn' : 'baselineSetBtn');
   if (!snap) {
     state.armedRestoreSnapshotId = null;
     // The same strip tells people why an archived board cannot be edited.
@@ -1737,6 +1755,42 @@ function renderLegend() {
     archWrap.appendChild(archBtn);
     tools.before(archWrap);
   }
+  {
+    const loadWrap = document.createElement('div');
+    loadWrap.className = 'legend-group legend-load-group';
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.id = 'btn-toggle-load';
+    loadBtn.className = `legend-item legend-filter-btn${state.showLoad ? ' is-active' : ''}`;
+    loadBtn.setAttribute('aria-pressed', String(state.showLoad));
+    loadBtn.title = t('loadToggleTooltip');
+    loadBtn.textContent = t('loadToggleLabel');
+    loadBtn.addEventListener('click', () => {
+      state.showLoad = !state.showLoad;
+      try {
+        localStorage.setItem(SHOW_LOAD_KEY, state.showLoad ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      renderLegend();
+      syncGanttData();
+    });
+    loadWrap.appendChild(loadBtn);
+    tools.before(loadWrap);
+  }
+  if (state.baseline && state.activeSnapshot === null) {
+    const baseWrap = document.createElement('div');
+    baseWrap.className = 'legend-group legend-baseline-group';
+    const baseBtn = document.createElement('button');
+    baseBtn.type = 'button';
+    baseBtn.id = 'btn-clear-baseline';
+    baseBtn.className = 'legend-item legend-filter-btn is-active';
+    baseBtn.title = t('baselineClearBtn');
+    baseBtn.textContent = `${t('baselineChip', { version: state.baseline.label })} ×`;
+    baseBtn.addEventListener('click', clearBaseline);
+    baseWrap.appendChild(baseBtn);
+    tools.before(baseWrap);
+  }
   renderLegendTools();
 }
 
@@ -1745,6 +1799,9 @@ function syncGanttData() {
   const board = getEffectiveBoard();
   gantt.setData(board, {
     canEdit: canEditBoard(),
+    showLoad: state.showLoad,
+    // The original plan is drawn under the live board only, not under another snapshot.
+    baselineTasks: state.activeSnapshot === null && state.baseline ? state.baseline.tasks : null,
     canRestoreSingleTask: isAdmin() && state.editMode && state.activeSnapshot !== null,
     showArchived: state.showArchived && state.activeSnapshot === null,
     selectedTaskId: state.selectedTaskId,
@@ -2184,6 +2241,72 @@ async function enterSnapshotByDate(dateStr) {
   }
 }
 
+// Baseline: one snapshot this browser compares the live board with (kept per board).
+function readStoredBaselineId() {
+  try {
+    const raw = localStorage.getItem(baselineStorageKey(getBoardId()));
+    const id = Number.parseInt(raw, 10);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeBaselineId(id) {
+  try {
+    if (id === null) localStorage.removeItem(baselineStorageKey(getBoardId()));
+    else localStorage.setItem(baselineStorageKey(getBoardId()), String(id));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+// After a board is loaded: bring back the baseline chosen for it earlier, if its snapshot still exists.
+async function restoreBaseline() {
+  const boardId = getBoardId();
+  if (state.shareToken || state.baselineBoardId === boardId) return;
+  state.baselineBoardId = boardId;
+  state.baseline = null;
+  const id = readStoredBaselineId();
+  if (id === null) return;
+  try {
+    const res = await api.getSnapshot(id);
+    if (getBoardId() !== boardId) return;
+    state.baseline = snapshotToBaseline(res.snapshot);
+    renderAll();
+  } catch (err) {
+    if (err?.status === 404) storeBaselineId(null);
+  }
+}
+
+function snapshotToBaseline(snap) {
+  return {
+    id: snap.id,
+    label: formatVersion(snap.version, snap.id),
+    tasks: snap.payload?.tasks || [],
+  };
+}
+
+function toggleBaselineFromSnapshot() {
+  const snap = state.activeSnapshot;
+  if (!snap) return;
+  if (state.baseline?.id === snap.id) {
+    clearBaseline();
+    return;
+  }
+  state.baseline = snapshotToBaseline(snap);
+  state.baselineBoardId = getBoardId();
+  storeBaselineId(snap.id);
+  showToast(t('baselineSet', { version: state.baseline.label }), 'success');
+  exitSnapshotMode();
+}
+
+function clearBaseline() {
+  state.baseline = null;
+  storeBaselineId(null);
+  renderAll();
+}
+
 function exitSnapshotMode() {
   state.activeSnapshot = null;
   state.selectedTaskId = null;
@@ -2409,6 +2532,7 @@ function bindTimelineAndBoardEvents() {
     }
   });
   $('btn-back-latest').addEventListener('click', exitSnapshotMode);
+  $('btn-set-baseline').addEventListener('click', toggleBaselineFromSnapshot);
   $('btn-restore-snapshot')?.addEventListener('click', handleRestoreActiveSnapshot);
   $('btn-repair')?.addEventListener('click', handleRepairBoard);
   $('btn-dep-shift')?.addEventListener('click', handleShiftDependents);
@@ -2772,6 +2896,10 @@ async function bootstrap() {
       viewport: $('W'),
       gridBody: $('G'),
       emptyState: $('gantt-empty'),
+      loadRow: $('load-row'),
+      loadNames: $('load-names'),
+      loadGrid: $('load-grid'),
+      loadGridWrap: $('load-grid-wrap'),
       dragDatePill: $('drag-date-pill'),
     },
     {

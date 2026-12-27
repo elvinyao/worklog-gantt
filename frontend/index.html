@@ -363,6 +363,9 @@
         <button id="btn-restore-snapshot" type="button" class="btn btn-xs btn-danger" data-i18n="restoreSnapshotBtn" hidden>
           復元
         </button>
+        <button id="btn-set-baseline" type="button" class="btn btn-xs btn-secondary" data-i18n="baselineSetBtn" hidden>
+          基準にする
+        </button>
         <button id="btn-back-latest" type="button" class="btn btn-xs btn-primary" data-i18n="backToLatest">
           最新に戻る
         </button>
@@ -435,6 +438,14 @@
           <div id="G" class="g-body"></div>
         </div>
         <div id="drag-date-pill" class="drag-date-pill" aria-hidden="true"></div>
+      </div>
+      <!-- Workload: tasks per owner and day, lined up with the grid columns -->
+      <div id="load-row" class="gantt-load-row" hidden>
+        <div id="load-names" class="lt-head-wrap load-names"></div>
+        <div class="gantt-splitter-head"></div>
+        <div id="load-grid-wrap" class="g-head-wrap load-grid-wrap">
+          <div id="load-grid" class="load-grid"></div>
+        </div>
       </div>
     </main>
   </div>

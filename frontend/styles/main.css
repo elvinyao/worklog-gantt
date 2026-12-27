@@ -3751,6 +3751,113 @@ select.form-select-xs {
   margin-top: var(--space-4);
 }
 
+/* Workload rows under the grid */
+.gantt-load-row {
+  display: flex;
+  flex-shrink: 0;
+  max-height: 35%;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.gantt-load-row .load-names,
+.gantt-load-row .load-grid-wrap {
+  height: auto;
+  background: var(--bg-surface);
+}
+
+.load-name,
+.load-line {
+  height: var(--ctrl-h-xs);
+  border-bottom: 1px solid var(--border);
+  box-sizing: border-box;
+}
+
+.load-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: 0 var(--space-8);
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.load-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.load-line {
+  position: relative;
+}
+
+.load-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.load-seg.is-l1 {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.load-seg.is-l2 {
+  background: color-mix(in srgb, var(--accent) 38%, transparent);
+}
+
+.load-seg.is-l3 {
+  background: color-mix(in srgb, var(--warning) 55%, transparent);
+}
+
+.load-seg.is-l4 {
+  background: color-mix(in srgb, var(--danger) 60%, transparent);
+}
+
+/* Baseline: the planned span under a bar, and how far its end has moved */
+.g-baseline {
+  position: absolute;
+  height: var(--space-4);
+  margin-top: calc(-1 * var(--space-2));
+  border-radius: var(--radius-xs);
+  background: var(--text-muted);
+  opacity: 0.75;
+  z-index: var(--z-bar-hover);
+  pointer-events: none;
+}
+
+.g-base-delta {
+  position: absolute;
+  transform: translate(-60%, -45%);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--on-accent);
+  background: var(--text-muted);
+  z-index: var(--z-bar-handle);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.g-base-delta.is-late {
+  background: var(--danger);
+}
+
+.g-base-delta.is-early {
+  background: var(--success);
+}
+
 /* Dependencies: lines behind the bars, a handle to draw a new one */
 .g-deps {
   position: absolute;
