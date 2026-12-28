@@ -163,3 +163,112 @@ def test_single_task_restore_from_snapshot(app):
         # Missing task in snapshot -> 404 NOT_FOUND
         missing = admin_c.post(f"/api/snapshots/{snap['id']}/restore-task/no_such_task")
         assert_error_code(missing, "NOT_FOUND", 404)
+
+
+def _rule_in(client: TestClient, group_id: str, like: dict) -> str:
+    resp = client.post(
+        "/api/recurring",
+        json={
+            "name": "Weekly",
+            "parent_id": group_id,
+            "owner_id": like["owner_id"],
+            "type_id": like["type_id"],
+            "duration_days": 1,
+            "cron_expr": "0 0 * * 1",
+            "horizon_days": 7,
+            "enabled": False,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["rule"]["id"]
+
+
+def _rule_ids(client: TestClient) -> set[str]:
+    return {r["id"] for r in client.get("/api/recurring").json()["rules"]}
+
+
+def _archived(client: TestClient) -> dict[str, dict]:
+    return {t["id"]: t for t in client.get("/api/tasks/archived").json()["tasks"]}
+
+
+def test_restores_keep_archived_tasks_and_recurring_rules_of_groups(admin_client: TestClient):
+    board = admin_client.get("/api/board").json()
+    child = next(t for t in board["tasks"] if t["parent_id"] is not None)
+    group_id = child["parent_id"]
+    rule_id = _rule_in(admin_client, group_id, child)
+    assert admin_client.post(f"/api/tasks/{child['id']}/archive").status_code == 200
+    snap_id = admin_client.post("/api/snapshots", json={"memo": "keep"}).json()["snapshot"]["id"]
+
+    # whole board
+    assert admin_client.post(f"/api/snapshots/{snap_id}/restore").status_code == 200
+    assert _archived(admin_client)[child["id"]]["parent_id"] == group_id
+    assert rule_id in _rule_ids(admin_client)
+
+    # one group
+    assert admin_client.post(f"/api/snapshots/{snap_id}/restore-task/{group_id}").status_code == 200
+    assert _archived(admin_client)[child["id"]]["parent_id"] == group_id
+    assert rule_id in _rule_ids(admin_client)
+
+    # the archived task still comes back into its group
+    back = admin_client.post(f"/api/tasks/{child['id']}/unarchive")
+    assert back.status_code == 200, back.text
+    restored = next(t for t in back.json()["tasks"] if t["id"] == child["id"])
+    assert restored["parent_id"] == group_id
+
+
+def test_restore_without_the_group_keeps_its_archived_task_as_an_ad_hoc_task(admin_client: TestClient):
+    board = admin_client.get("/api/board").json()
+    like = next(t for t in board["tasks"] if t["kind"] != "group")
+    snap_id = admin_client.post("/api/snapshots", json={"memo": "before the group"}).json()["snapshot"]["id"]
+
+    group = admin_client.post(
+        "/api/tasks",
+        json={"kind": "group", "name": "Later", "owner_id": like["owner_id"], "duration_days": 5},
+    ).json()["task"]
+    child = admin_client.post(
+        "/api/tasks",
+        json={
+            "kind": "task",
+            "parent_id": group["id"],
+            "name": "Later child",
+            "owner_id": like["owner_id"],
+            "type_id": like["type_id"],
+            "duration_days": 1,
+        },
+    ).json()["task"]
+    rule_id = _rule_in(admin_client, group["id"], like)
+    assert admin_client.post(f"/api/tasks/{child['id']}/archive").status_code == 200
+
+    restored = admin_client.post(f"/api/snapshots/{snap_id}/restore")
+    assert restored.status_code == 200, restored.text
+    assert all(t["id"] != group["id"] for t in restored.json()["tasks"])
+    # the archived task is still there, now on its own; the rule went with its group
+    assert _archived(admin_client)[child["id"]]["parent_id"] is None
+    assert rule_id not in _rule_ids(admin_client)
+
+    back = admin_client.post(f"/api/tasks/{child['id']}/unarchive")
+    assert back.status_code == 200, back.text
+    found = admin_client.get("/api/board").json()["conflicts"]
+    assert found["out_of_bounds"] == [] and found["overlaps"] == []
+
+
+def test_restore_gives_a_task_archived_under_another_group_its_snapshot_place(admin_client: TestClient):
+    board = admin_client.get("/api/board").json()
+    solo = next(t for t in board["tasks"] if t["kind"] != "group" and t["parent_id"] is None)
+    group = next(t for t in board["tasks"] if t["kind"] == "group")
+    snap_id = admin_client.post("/api/snapshots", json={"memo": "solo on its own"}).json()["snapshot"]["id"]
+
+    moved = admin_client.put(
+        f"/api/tasks/{solo['id']}/hierarchy", json={"kind": "task", "parent_id": group["id"]}
+    )
+    assert moved.status_code == 200, moved.text
+    assert admin_client.post(f"/api/tasks/{solo['id']}/archive").status_code == 200
+
+    restored = admin_client.post(f"/api/snapshots/{snap_id}/restore")
+    assert restored.status_code == 200, restored.text
+    back = next(t for t in restored.json()["tasks"] if t["id"] == solo["id"])
+    # active again as the snapshot had it, not hooked back under the group it was archived in
+    assert (back["parent_id"], back["row_index"]) == (None, solo["row_index"])
+    assert solo["id"] not in _archived(admin_client)
+    found = admin_client.get("/api/board").json()["conflicts"]
+    assert found["out_of_bounds"] == [] and found["overlaps"] == []

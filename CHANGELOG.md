@@ -8,6 +8,7 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 - A task can change its level: in edit mode, the **Level** field at the top of the task dialog turns an ad hoc task into a parent task or a subtask of any parent task, moves a subtask to another parent task, or takes it out again. The task keeps its dates (a parent task that does not cover them is stretched); **Change** saves the new level right away and it can be undone. A parent task that still has subtasks (archived ones too) or recurring rules stays a parent task until they are moved out. Administrators only.
 
 ### Fixed
+- Restoring a snapshot (the whole board, or one parent task) no longer deletes the archived subtasks and recurring rules of parent tasks. If the restored board no longer has the parent task, its archived subtasks stay in the archive as ad hoc tasks and its recurring rules are removed.
 - The legend bar stays on one row at every width; chips that do not fit scroll sideways while search and saved views stay at the right end. In English it used to wrap to two rows at 1280px.
 - On touch screens the collapse arrows in the task list are easier to hit: the touch area grew from 16×16px to 44px wide and the full height of the row.
 

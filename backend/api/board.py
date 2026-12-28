@@ -14,6 +14,7 @@ from backend.core.db import (
     bump_board_rev,
     check_expected_rev,
     count_archived_tasks,
+    detach_group_dependents,
     ensure_daily_snapshot,
     fetch_all_task_types,
     fetch_all_tasks,
@@ -26,6 +27,7 @@ from backend.core.db import (
     group_has_dependents,
     persist_task_layout,
     prune_orphan_dependencies,
+    reattach_group_dependents,
     record_audit_log,
     replace_dependencies,
     require_board,
@@ -1498,6 +1500,8 @@ def restore_snapshot(
             validate_duration(t.get("duration_days"))
             validate_status(str(t.get("status") or "todo"))
 
+        # Archived tasks and recurring rules of the groups survive the replacement below.
+        kept = detach_group_dependents(conn, board_id)
         conn.execute("DELETE FROM tasks WHERE archived_at IS NULL AND board_id = ?", (board_id,))
         # Remove archived copies colliding on PK or unique recurring occurrence
         for t in ordered:
@@ -1550,6 +1554,7 @@ def restore_snapshot(
                 ),
             )
 
+        reattach_group_dependents(conn, board_id, kept)
         compacted = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, compacted, now_iso)
         sync_parent_progress(conn)
@@ -1703,6 +1708,8 @@ def restore_single_task_from_snapshot(
                 target["start_date"] = start_d.isoformat()
             to_upsert.append(target)
 
+        # Archived tasks and recurring rules of a replaced group survive the replacement.
+        kept = detach_group_dependents(conn, board_id, [item["id"] for item in to_upsert])
         for item in to_upsert:
             conn.execute("DELETE FROM tasks WHERE id = ? AND board_id = ?", (item["id"], board_id))
             if item.get("recurring_rule_id") and item.get("occurrence_date"):
@@ -1751,6 +1758,7 @@ def restore_single_task_from_snapshot(
                 ),
             )
 
+        reattach_group_dependents(conn, board_id, kept)
         compacted = compact_board(fetch_all_tasks(conn, board_id))
         persist_task_layout(conn, compacted, now_iso)
         sync_parent_progress(conn)

@@ -963,6 +963,84 @@ def group_has_dependents(conn: sqlite3.Connection, group_id: str, *, archived_on
     )
 
 
+def detach_group_dependents(
+    conn: sqlite3.Connection, board_id: int, group_ids: Iterable[str] | None = None
+) -> dict[str, list[tuple[str, str]]]:
+    """Unhook archived tasks and recurring rules from their groups before group rows are replaced.
+
+    Deleting a group row cascades to everything that points at it. A restore deletes and
+    re-inserts rows, so what must survive is unhooked first and put back afterwards with
+    `reattach_group_dependents`. `group_ids` limits this to some groups; None means the board.
+    """
+    scope = ""
+    params: list[Any] = [board_id]
+    if group_ids is not None:
+        ids = [str(g) for g in group_ids]
+        if not ids:
+            return {"tasks": [], "rules": []}
+        scope = f" AND parent_id IN ({','.join('?' for _ in ids)})"
+        params += ids
+    tasks = [
+        (str(r["id"]), str(r["parent_id"]))
+        for r in conn.execute(
+            "SELECT id, parent_id FROM tasks "
+            f"WHERE board_id = ? AND parent_id IS NOT NULL AND archived_at IS NOT NULL{scope}",
+            params,
+        )
+    ]
+    rules = [
+        (str(r["id"]), str(r["parent_id"]))
+        for r in conn.execute(
+            f"SELECT id, parent_id FROM recurring_rules WHERE board_id = ? AND parent_id IS NOT NULL{scope}",
+            params,
+        )
+    ]
+    conn.executemany("UPDATE tasks SET parent_id = NULL WHERE id = ?", [(tid,) for tid, _ in tasks])
+    conn.executemany("UPDATE recurring_rules SET parent_id = NULL WHERE id = ?", [(rid,) for rid, _ in rules])
+    return {"tasks": tasks, "rules": rules}
+
+
+def reattach_group_dependents(
+    conn: sqlite3.Connection, board_id: int, stash: dict[str, list[tuple[str, str]]]
+) -> None:
+    """Hook what `detach_group_dependents` set aside back onto its group.
+
+    Where the group no longer exists as a group, an archived task stays in the archive as an
+    ad hoc task, and a recurring rule is removed (as when its group is deleted).
+    """
+    groups = {
+        str(r["id"])
+        for r in conn.execute("SELECT id FROM tasks WHERE board_id = ? AND kind = 'group'", (board_id,))
+    }
+    # Only rows that are still archived: a task the restore re-created is active and already
+    # has the parent the snapshot gave it.
+    conn.executemany(
+        "UPDATE tasks SET parent_id = ? WHERE id = ? AND board_id = ? AND archived_at IS NOT NULL",
+        [(pid, tid, board_id) for tid, pid in stash["tasks"] if pid in groups],
+    )
+    conn.executemany(
+        """
+        UPDATE tasks SET lane_index = 0
+        WHERE id = ? AND board_id = ? AND archived_at IS NOT NULL AND parent_id IS NULL
+        """,
+        [(tid, board_id) for tid, pid in stash["tasks"] if pid not in groups],
+    )
+    for rid, pid in stash["rules"]:
+        if pid in groups:
+            conn.execute(
+                "UPDATE recurring_rules SET parent_id = ? WHERE id = ? AND board_id = ?", (pid, rid, board_id)
+            )
+        else:
+            conn.execute("DELETE FROM recurring_rules WHERE id = ? AND board_id = ?", (rid, board_id))
+            conn.execute(
+                """
+                UPDATE tasks SET recurring_rule_id = NULL, occurrence_date = NULL
+                WHERE recurring_rule_id = ? AND board_id = ?
+                """,
+                (rid, board_id),
+            )
+
+
 def compute_group_progress(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Derive each parent group's progress as the simple integer average of its active children."""
     children_by_parent: dict[str, list[int]] = {}
