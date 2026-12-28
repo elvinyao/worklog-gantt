@@ -1970,6 +1970,11 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
     onDependenciesChanged: (res) => {
       applyDependencyResult(res);
     },
+    onHierarchyChanged: (res, movedTask) => {
+      applyDependencyResult(res);
+      showToast(t('hierarchyChanged'), 'success');
+      openDetailForTask(movedTask.id, { ensureVisible: true });
+    },
     onSaved: (updatedTasks) => {
       state.board.tasks = updatedTasks;
       renderQuickAddControls();

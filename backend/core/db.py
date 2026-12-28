@@ -949,6 +949,20 @@ def sync_parent_progress(
             )
 
 
+def group_has_dependents(conn: sqlite3.Connection, group_id: str, *, archived_only: bool = False) -> bool:
+    """True while rows hang on a group: its tasks (archived ones too) or recurring rules.
+
+    Such a group must stay a group; `archived_only` leaves the active tasks to the caller.
+    """
+    task_filter = " AND archived_at IS NOT NULL" if archived_only else ""
+    if conn.execute(f"SELECT 1 FROM tasks WHERE parent_id = ?{task_filter} LIMIT 1", (group_id,)).fetchone():
+        return True
+    return (
+        conn.execute("SELECT 1 FROM recurring_rules WHERE parent_id = ? LIMIT 1", (group_id,)).fetchone()
+        is not None
+    )
+
+
 def compute_group_progress(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Derive each parent group's progress as the simple integer average of its active children."""
     children_by_parent: dict[str, list[int]] = {}

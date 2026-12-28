@@ -76,7 +76,7 @@ SQLite 共 12 张表（`backend/core/db.py`）。
 | 能力 | admin | user（成员） |
 | --- | --- | --- |
 | 看板、归档、快照、模板、循环规则、假日：读取 | ✓ | ✓ |
-| 任务增删改、移动、排序、归档、快照创建与恢复 | ✓（需先打开编辑模式） | ✗ |
+| 任务增删改、移动、排序、层级转换、归档、快照创建与恢复 | ✓（需先打开编辑模式） | ✗ |
 | 改自己名下任务的状态、进度、备注、自定义字段值 | ✓ | ✓（需先打开编辑模式） |
 | 用户、任务类型、假日、通知、备份、审计日志：管理 | ✓ | ✗ |
 | 改自己的颜色和密码、导出报告 | ✓ | ✓ |
@@ -88,7 +88,7 @@ API 分组（均在 `/api` 下）：
 | 认证 | `POST auth/login`、`POST auth/logout`、`GET auth/me`、`PATCH users/me/color`、`PATCH users/me/password` |
 | 看板管理 | `GET boards`（所有登录用户；成员看不到已归档的）、`POST boards`、`PATCH boards/{id}`（改名）、`POST boards/{id}/archive`、`POST boards/{id}/unarchive`（均限管理员） |
 | 看板 | 本行及「任务」「快照」「循环任务」各端点、模板的 `from-group` 与 `apply`，都接受 `?board=<id>`；不带则是默认看板，不存在返回 `404 BOARD_NOT_FOUND`，已归档看板的写操作返回 `409 BOARD_ARCHIVED`。`GET board`（响应含 `board` 与 `boards`）、`POST board/repair`、`PUT board/tasks/move`、`PUT board/tasks/reorder`、`PUT board/state`（撤销 / 重做：把未归档任务恢复到浏览器之前看到的状态；必须带 `expected_rev`，期间有他人改动则 409） |
-| 任务 | `POST tasks`、`PATCH/DELETE tasks/{id}`、`POST tasks/{id}/archive`、`POST tasks/{id}/unarchive`、`GET tasks/archived` |
+| 任务 | `POST tasks`、`PATCH/DELETE tasks/{id}`、`PUT tasks/{id}/hierarchy`（层级转换：`kind` + `parent_id` 指定目标，临时任务 / 父任务 / 某父任务的子任务之间互转；日期不变，必要时撑开父任务；仍有子任务、已归档子任务或循环规则的父任务返回 `409 GROUP_NOT_EMPTY`；可撤销）、`POST tasks/{id}/archive`、`POST tasks/{id}/unarchive`、`GET tasks/archived` |
 | 快照 | `GET/POST snapshots`、`GET snapshots/by-date`、`GET snapshots/{id}`、`POST snapshots/{id}/restore`、`POST snapshots/{id}/restore-task/{task_id}` |
 | 管理 | `users`、`task-types`、`holidays`（含 `import-csv`、`sync`；旧路径 `sync-google` 保留）、`admin/audit-logs` |
 | 备份 | `list`、`run`、`db`、`json`、`files/{name}`、`restore/db`、`restore/json` |

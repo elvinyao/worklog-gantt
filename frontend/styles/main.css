@@ -4069,6 +4069,24 @@ select.form-select-xs {
   min-width: 0;
 }
 
+/* Task dialog: the level select with its apply button, shown once another level is picked */
+.hierarchy-pick {
+  display: flex;
+  gap: var(--space-8);
+}
+
+.hierarchy-pick select {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.hierarchy-pick .btn {
+  flex-shrink: 0;
+  height: var(--ctrl-h-md);
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
 /* Share links (settings) and the share view */
 .share-add-grid {
   display: grid;

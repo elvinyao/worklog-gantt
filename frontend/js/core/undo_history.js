@@ -12,6 +12,7 @@ export const UNDO_LIMIT = 30;
 const UNDOABLE_REQUESTS = [
   ['POST', /^\/api\/tasks$/],
   ['PATCH', /^\/api\/tasks\/[^/]+$/],
+  ['PUT', /^\/api\/tasks\/[^/]+\/hierarchy$/],
   ['DELETE', /^\/api\/tasks\/[^/]+$/],
   ['PUT', /^\/api\/board\/tasks\/(move|reorder)$/],
   ['POST', /^\/api\/templates\/[^/]+\/apply$/],

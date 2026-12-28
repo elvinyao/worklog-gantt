@@ -337,6 +337,7 @@ def delete_recurring_rule(
                     UPDATE tasks
                     SET archived_at = ?, archive_batch_id = ?, updated_at = ?
                     WHERE recurring_rule_id = ?
+                      AND kind = 'task'
                       AND archived_at IS NULL
                       AND status = 'todo'
                       AND start_date >= ?

@@ -1112,6 +1112,45 @@ test('saved views: stored as the filter part of the URL, upsert / remove / activ
   assert.equal(normalizeSavedViews([{ name: 'n'.repeat(100), query: 'q=1' }])[0].name.length, 40);
 });
 
+test('hierarchy choices: one value per place, a group with tasks can only stay a group', async () => {
+  const { hierarchyChoices, hierarchyRequestFor, hierarchyValueOf } = await import(
+    '../frontend/js/core/gantt_helpers.js'
+  );
+  const tasks = [
+    { id: 'g2', kind: 'group', parent_id: null, name: 'Second', row_index: 2 },
+    { id: 'g1', kind: 'group', parent_id: null, name: 'First', row_index: 0 },
+    { id: 'c1', kind: 'task', parent_id: 'g1', name: 'Child', row_index: 0 },
+    { id: 't', kind: 'task', parent_id: null, name: 'Solo', row_index: 1 },
+  ];
+  const byId = Object.fromEntries(tasks.map((task) => [task.id, task]));
+
+  assert.equal(hierarchyValueOf(byId.t), 'top');
+  assert.equal(hierarchyValueOf(byId.g1), 'group');
+  assert.equal(hierarchyValueOf(byId.c1), 'child:g1');
+  for (const task of tasks) {
+    const body = hierarchyRequestFor(hierarchyValueOf(task));
+    assert.deepEqual(body, { kind: task.kind, parent_id: task.parent_id });
+  }
+
+  // groups in board order, the task's own place included
+  assert.deepEqual(hierarchyChoices(byId.c1, tasks), [
+    { value: 'top', disabled: false },
+    { value: 'group', disabled: false },
+    { value: 'child:g1', name: 'First', disabled: false },
+    { value: 'child:g2', name: 'Second', disabled: false },
+  ]);
+  // a group is never offered itself; with tasks inside it can go nowhere else
+  assert.deepEqual(hierarchyChoices(byId.g1, tasks), [
+    { value: 'top', disabled: true },
+    { value: 'group', disabled: false },
+    { value: 'child:g2', name: 'Second', disabled: true },
+  ]);
+  assert.deepEqual(
+    hierarchyChoices(byId.g2, tasks).map((choice) => choice.disabled),
+    [false, false, false]
+  );
+});
+
 test('undo history: records own edits, steps back and forward, forgets on foreign changes', async () => {
   const { createUndoHistory, isUndoableRequest } = await import('../frontend/js/core/undo_history.js');
 
@@ -1120,6 +1159,7 @@ test('undo history: records own edits, steps back and forward, forgets on foreig
   assert.ok(isUndoableRequest('DELETE', '/api/tasks/abc-1?x=1'));
   assert.ok(isUndoableRequest('PUT', '/api/board/tasks/move'));
   assert.ok(isUndoableRequest('PUT', '/api/board/tasks/reorder'));
+  assert.ok(isUndoableRequest('PUT', '/api/tasks/abc-1/hierarchy'));
   assert.ok(isUndoableRequest('POST', '/api/templates/3/apply'));
   assert.ok(!isUndoableRequest('POST', '/api/tasks/abc-1/archive'), 'archiving is outside undo');
   assert.ok(!isUndoableRequest('POST', '/api/tasks/abc-1/unarchive'));

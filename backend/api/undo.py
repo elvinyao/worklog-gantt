@@ -24,13 +24,16 @@ from backend.core.db import (
     count_archived_tasks,
     ensure_daily_snapshot,
     fetch_all_tasks,
+    fetch_archived_tasks,
     fetch_dependencies,
     get_connection,
+    group_has_dependents,
     persist_task_layout,
     record_audit_log,
     sync_parent_progress,
 )
 from backend.core.errors import AppError
+from backend.domain.dependencies import _has_cycle, _implied_edges
 from backend.domain.holidays import load_working_calendar
 from backend.domain.scheduler import (
     _validate_non_negative_index,
@@ -219,6 +222,14 @@ def restore_board_state(
 
         # The state as a whole has to be a legal board before anything is written.
         validate_board(wanted, holidays)
+        # Putting a task back into a group must not close a loop with a link added since.
+        if _has_cycle(
+            _implied_edges(
+                [*wanted, *fetch_archived_tasks(conn, board_id)],
+                fetch_dependencies(conn, board_id, include_archived=True),
+            )
+        ):
+            raise AppError(409, "UNDO_UNAVAILABLE", "A dependency added since links a task and its group")
 
         removed = [t for tid, t in current.items() if tid not in wanted_by_id]
         # Deleting a group cascades to its children, archived ones included, and a group that
@@ -229,18 +240,28 @@ def restore_board_state(
             after = wanted_by_id.get(task["id"])
             if after is not None and after["kind"] == "group":
                 continue
-            has_archived_child = conn.execute(
-                "SELECT 1 FROM tasks WHERE parent_id = ? AND archived_at IS NOT NULL LIMIT 1",
-                (task["id"],),
-            ).fetchone()
-            if has_archived_child is not None:
-                raise AppError(409, "UNDO_UNAVAILABLE", "A parent task still has archived child tasks")
+            # A group that only stops being a group keeps its row, so its recurring rules would
+            # stay behind pointing at a plain task; a removed group takes them along (below).
+            if after is None:
+                blocked = conn.execute(
+                    "SELECT 1 FROM tasks WHERE parent_id = ? AND archived_at IS NOT NULL LIMIT 1",
+                    (task["id"],),
+                ).fetchone()
+            else:
+                blocked = group_has_dependents(conn, task["id"], archived_only=True)
+            if blocked:
+                raise AppError(
+                    409, "UNDO_UNAVAILABLE", "A parent task still has archived child tasks or recurring rules"
+                )
         changed = 0
         for task in removed:
             if task["kind"] == "group":
                 conn.execute("DELETE FROM recurring_rules WHERE parent_id = ?", (task["id"],))
         for task in sorted(removed, key=lambda t: t["parent_id"] is None):  # children first
-            conn.execute("DELETE FROM tasks WHERE id = ? AND archived_at IS NULL", (task["id"],))
+            conn.execute(
+                "DELETE FROM tasks WHERE id = ? AND board_id = ? AND archived_at IS NULL",
+                (task["id"], board_id),
+            )
             changed += 1
 
         for task in wanted:
@@ -254,9 +275,9 @@ def restore_board_state(
                     is_milestone = ?, note = ?, start_date = ?, duration_days = ?, row_index = ?,
                     lane_index = ?, lanes = ?, reminder_enabled = ?, reminder_note = ?,
                     custom_fields_json = ?, updated_at = ?
-                WHERE id = ? AND archived_at IS NULL
+                WHERE id = ? AND board_id = ? AND archived_at IS NULL
                 """,
-                (*_columns(task), now_iso, task["id"]),
+                (*_columns(task), now_iso, task["id"], board_id),
             )
             changed += 1
 

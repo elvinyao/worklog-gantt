@@ -698,6 +698,33 @@ export function resolveTaskEditScope({ user, task, editMode, isSnapshot = false,
   return task.owner_id === user.id ? 'values' : 'none';
 }
 
+// A task's place in the hierarchy as one value: 'top' (ad hoc task), 'group', or 'child:<group id>'.
+export function hierarchyValueOf(task) {
+  if (task?.kind === 'group') return 'group';
+  return task?.parent_id ? `child:${task.parent_id}` : 'top';
+}
+
+// The request body that moves a task to `value`.
+export function hierarchyRequestFor(value) {
+  if (value === 'group') return { kind: 'group', parent_id: null };
+  if (String(value).startsWith('child:')) return { kind: 'task', parent_id: String(value).slice(6) };
+  return { kind: 'task', parent_id: null };
+}
+
+// Every place `task` could take, in board order. A group that still has tasks can only stay a group.
+export function hierarchyChoices(task, tasks) {
+  const list = tasks || [];
+  const locked = task.kind === 'group' && list.some((item) => item.parent_id === task.id);
+  const groups = list
+    .filter((item) => item.kind === 'group' && item.id !== task.id)
+    .sort((a, b) => (a.row_index || 0) - (b.row_index || 0));
+  return [
+    { value: 'top', disabled: locked },
+    { value: 'group', disabled: false },
+    ...groups.map((group) => ({ value: `child:${group.id}`, name: group.name, disabled: locked })),
+  ];
+}
+
 // PATCH body for a 'values' edit. Field definitions (id / label / type / options) are copied from the
 // stored task so only values can differ — the server rejects anything else with 403.
 export function buildMemberTaskPatch({ status, progress, note, originalFields = [], editedFields = [] }) {

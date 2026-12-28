@@ -301,6 +301,12 @@ class TaskPatchRequest(BaseModel):
     expected_rev: int | None = None
 
 
+class TaskHierarchyRequest(BaseModel):
+    kind: str
+    parent_id: str | None = None
+    expected_rev: int | None = None
+
+
 class TaskBulkUpdateRequest(BaseModel):
     task_ids: list[Any] = Field(max_length=5000)
     owner_id: int | None = None

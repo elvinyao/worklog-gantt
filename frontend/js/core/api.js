@@ -220,6 +220,12 @@ export const api = {
       body: payload,
       sendRev: true,
     }),
+  changeTaskHierarchy: (taskId, payload) =>
+    request(`/api/tasks/${encodeURIComponent(taskId)}/hierarchy`, {
+      method: 'PUT',
+      body: payload,
+      sendRev: true,
+    }),
   moveTask: (payload) =>
     request('/api/board/tasks/move', { method: 'PUT', body: payload, sendRev: true }),
   reorderTask: (payload) =>

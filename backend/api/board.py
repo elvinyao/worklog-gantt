@@ -23,6 +23,7 @@ from backend.core.db import (
     fetch_dependencies,
     get_board_rev,
     get_connection,
+    group_has_dependents,
     persist_task_layout,
     prune_orphan_dependencies,
     record_audit_log,
@@ -35,6 +36,7 @@ from backend.core.db import (
 )
 from backend.core.errors import AppError
 from backend.domain.bulk import bulk_shift, expand_selection, validate_bulk_ids, validate_shift_days
+from backend.domain.hierarchy import apply_hierarchy_change, hierarchy_role
 from backend.domain.holidays import load_holidays_data, load_working_calendar, redact_sync_config_for
 from backend.domain.scheduler import (
     HolidaySpec,
@@ -65,6 +67,7 @@ from backend.domain.schemas import (
     TaskBulkArchiveRequest,
     TaskBulkUpdateRequest,
     TaskCreateRequest,
+    TaskHierarchyRequest,
     TaskMoveRequest,
     TaskPatchRequest,
     TaskReorderRequest,
@@ -618,6 +621,105 @@ def move_task(
         conn.commit()
         return {
             "tasks": fetch_all_tasks(conn, board_id),
+            "board_rev": board_rev,
+            "archived_count": count_archived_tasks(conn, board_id),
+        }
+
+
+@router.put("/tasks/{task_id}/hierarchy")
+def change_task_hierarchy(
+    task_id: str,
+    request: Request,
+    body: TaskHierarchyRequest,
+    _admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
+) -> dict[str, Any]:
+    """Turn a task into an ad hoc task, a group, or a task of a (different) group."""
+    expected_rev = _resolve_expected_rev(request, body.expected_rev)
+    holidays = load_working_calendar()
+    now_iso = now_iso_in_tz()
+
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        check_expected_rev(conn, board_id, expected_rev)
+
+        tasks = fetch_all_tasks(conn, board_id)
+        before = next((t for t in tasks if t["id"] == task_id), None)
+        if before is None:
+            raise AppError(404, "NOT_FOUND", f"Task {task_id} not found")
+        if before["kind"] == "group" and body.kind != "group" and group_has_dependents(conn, task_id):
+            raise AppError(
+                409,
+                "GROUP_NOT_EMPTY",
+                "Move or remove the tasks of this group (archived tasks and recurring rules "
+                "included) before changing it",
+            )
+
+        updated_tasks = apply_hierarchy_change(
+            tasks,
+            task_id,
+            body.kind,
+            body.parent_id,
+            holidays,
+            all_tasks=[*tasks, *fetch_archived_tasks(conn, board_id)],
+            all_deps=fetch_dependencies(conn, board_id, include_archived=True),
+            default_type_id=next((tt["id"] for tt in fetch_all_task_types(conn)), None),
+        )
+        after = next(t for t in updated_tasks if t["id"] == task_id)
+        conn.execute(
+            """
+            UPDATE tasks
+            SET kind = ?, parent_id = ?, type_id = ?, is_milestone = ?, updated_at = ?
+            WHERE id = ? AND board_id = ? AND archived_at IS NULL
+            """,
+            (
+                after["kind"],
+                after["parent_id"],
+                after["type_id"],
+                1 if after["is_milestone"] else 0,
+                now_iso,
+                task_id,
+                board_id,
+            ),
+        )
+        persist_task_layout(conn, updated_tasks, now_iso)
+        sync_parent_progress(
+            conn,
+            # A new group has no tasks yet, so it starts over like any emptied group.
+            [
+                pid
+                for pid in (
+                    before["parent_id"],
+                    after["parent_id"],
+                    task_id if before["kind"] != "group" and after["kind"] == "group" else None,
+                )
+                if pid
+            ],
+            reset_empty=True,
+        )
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
+        record_audit_log(
+            conn,
+            _admin,
+            request,
+            "change_task_hierarchy",
+            target_id=task_id,
+            target_name=before["name"],
+            detail={
+                "from": hierarchy_role(before),
+                "to": hierarchy_role(after),
+                "from_parent_id": before["parent_id"],
+                "parent_id": after["parent_id"],
+            },
+        )
+        conn.commit()
+
+        all_tasks = fetch_all_tasks(conn, board_id)
+        return {
+            "task": next(t for t in all_tasks if t["id"] == task_id),
+            "tasks": all_tasks,
+            "dependencies": fetch_dependencies(conn, board_id),
             "board_rev": board_rev,
             "archived_count": count_archived_tasks(conn, board_id),
         }
@@ -1516,6 +1618,25 @@ def restore_single_task_from_snapshot(
         )
         active = fetch_all_tasks(conn, board_id)
 
+        # Replacing the row deletes whatever hangs on it: a task that became a group since the
+        # snapshot keeps its tasks, so it cannot go back to being a plain task this way.
+        # The same holds for every task of a restored group: each of those rows is replaced too.
+        replaced = [target]
+        if target["kind"] == "group":
+            replaced += [c for c in snap_tasks_raw if c.get("parent_id") == task_id]
+        for item in replaced:
+            if item.get("kind") == "group":
+                continue
+            live = conn.execute(
+                "SELECT kind FROM tasks WHERE id = ? AND board_id = ?", (item["id"], board_id)
+            ).fetchone()
+            if live is not None and live["kind"] == "group" and group_has_dependents(conn, item["id"]):
+                raise AppError(
+                    409,
+                    "GROUP_NOT_EMPTY",
+                    "A task to restore is a group with tasks now; move or remove them before restoring it",
+                )
+
         to_upsert: list[dict[str, Any]] = []
         if target["kind"] == "group":
             snap_children = [
@@ -1557,6 +1678,8 @@ def restore_single_task_from_snapshot(
                 if archived_parent is not None:
                     raise AppError(409, "OUTSIDE_PARENT", "Parent group is currently archived")
                 raise AppError(404, "NOT_FOUND", f"Parent group {pid} not found on live board")
+            if parent["kind"] != "group":
+                raise AppError(400, "PARENT_IMMUTABLE", "Parent must be a group")
 
             p_start, p_end = task_span(parent, holidays)
             c_start, c_end = task_span(target, holidays)

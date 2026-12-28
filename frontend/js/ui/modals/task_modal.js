@@ -7,7 +7,12 @@ import {
   linksOfTask,
   predecessorCandidates,
 } from '../../core/dependencies.js';
-import { buildMemberTaskPatch } from '../../core/gantt_helpers.js';
+import {
+  buildMemberTaskPatch,
+  hierarchyChoices,
+  hierarchyRequestFor,
+  hierarchyValueOf,
+} from '../../core/gantt_helpers.js';
 import {
   getKindLabel,
   getStatusInfo,
@@ -44,6 +49,7 @@ export function openTaskModal({
   onPurged,
   onTemplateSaved,
   onDependenciesChanged,
+  onHierarchyChanged,
   onToast,
 }) {
   const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
@@ -106,7 +112,71 @@ export function openTaskModal({
     errorBanner.textContent = '';
   };
 
-  if (parentTask) {
+  // Hierarchy: an administrator moves the task between ad hoc / group / task of a group.
+  // Like a dependency, the change is saved at once; the dialog then reopens on the moved task.
+  if (canEdit && isAdminUser && !isArchived) {
+    const row = el('div', 'form-row');
+    row.appendChild(el('label', 'form-label', t('fieldHierarchy')));
+    const select = el('select', 'form-select');
+    const current = hierarchyValueOf(task);
+    for (const choice of hierarchyChoices(task, board.tasks)) {
+      const label =
+        choice.value === 'top'
+          ? t('kindTemp')
+          : choice.value === 'group'
+            ? t('kindGroup')
+            : `${t('kindChild')} · ${choice.name}`;
+      const opt = el('option', '', label);
+      opt.value = choice.value;
+      opt.disabled = choice.disabled && choice.value !== current;
+      if (choice.value === current) opt.selected = true;
+      select.appendChild(opt);
+    }
+    // Picking only arms the button: arrow keys on a closed select fire `change` per step.
+    const applyBtn = el('button', 'btn btn-primary', t('hierarchyApplyBtn'));
+    applyBtn.type = 'button';
+    applyBtn.hidden = true;
+    select.addEventListener('change', () => {
+      applyBtn.hidden = select.value === current;
+    });
+    applyBtn.addEventListener('click', async () => {
+      clearErr();
+      // The dialog reopens on the moved task, which would drop edits not saved yet.
+      const dirty =
+        nameInput.value !== (task.name || '') ||
+        startInput.value !== (task.start_date || '') ||
+        durInput.value !== String(task.duration_days || 1) ||
+        noteInput.value !== (task.note || '') ||
+        ownerSelect.value !== String(task.owner_id) ||
+        statusSelect.value !== (task.status || 'todo');
+      if (dirty) {
+        showErr(t('hierarchySaveFirst'));
+        return;
+      }
+      select.disabled = true;
+      applyBtn.disabled = true;
+      try {
+        const res = await api.changeTaskHierarchy(task.id, hierarchyRequestFor(select.value));
+        close();
+        onHierarchyChanged?.(res, task);
+      } catch (err) {
+        if (err?.error_code === 'BOARD_CONFLICT') {
+          close();
+          onBoardConflict?.(err);
+          return;
+        }
+        select.value = current;
+        select.disabled = false;
+        applyBtn.disabled = false;
+        applyBtn.hidden = true;
+        showErr(err);
+      }
+    });
+    const pick = el('div', 'hierarchy-pick');
+    pick.append(select, applyBtn);
+    row.appendChild(pick);
+    body.appendChild(row);
+  } else if (parentTask) {
     const row = el('div', 'form-row');
     row.appendChild(el('label', 'form-label', t('fieldParent')));
     const parentChip = el('div', 'static-value', parentTask.name);
