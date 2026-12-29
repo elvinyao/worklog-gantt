@@ -4,6 +4,9 @@ Notable changes per release. Versions follow [Semantic Versioning](https://semve
 
 ## [Unreleased]
 
+### Changed
+- Custom properties belong to the board instead of to each task. A property added on one task is offered by **Add property** on every other task of that board; renaming it or editing its dropdown options applies to all tasks; the type of an existing property is fixed. The property-name popover has **Remove from this task** and **Delete from board** (administrators; deletes its value on every task, not undoable). Undo and snapshot restore bring values back, not earlier names or option lists. **Upgrade note**: the database schema moves from version 6 to 7 and a `pre-upgrade-*` copy is written first. Existing properties are merged per board by name and type (dropdown options are combined); where one name was used with different types, or twice on one task, the later ones become `Name (2)`, `Name (3)`. JSON backups from before this change still restore.
+
 ### Added
 - A task can change its level: in edit mode, the **Level** field at the top of the task dialog turns an ad hoc task into a parent task or a subtask of any parent task, moves a subtask to another parent task, or takes it out again. The task keeps its dates (a parent task that does not cover them is stretched); **Change** saves the new level right away and it can be undone. A parent task that still has subtasks (archived ones too) or recurring rules stays a parent task until they are moved out. Administrators only.
 

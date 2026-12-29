@@ -42,7 +42,8 @@ SQLite 共 12 张表（`backend/core/db.py`）。
 | `users` | `username`, `display_name`, `role ∈ {admin,user}`, `color`, `chat_handle` | 本地账号 |
 | `sessions` | `token`, `user_id`, `expires_at` | 服务器端会话；备份时清空 |
 | `task_types` | `name`, `names_json`, `color`, `sort_order` | 一个名称 + 可选的各语言显示名 |
-| `tasks` | `id`(UUID), `kind ∈ {group,task}`, `parent_id`, `owner_id`, `type_id`, `status ∈ {todo,in_progress,done}`, `progress 0–100`, `is_milestone`, `start_date`, `duration_days ≥ 1`, `row_index`, `lane_index`, `lanes`, `archived_at`, `archive_batch_id`, `recurring_rule_id`, `occurrence_date`, `reminder_enabled`, `reminder_note`, `custom_fields_json` | 看板核心 |
+| `tasks` | `id`(UUID), `kind ∈ {group,task}`, `parent_id`, `owner_id`, `type_id`, `status ∈ {todo,in_progress,done}`, `progress 0–100`, `is_milestone`, `start_date`, `duration_days ≥ 1`, `row_index`, `lane_index`, `lanes`, `archived_at`, `archive_batch_id`, `recurring_rule_id`, `occurrence_date`, `reminder_enabled`, `reminder_note`, `custom_fields_json` | 看板核心；`custom_fields_json` 只存 `[{field_id, value}]`（下拉项目存选项 id） |
+| `board_fields` | `id`, `board_id`, `label`, `type ∈ {text,url,date,datetime,select}`, `options_json`, `position` | 看板共用的自定义项目定义；同一看板内名称唯一，类型不可改。接口读写任务时仍用自带定义的形式 `{id,label,type,value,options?}`，快照 / 模板 / JSON 备份因此不依赖这张表 |
 | `snapshots` | `snapshot_date`, `kind`(manual / daily / pre_restore), `payload_json` | 整板快照 |
 | `recurring_rules` | `cron_expr`, `horizon_days`, `parent_id`, `owner_id`, `enabled` | 5 段 cron |
 | `task_templates` | `group_name`, `group_duration_days`, `children_json` | 父子模板 |
@@ -88,7 +89,7 @@ API 分组（均在 `/api` 下）：
 | 认证 | `POST auth/login`、`POST auth/logout`、`GET auth/me`、`PATCH users/me/color`、`PATCH users/me/password` |
 | 看板管理 | `GET boards`（所有登录用户；成员看不到已归档的）、`POST boards`、`PATCH boards/{id}`（改名）、`POST boards/{id}/archive`、`POST boards/{id}/unarchive`（均限管理员） |
 | 看板 | 本行及「任务」「快照」「循环任务」各端点、模板的 `from-group` 与 `apply`，都接受 `?board=<id>`；不带则是默认看板，不存在返回 `404 BOARD_NOT_FOUND`，已归档看板的写操作返回 `409 BOARD_ARCHIVED`。`GET board`（响应含 `board` 与 `boards`）、`POST board/repair`、`PUT board/tasks/move`、`PUT board/tasks/reorder`、`PUT board/state`（撤销 / 重做：把未归档任务恢复到浏览器之前看到的状态；必须带 `expected_rev`，期间有他人改动则 409） |
-| 任务 | `POST tasks`、`PATCH/DELETE tasks/{id}`、`PUT tasks/{id}/hierarchy`（层级转换：`kind` + `parent_id` 指定目标，临时任务 / 父任务 / 某父任务的子任务之间互转；日期不变，必要时撑开父任务；仍有子任务、已归档子任务或循环规则的父任务返回 `409 GROUP_NOT_EMPTY`；可撤销）、`POST tasks/{id}/archive`、`POST tasks/{id}/unarchive`、`GET tasks/archived` |
+| 任务 | `POST tasks`、`PATCH/DELETE tasks/{id}`、`DELETE fields/{id}`（从看板删除一个自定义项目及所有任务上的值，管理员，不可撤销）、`PUT tasks/{id}/hierarchy`（层级转换：`kind` + `parent_id` 指定目标，临时任务 / 父任务 / 某父任务的子任务之间互转；日期不变，必要时撑开父任务；仍有子任务、已归档子任务或循环规则的父任务返回 `409 GROUP_NOT_EMPTY`；可撤销）、`POST tasks/{id}/archive`、`POST tasks/{id}/unarchive`、`GET tasks/archived` |
 | 快照 | `GET/POST snapshots`、`GET snapshots/by-date`、`GET snapshots/{id}`、`POST snapshots/{id}/restore`、`POST snapshots/{id}/restore-task/{task_id}` |
 | 管理 | `users`、`task-types`、`holidays`（含 `import-csv`、`sync`；旧路径 `sync-google` 保留）、`admin/audit-logs` |
 | 备份 | `list`、`run`、`db`、`json`、`files/{name}`、`restore/db`、`restore/json` |

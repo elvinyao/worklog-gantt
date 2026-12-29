@@ -146,9 +146,9 @@ def test_member_changes_custom_field_values_but_not_definitions(
         assert_error_code(resp, "FORBIDDEN", 403)
 
     after = next(t for t in admin_client.get("/api/board").json()["tasks"] if t["id"] == task["id"])
-    assert [(f["id"], f["label"], f["type"], f["value"]) for f in after["custom_fields"]] == [
-        ("cf_ticket", "Ticket", "text", "AUTH-2"),
-        ("cf_risk", "Risk", "select", "High"),
+    assert [(f["label"], f["type"], f["value"]) for f in after["custom_fields"]] == [
+        ("Ticket", "text", "AUTH-2"),
+        ("Risk", "select", "High"),
     ]
 
 

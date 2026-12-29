@@ -11,6 +11,13 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from backend.core.board_fields import (
+    FIELD_TYPES,
+    MAX_SELECT_OPTIONS,
+    BoardFields,
+    clean_options,
+    share_task_fields,
+)
 from backend.core.config import (
     get_backup_retention_days,
     get_backups_dir,
@@ -52,6 +59,7 @@ from backend.domain.holidays import (
 )
 from backend.domain.scheduler import parse_date, validate_duration
 
+_FIELD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ROLLING_DB_RE = re.compile(r"^wbs-(\d{4}-\d{2}-\d{2})\.db$")
 _ROLLING_HOL_RE = re.compile(r"^holidays-(\d{4}-\d{2}-\d{2})\.json$")
 _PRE_RESTORE_RE = re.compile(r"^pre-restore-(\d{4})(\d{2})(\d{2})-\d{6}-[0-9a-f]+(?:\.db|-holidays\.json)$")
@@ -372,6 +380,31 @@ def export_full_json() -> dict[str, Any]:
                 """
             ).fetchall()
         ]
+        # Tasks are written with self-contained fields, so the file reads the same as before
+        # fields were shared; `board_fields` adds each board's own list (order, unused fields).
+        fields_by_board: dict[int, BoardFields] = {}
+        for t in tasks:
+            bid = t["board_id"]
+            if not isinstance(bid, int):
+                continue
+            if bid not in fields_by_board:
+                fields_by_board[bid] = BoardFields(conn, bid)
+            stored = t["custom_fields"] if isinstance(t["custom_fields"], list) else []
+            t["custom_fields"] = fields_by_board[bid].hydrate(stored)
+        board_fields = [
+            {
+                "id": r["id"],
+                "board_id": int(r["board_id"]),
+                "label": r["label"],
+                "type": r["type"],
+                "options": json.loads(r["options_json"]) if r["options_json"] else [],
+                "position": int(r["position"]),
+            }
+            for r in conn.execute(
+                "SELECT id, board_id, label, type, options_json, position FROM board_fields "
+                "ORDER BY board_id ASC, position ASC, id ASC"
+            ).fetchall()
+        ]
         snapshots = [
             {
                 "id": int(r["id"]),
@@ -457,6 +490,7 @@ def export_full_json() -> dict[str, Any]:
         "users": users,
         "task_types": task_types,
         "tasks": tasks,
+        "board_fields": board_fields,
         "snapshots": snapshots,
         "recurring_rules": recurring_rules,
         "task_dependencies": task_dependencies,
@@ -862,6 +896,7 @@ def restore_json_payload(
                 conn.execute("DELETE FROM snapshots")
                 conn.execute("DELETE FROM task_dependencies")
                 conn.execute("DELETE FROM tasks")
+                conn.execute("DELETE FROM board_fields")
                 conn.execute("DELETE FROM task_types")
                 conn.execute("DELETE FROM sessions")
                 # Share links point at boards and users of the replaced data: none survive.
@@ -1120,6 +1155,46 @@ def restore_json_payload(
                         )
 
                 sync_parent_progress(conn)
+
+                # Each board's fields first, then the tasks' fields are fitted to them. A backup
+                # from before fields were shared has no list: the tasks' own fields make it.
+                raw_fields = payload.get("board_fields") if isinstance(payload, dict) else None
+                seen_field_ids: set[str] = set()
+                seen_field_labels: set[tuple[int, str]] = set()
+                for bf in raw_fields if isinstance(raw_fields, list) else []:
+                    if not isinstance(bf, dict):
+                        continue
+                    fid, bid, label, ftype = bf.get("id"), bf.get("board_id"), bf.get("label"), bf.get("type")
+                    if (
+                        not isinstance(fid, str)
+                        or not _FIELD_ID_RE.match(fid)
+                        or fid in seen_field_ids
+                        or not isinstance(bid, int)
+                        or isinstance(bid, bool)
+                        or bid not in restored_board_ids
+                        or not isinstance(label, str)
+                        or not label.strip()
+                        or ftype not in FIELD_TYPES
+                        or (bid, label.strip()) in seen_field_labels
+                    ):
+                        continue
+                    seen_field_ids.add(fid)
+                    seen_field_labels.add((bid, label.strip()))
+                    options = bf.get("options") if ftype == "select" else []
+                    position = bf.get("position")
+                    conn.execute(
+                        "INSERT INTO board_fields (id, board_id, label, type, options_json, position) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            fid,
+                            bid,
+                            label.strip(),
+                            ftype,
+                            json.dumps(clean_options(options)[:MAX_SELECT_OPTIONS], ensure_ascii=False),
+                            position if isinstance(position, int) and not isinstance(position, bool) else 0,
+                        ),
+                    )
+                share_task_fields(conn)
 
                 for lg in audit_logs:
                     d_json = (

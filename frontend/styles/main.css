@@ -3572,6 +3572,23 @@ select.form-select-xs {
 .cf-type-menu {
   gap: var(--space-2);
   min-width: 170px;
+  max-width: 256px;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.cf-type-menu > * {
+  flex-shrink: 0;
+}
+
+.cf-known-field {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cf-new-field {
+  color: var(--text-muted);
 }
 
 .cf-pop-type-row {

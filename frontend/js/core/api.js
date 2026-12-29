@@ -41,6 +41,7 @@ export function getBoardId() {
 const BOARD_SCOPED_PATHS = [
   /^\/api\/board(\/|$)/,
   /^\/api\/tasks(\/|$)/,
+  /^\/api\/fields(\/|$)/,
   /^\/api\/snapshots(\/|$)/,
   /^\/api\/recurring(\/|$)/,
   /^\/api\/share-links(\/|$)/,
@@ -170,6 +171,7 @@ async function request(path, options = {}) {
       rev: data.board_rev,
       tasks: Array.isArray(data.tasks) ? data.tasks : null,
       dependencies: Array.isArray(data.dependencies) ? data.dependencies : null,
+      boardFields: Array.isArray(data.board_fields) ? data.board_fields : null,
     });
   }
 
@@ -243,6 +245,12 @@ export const api = {
   listArchivedTasks: () => request('/api/tasks/archived'),
   deleteTask: (taskId) =>
     request(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      sendRev: true,
+    }),
+  // Removes a custom field from the board and its value from every task.
+  deleteBoardField: (fieldId) =>
+    request(`/api/fields/${encodeURIComponent(fieldId)}`, {
       method: 'DELETE',
       sendRev: true,
     }),

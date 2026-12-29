@@ -725,6 +725,23 @@ export function hierarchyChoices(task, tasks) {
   ];
 }
 
+// The board's custom fields a task does not hold yet, in board order: what "add property" offers.
+export function unusedBoardFields(boardFields, taskFields) {
+  const used = new Set((taskFields || []).map((cf) => cf.id));
+  return (boardFields || []).filter((field) => !used.has(field.id));
+}
+
+// A board field as a new, empty entry of a task.
+export function boardFieldEntry(field) {
+  return {
+    id: field.id,
+    label: field.label || '',
+    type: field.type,
+    value: '',
+    options: (field.options || []).map((opt) => ({ ...opt })),
+  };
+}
+
 // PATCH body for a 'values' edit. Field definitions (id / label / type / options) are copied from the
 // stored task so only values can differ — the server rejects anything else with 403.
 export function buildMemberTaskPatch({ status, progress, note, originalFields = [], editedFields = [] }) {

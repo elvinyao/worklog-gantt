@@ -8,10 +8,12 @@ import {
   predecessorCandidates,
 } from '../../core/dependencies.js';
 import {
+  boardFieldEntry,
   buildMemberTaskPatch,
   hierarchyChoices,
   hierarchyRequestFor,
   hierarchyValueOf,
+  unusedBoardFields,
 } from '../../core/gantt_helpers.js';
 import {
   getKindLabel,
@@ -50,6 +52,7 @@ export function openTaskModal({
   onTemplateSaved,
   onDependenciesChanged,
   onHierarchyChanged,
+  onBoardFieldDeleted,
   onToast,
 }) {
   const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
@@ -492,6 +495,8 @@ export function openTaskModal({
   body.appendChild(depRow);
 
   // Custom Fields (Focalboard-style 2-column properties + Select dropdown)
+  // Fields belong to the board: an entry's id is the board field's id, and renaming it or
+  // editing its options here changes it for every task once this task is saved.
   const cfState = (task.custom_fields || []).map((cf) => ({
     id: cf.id || genCfId('cf'),
     label: cf.label || '',
@@ -553,7 +558,9 @@ export function openTaskModal({
       }
     });
 
+    // The type of a field the board already has is fixed: other tasks hold values of it.
     const typeRow = el('div', 'cf-pop-type-row');
+    typeRow.hidden = !cf.isNew;
     typeRow.appendChild(el('span', 'cf-pop-label', t('cfTypeLabel')));
     const typeSel = el('select', 'form-select form-select-xs');
     for (const def of getCfTypes()) {
@@ -578,7 +585,7 @@ export function openTaskModal({
     typeRow.appendChild(typeSel);
 
     const divider = el('div', 'cf-pop-sep');
-    const delBtn = el('button', 'cf-pop-menu-item cf-pop-danger', t('deleteBtn'));
+    const delBtn = el('button', 'cf-pop-menu-item', t('cfRemoveFromTask'));
     delBtn.type = 'button';
     delBtn.addEventListener('click', () => {
       cfState.splice(idx, 1);
@@ -587,6 +594,36 @@ export function openTaskModal({
     });
 
     box.append(nameIn, typeRow, divider, delBtn);
+    if (!cf.isNew && isAdminUser) {
+      const purgeBtn = el('button', 'cf-pop-menu-item cf-pop-danger', t('cfDeleteFromBoard'));
+      purgeBtn.type = 'button';
+      purgeBtn.addEventListener('click', async () => {
+        popApi.close();
+        const name = cf.label.trim() || t('cfLabelPlaceholder');
+        const ok = await openConfirmModal({
+          message: t('cfDeleteFromBoardConfirm', { name }),
+          confirmLabel: t('cfDeleteFromBoard'),
+          danger: true,
+        });
+        if (!ok) return;
+        try {
+          const res = await api.deleteBoardField(cf.id);
+          const at = cfState.indexOf(cf);
+          if (at >= 0) cfState.splice(at, 1);
+          board.board_fields = res.board_fields || [];
+          renderCustomFields();
+          onBoardFieldDeleted?.(res);
+        } catch (err) {
+          if (err?.error_code === 'BOARD_CONFLICT') {
+            close();
+            onBoardConflict?.(err);
+            return;
+          }
+          showErr(err);
+        }
+      });
+      box.appendChild(purgeBtn);
+    }
     const popApi = openAnchoredPopover(anchorBtn, box);
     requestAnimationFrame(() => {
       nameIn.focus();
@@ -920,8 +957,25 @@ export function openTaskModal({
       addPropBtn.type = 'button';
       addPropBtn.addEventListener('click', () => {
         const menu = el('div', 'cf-pop-panel cf-type-menu');
+        const known = unusedBoardFields(board.board_fields, cfState);
+        for (const field of known) {
+          const item = el('button', 'cf-pop-menu-item cf-known-field', field.label);
+          item.type = 'button';
+          item.title = field.label;
+          item.addEventListener('click', () => {
+            cfState.push(boardFieldEntry(field));
+            menuApi.close();
+            renderCustomFields();
+          });
+          menu.appendChild(item);
+        }
+        if (known.length) menu.appendChild(el('div', 'cf-pop-sep'));
         for (const def of getCfTypes()) {
-          const item = el('button', 'cf-pop-menu-item', def.label);
+          const item = el(
+            'button',
+            'cf-pop-menu-item cf-new-field',
+            known.length ? t('cfNewOfType', { type: def.label }) : def.label
+          );
           item.type = 'button';
           item.addEventListener('click', () => {
             const newId = genCfId('cf');
@@ -931,6 +985,7 @@ export function openTaskModal({
               type: def.type,
               value: '',
               options: [],
+              isNew: true,
             });
             openNamePopoverForId = newId;
             menuApi.close();

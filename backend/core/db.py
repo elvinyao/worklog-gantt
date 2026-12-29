@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from backend.core.board_fields import hydrate_tasks, share_task_fields
 from backend.core.config import (
     get_admin_password,
     get_admin_username,
@@ -221,6 +222,17 @@ CREATE TABLE IF NOT EXISTS task_dependencies (
 
 CREATE INDEX IF NOT EXISTS idx_task_dependencies_board ON task_dependencies(board_id);
 
+CREATE TABLE IF NOT EXISTS board_fields (
+    id TEXT PRIMARY KEY,
+    board_id INTEGER NOT NULL,
+    label TEXT NOT NULL,
+    type TEXT NOT NULL,
+    options_json TEXT NOT NULL DEFAULT '[]',
+    position INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_board_fields_board ON board_fields(board_id, position);
+
 CREATE TABLE IF NOT EXISTS share_links (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK (kind IN ('view', 'ical')),
@@ -270,7 +282,7 @@ def ensure_default_notification_channel(conn: sqlite3.Connection) -> None:
 # Bump whenever `run_migrations()` changes the stored shape (new table, column, index, or data
 # rewrite). An existing database below this number gets a `pre-upgrade-*` backup before migrating;
 # one above it was written by a newer release and is refused (no silent downgrade).
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # The board every pre-multi-board database is migrated into; requests without a board land here.
 DEFAULT_BOARD_ID = 1
@@ -446,6 +458,8 @@ def run_migrations(conn: sqlite3.Connection) -> None:
         (DEFAULT_REMINDER_TEMPLATE, _LEGACY_DEFAULT_REMINDER_TEMPLATE),
     )
     sync_parent_progress(conn)
+    # v7: custom field definitions move from each task to its board.
+    share_task_fields(conn)
     # Stamp last: a migration that raised above leaves the old version in place, so the next
     # start retries (and the pre-upgrade backup stays the rollback point).
     conn.execute(
@@ -1127,7 +1141,9 @@ def fetch_all_tasks(conn: sqlite3.Connection, board_id: int) -> list[dict[str, A
         """,
         (board_id,),
     ).fetchall()
-    return compute_group_progress([row_to_task(r) for r in rows])
+    tasks = [row_to_task(r) for r in rows]
+    hydrate_tasks(conn, board_id, tasks)
+    return compute_group_progress(tasks)
 
 
 def fetch_archived_tasks(conn: sqlite3.Connection, board_id: int) -> list[dict[str, Any]]:
@@ -1144,7 +1160,9 @@ def fetch_archived_tasks(conn: sqlite3.Connection, board_id: int) -> list[dict[s
         """,
         (board_id,),
     ).fetchall()
-    return [row_to_archived_task(r) for r in rows]
+    tasks = [row_to_archived_task(r) for r in rows]
+    hydrate_tasks(conn, board_id, tasks)
+    return tasks
 
 
 def count_archived_tasks(conn: sqlite3.Connection, board_id: int) -> int:

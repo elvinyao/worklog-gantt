@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Request
 
 from backend.core.auth import get_current_user, require_admin
+from backend.core.board_fields import BoardFields, fetch_board_fields
 from backend.core.boards import resolve_board_id
 from backend.core.config import now_iso_in_tz, today_in_tz
 from backend.core.db import (
@@ -610,6 +611,8 @@ def apply_template(
         validate_tasks_scoped(active, holidays, created_ids)
         compact_board(active)
 
+        # A template names its fields; on this board they are the fields of the same name and type.
+        board_fields = BoardFields(conn, board_id)
         for item in created_items:
             conn.execute(
                 """
@@ -637,7 +640,9 @@ def apply_template(
                     item["lanes"],
                     1 if item["reminder_enabled"] else 0,
                     item["reminder_note"],
-                    json.dumps(item["custom_fields"], ensure_ascii=False),
+                    json.dumps(
+                        board_fields.store_loose(item["custom_fields"], adopt=True), ensure_ascii=False
+                    ),
                     now_iso,
                     now_iso,
                     board_id,
@@ -665,5 +670,6 @@ def apply_template(
             "group": created_group,
             "created_ids": created_ids,
             "tasks": all_tasks,
+            "board_fields": fetch_board_fields(conn, board_id),
             "board_rev": board_rev,
         }

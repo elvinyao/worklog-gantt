@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Query, Request
 
 from backend.core.auth import get_current_user, require_admin
+from backend.core.board_fields import BoardFields, fetch_board_fields
 from backend.core.boards import resolve_board_id
 from backend.core.config import get_tz_name, now_iso_in_tz, today_in_tz
 from backend.core.db import (
@@ -166,6 +167,7 @@ def get_board(
         dependencies = fetch_dependencies(conn, board_id)
         users = fetch_all_users(conn)
         task_types = fetch_all_task_types(conn)
+        board_fields = fetch_board_fields(conn, board_id)
         board_rev = get_board_rev(conn, board_id)
         archived_count = count_archived_tasks(conn, board_id)
         archived_tasks = fetch_archived_tasks(conn, board_id) if include_archived else None
@@ -180,6 +182,7 @@ def get_board(
         "dependencies": dependencies,
         "users": users,
         "task_types": task_types,
+        "board_fields": board_fields,
         "holidays": hol_data["holidays"],
         "holiday_names": hol_data["holiday_names"],
         "special_workdays": hol_data["special_workdays"],
@@ -373,7 +376,7 @@ def create_task(
                 new_task["lanes"],
                 1 if reminder_enabled else 0,
                 reminder_note,
-                json.dumps(custom_fields, ensure_ascii=False),
+                json.dumps(BoardFields(conn, board_id).store(custom_fields, edit=True), ensure_ascii=False),
                 now_iso,
                 now_iso,
             ),
@@ -395,7 +398,12 @@ def create_task(
 
         all_tasks = fetch_all_tasks(conn, board_id)
         created = next(t for t in all_tasks if t["id"] == task_id)
-        return {"task": created, "tasks": all_tasks, "board_rev": board_rev}
+        return {
+            "task": created,
+            "tasks": all_tasks,
+            "board_fields": fetch_board_fields(conn, board_id),
+            "board_rev": board_rev,
+        }
 
 
 @router.patch("/tasks/{task_id}")
@@ -503,6 +511,10 @@ def patch_task(
                     "FORBIDDEN",
                     "Members can only change custom field values, not add, remove or redefine fields",
                 )
+        # An administrator's edit of a field's name or options applies to the whole board.
+        stored_fields = BoardFields(conn, board_id).store(
+            custom_fields, edit="custom_fields" in fields and not is_member
+        )
 
         if "duration_days" in fields and body.duration_days is not None:
             dur_val = validate_duration(body.duration_days)
@@ -547,7 +559,7 @@ def patch_task(
                 note,
                 1 if reminder_enabled else 0,
                 reminder_note,
-                json.dumps(custom_fields, ensure_ascii=False),
+                json.dumps(stored_fields, ensure_ascii=False),
                 now_iso,
                 task_id,
             ),
@@ -571,7 +583,12 @@ def patch_task(
 
         all_tasks = fetch_all_tasks(conn, board_id)
         updated = next(t for t in all_tasks if t["id"] == task_id)
-        return {"task": updated, "tasks": all_tasks, "board_rev": board_rev}
+        return {
+            "task": updated,
+            "tasks": all_tasks,
+            "board_fields": fetch_board_fields(conn, board_id),
+            "board_rev": board_rev,
+        }
 
 
 @router.put("/board/tasks/move")
@@ -1226,6 +1243,43 @@ def delete_task(
         }
 
 
+@router.delete("/fields/{field_id}")
+def delete_board_field(
+    field_id: str,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+    board_id: int = Depends(resolve_board_id),
+) -> dict[str, Any]:
+    """Remove a custom field from the board, and with it the value every task holds for it."""
+    expected_rev = _resolve_expected_rev(request)
+    with DB_LOCK, get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        check_expected_rev(conn, board_id, expected_rev)
+        fields = BoardFields(conn, board_id)
+        field = fields.fields.get(field_id)
+        if field is None:
+            raise AppError(404, "NOT_FOUND", f"Custom field {field_id} not found")
+        task_count = fields.usage(field_id)
+        fields.delete(field_id)
+        board_rev = bump_board_rev(conn, board_id)
+        ensure_daily_snapshot(conn, board_id)
+        record_audit_log(
+            conn,
+            admin,
+            request,
+            "delete_board_field",
+            target_id=field_id,
+            target_name=field["label"],
+            detail={"type": field["type"], "task_count": task_count},
+        )
+        conn.commit()
+        return {
+            "tasks": fetch_all_tasks(conn, board_id),
+            "board_fields": fields.public(),
+            "board_rev": board_rev,
+        }
+
+
 @router.get("/snapshots")
 def list_snapshots(
     _user: dict[str, Any] = Depends(get_current_user),
@@ -1516,6 +1570,7 @@ def restore_snapshot(
                     (t["recurring_rule_id"], t["occurrence_date"]),
                 )
 
+        board_fields = BoardFields(conn, board_id)
         for t in ordered:
             conn.execute(
                 """
@@ -1547,7 +1602,7 @@ def restore_snapshot(
                     t.get("occurrence_date"),
                     1 if t.get("reminder_enabled", True) else 0,
                     str(t.get("reminder_note") or ""),
-                    json.dumps(t.get("custom_fields") or [], ensure_ascii=False),
+                    json.dumps(board_fields.store_loose(t.get("custom_fields")), ensure_ascii=False),
                     now_iso,
                     now_iso,
                     board_id,
@@ -1581,6 +1636,7 @@ def restore_snapshot(
             "changed_count": changed_count,
             "tasks": fetch_all_tasks(conn, board_id),
             "dependencies": fetch_dependencies(conn, board_id),
+            "board_fields": fetch_board_fields(conn, board_id),
             "board_rev": board_rev,
         }
 
@@ -1710,6 +1766,7 @@ def restore_single_task_from_snapshot(
 
         # Archived tasks and recurring rules of a replaced group survive the replacement.
         kept = detach_group_dependents(conn, board_id, [item["id"] for item in to_upsert])
+        board_fields = BoardFields(conn, board_id)
         for item in to_upsert:
             conn.execute("DELETE FROM tasks WHERE id = ? AND board_id = ?", (item["id"], board_id))
             if item.get("recurring_rule_id") and item.get("occurrence_date"):
@@ -1751,7 +1808,7 @@ def restore_single_task_from_snapshot(
                     item.get("occurrence_date"),
                     1 if item.get("reminder_enabled", True) else 0,
                     str(item.get("reminder_note") or ""),
-                    json.dumps(item.get("custom_fields") or [], ensure_ascii=False),
+                    json.dumps(board_fields.store_loose(item.get("custom_fields")), ensure_ascii=False),
                     now_iso,
                     now_iso,
                     board_id,
@@ -1778,5 +1835,6 @@ def restore_single_task_from_snapshot(
             "ok": True,
             "tasks": fetch_all_tasks(conn, board_id),
             "dependencies": fetch_dependencies(conn, board_id),
+            "board_fields": fetch_board_fields(conn, board_id),
             "board_rev": board_rev,
         }

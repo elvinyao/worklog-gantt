@@ -1607,3 +1607,35 @@ test("multi-select: modifier keys anywhere, plain taps on touch once a selection
   assert.equal(shouldToggleMultiSelect(null, 1), false);
   assert.ok(LONG_PRESS_MS >= 400);
 });
+
+test('board custom fields: add offers the fields a task does not hold; deleting one is not undoable', async () => {
+  const { boardFieldEntry, unusedBoardFields } = await import('../frontend/js/core/gantt_helpers.js');
+  const { isBoardScopedPath } = await import('../frontend/js/core/api.js');
+  const { isUndoableRequest } = await import('../frontend/js/core/undo_history.js');
+  const fields = [
+    { id: 'f1', label: 'Jira', type: 'url' },
+    { id: 'f2', label: 'Risk', type: 'select', options: [{ id: 'o1', label: 'High', color: '#fee2e2' }] },
+    { id: 'f3', label: 'Due', type: 'date' },
+  ];
+  assert.deepEqual(
+    unusedBoardFields(fields, [{ id: 'f2' }, { id: 'cf_new' }]).map((f) => f.id),
+    ['f1', 'f3']
+  );
+  assert.deepEqual(unusedBoardFields(undefined, []), []);
+  assert.deepEqual(unusedBoardFields(fields, undefined).length, 3);
+
+  const entry = boardFieldEntry(fields[1]);
+  assert.deepEqual(entry, {
+    id: 'f2',
+    label: 'Risk',
+    type: 'select',
+    value: '',
+    options: [{ id: 'o1', label: 'High', color: '#fee2e2' }],
+  });
+  entry.options[0].label = 'changed';
+  assert.equal(fields[1].options[0].label, 'High');
+  assert.deepEqual(boardFieldEntry(fields[0]).options, []);
+
+  assert.equal(isBoardScopedPath('/api/fields/f1'), true);
+  assert.equal(isUndoableRequest('DELETE', '/api/fields/f1'), false);
+});

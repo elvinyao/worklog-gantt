@@ -82,8 +82,8 @@ def test_task_custom_fields_and_reminder_crud_and_validation(admin_client: TestC
     patched = patch_r.json()["task"]
     assert patched["reminder_enabled"] is True
     assert patched["reminder_note"] == "Ping QA channel"
-    assert patched["custom_fields"] == [
-        {"id": "cf_1", "label": "Box", "type": "url", "value": "http://box.internal/file/99"}
+    assert [{k: v for k, v in cf.items() if k != "id"} for cf in patched["custom_fields"]] == [
+        {"label": "Box", "type": "url", "value": "http://box.internal/file/99"}
     ]
 
     # Validation errors -> 400 INVALID_CUSTOM_FIELD

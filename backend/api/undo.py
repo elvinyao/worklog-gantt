@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from backend.core.auth import require_admin
+from backend.core.board_fields import BoardFields, fetch_board_fields
 from backend.core.boards import resolve_board_id
 from backend.core.config import now_iso_in_tz
 from backend.core.db import (
@@ -158,7 +159,7 @@ def _recurring_link(conn: sqlite3.Connection, board_id: int, task: dict[str, Any
     return (None, None) if taken is not None else (rule_id, occurrence)
 
 
-def _columns(task: dict[str, Any]) -> tuple[Any, ...]:
+def _columns(task: dict[str, Any], fields: BoardFields) -> tuple[Any, ...]:
     return (
         task["kind"],
         task["parent_id"],
@@ -176,7 +177,8 @@ def _columns(task: dict[str, Any]) -> tuple[Any, ...]:
         task["lanes"],
         1 if task["reminder_enabled"] else 0,
         task["reminder_note"],
-        json.dumps(task["custom_fields"], ensure_ascii=False),
+        # Values come back; the names and options of the board's fields stay as they are now.
+        json.dumps(fields.store(task["custom_fields"]), ensure_ascii=False),
     )
 
 
@@ -254,6 +256,7 @@ def restore_board_state(
                     409, "UNDO_UNAVAILABLE", "A parent task still has archived child tasks or recurring rules"
                 )
         changed = 0
+        board_fields = BoardFields(conn, board_id)
         for task in removed:
             if task["kind"] == "group":
                 conn.execute("DELETE FROM recurring_rules WHERE parent_id = ?", (task["id"],))
@@ -277,7 +280,7 @@ def restore_board_state(
                     custom_fields_json = ?, updated_at = ?
                 WHERE id = ? AND board_id = ? AND archived_at IS NULL
                 """,
-                (*_columns(task), now_iso, task["id"], board_id),
+                (*_columns(task, board_fields), now_iso, task["id"], board_id),
             )
             changed += 1
 
@@ -293,7 +296,7 @@ def restore_board_state(
                     created_at, updated_at, board_id
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?)
                 """,
-                (*_columns(task), task["id"], rule_id, occurrence, now_iso, now_iso, board_id),
+                (*_columns(task, board_fields), task["id"], rule_id, occurrence, now_iso, now_iso, board_id),
             )
             changed += 1
 
@@ -307,6 +310,7 @@ def restore_board_state(
         return {
             "tasks": fetch_all_tasks(conn, board_id),
             "dependencies": fetch_dependencies(conn, board_id),
+            "board_fields": fetch_board_fields(conn, board_id),
             "board_rev": board_rev,
             "archived_count": count_archived_tasks(conn, board_id),
             "changed_count": changed,

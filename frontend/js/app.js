@@ -126,6 +126,7 @@ const state = {
     archived_count: 0,
     users: [],
     task_types: [],
+    board_fields: [],
     holidays: [],
     holiday_names: {},
     special_workdays: [],
@@ -173,6 +174,10 @@ setBoardObserver((event) => {
   // Any answer that carries the links is the newest list of them (archive, undo, restore ...).
   if (Array.isArray(event?.dependencies)) {
     state.board.dependencies = event.dependencies;
+  }
+  // Likewise the board's custom fields: a task save can add or rename one.
+  if (Array.isArray(event?.boardFields)) {
+    state.board.board_fields = event.boardFields;
   }
   undoHistory.observe(event);
   updateUndoButtons();
@@ -501,6 +506,7 @@ function getEffectiveBoard() {
       archived_count: 0,
       users: state.activeSnapshot.payload.users || [],
       task_types: state.activeSnapshot.payload.task_types || [],
+      board_fields: [],
       holidays: state.activeSnapshot.payload.holidays || [],
       holiday_names: state.activeSnapshot.payload.holiday_names || {},
       special_workdays: state.activeSnapshot.payload.special_workdays || [],
@@ -1075,6 +1081,7 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
         : (boardRes.archived_tasks?.length ?? 0),
       users: boardRes.users || [],
       task_types: boardRes.task_types || [],
+      board_fields: boardRes.board_fields || [],
       holidays: boardRes.holidays || [],
       holiday_names: boardRes.holiday_names || {},
       special_workdays: boardRes.special_workdays || [],
@@ -1979,6 +1986,11 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
       state.board.tasks = updatedTasks;
       renderQuickAddControls();
       syncGanttData();
+    },
+    onBoardFieldDeleted: (res) => {
+      if (Array.isArray(res.tasks)) state.board.tasks = res.tasks;
+      syncGanttData();
+      showToast(t('cfDeletedFromBoard'), 'success');
     },
     onArchived: async (res, archivedTask) => {
       await applyArchiveMutationResult(res, { selectTaskId: null });
