@@ -227,14 +227,31 @@ def validate_custom_fields(raw: Any) -> list[dict[str, Any]]:
 MEMBER_EDITABLE_TASK_FIELDS = frozenset({"status", "progress", "note", "custom_fields", "expected_rev"})
 
 
+def _field_definition(field: dict[str, Any]) -> tuple[Any, ...]:
+    options = tuple((o.get("id"), o.get("label"), o.get("color")) for o in (field.get("options") or []))
+    return (field.get("id"), field.get("label"), field.get("type"), options)
+
+
 def same_custom_field_definitions(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> bool:
     """True when two validated custom-field lists differ only in their values."""
+    return [_field_definition(f) for f in before] == [_field_definition(f) for f in after]
 
-    def definition(field: dict[str, Any]) -> tuple[Any, ...]:
-        options = tuple((o.get("id"), o.get("label"), o.get("color")) for o in (field.get("options") or []))
-        return (field.get("id"), field.get("label"), field.get("type"), options)
 
-    return [definition(f) for f in before] == [definition(f) for f in after]
+def member_custom_fields_allowed(
+    before: list[dict[str, Any]], after: list[dict[str, Any]], board_fields: list[dict[str, Any]]
+) -> bool:
+    """What a member may send as the custom fields of a task they own: the fields the task has,
+    unchanged except for their values and in the same order, followed by any fields the board
+    already has, exactly as the board defines them. Nothing is removed, renamed or created."""
+    if not same_custom_field_definitions(before, after[: len(before)]):
+        return False
+    offered = {_field_definition(f) for f in board_fields}
+    taken = {f.get("id") for f in before}
+    for field in after[len(before) :]:
+        if field.get("id") in taken or _field_definition(field) not in offered:
+            return False
+        taken.add(field.get("id"))
+    return True
 
 
 class ExpectedRevRequest(BaseModel):

@@ -74,7 +74,7 @@ from backend.domain.schemas import (
     TaskMoveRequest,
     TaskPatchRequest,
     TaskReorderRequest,
-    same_custom_field_definitions,
+    member_custom_fields_allowed,
     validate_custom_fields,
     validate_progress,
     validate_status,
@@ -503,13 +503,14 @@ def patch_task(
         custom_fields = target.get("custom_fields", [])
         if "custom_fields" in fields:
             custom_fields = validate_custom_fields(body.custom_fields)
-            if is_member and not same_custom_field_definitions(
-                target.get("custom_fields", []), custom_fields
+            if is_member and not member_custom_fields_allowed(
+                target.get("custom_fields", []), custom_fields, fetch_board_fields(conn, board_id)
             ):
                 raise AppError(
                     403,
                     "FORBIDDEN",
-                    "Members can only change custom field values, not add, remove or redefine fields",
+                    "Members can change custom field values and add fields the board already has, "
+                    "not remove, redefine or create fields",
                 )
         # An administrator's edit of a field's name or options applies to the whole board.
         stored_fields = BoardFields(conn, board_id).store(

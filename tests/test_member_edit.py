@@ -152,6 +152,86 @@ def test_member_changes_custom_field_values_but_not_definitions(
     ]
 
 
+def test_member_adds_fields_the_board_already_has_and_nothing_else(
+    admin_client: TestClient, user_client: TestClient
+):
+    users = _user_ids(admin_client)
+    # The board gets its fields from another task; the member's task starts with one of them.
+    _create_task(
+        admin_client,
+        users["admin"],
+        name="Source of fields",
+        start_date="2029-03-12",
+        custom_fields=[
+            {"label": "Ticket", "type": "text", "value": "AUTH-1"},
+            {"label": "Link", "type": "url", "value": ""},
+            {
+                "label": "Risk",
+                "type": "select",
+                "value": "Low",
+                "options": [{"label": "Low", "color": "#dbeafe"}, {"label": "High", "color": "#fee2e2"}],
+            },
+        ],
+    )
+    board = admin_client.get("/api/board").json()
+    ticket, link, risk = board["board_fields"]
+    task = _create_task(admin_client, users["member_a"], custom_fields=[{**ticket, "value": "AUTH-2"}])
+    own = task["custom_fields"]
+    other = _create_task(admin_client, users["member_b"], start_date="2029-03-19")
+
+    refused: list[list[dict[str, Any]]] = [
+        # a field the board does not have, under a new or a known name
+        [*own, {"id": "cf_new", "label": "New", "type": "text", "value": "x"}],
+        [*own, {"label": "Link", "type": "text", "value": "x"}],
+        # a board field, redefined on the way in
+        [*own, {**link, "label": "Renamed", "value": ""}],
+        [*own, {**risk, "options": [*risk["options"], {"label": "Extreme", "color": "#fee2e2"}]}],
+        [*own, {**risk, "options": risk["options"][:1], "value": "Low"}],
+        # the same field twice, or in front of the task's own fields
+        [*own, {**link, "value": ""}, {**link, "value": ""}],
+        [*own, {**ticket, "value": "again"}],
+        [{**link, "value": ""}, *own],
+        # adding does not allow removing
+        [{**link, "value": ""}],
+    ]
+    for payload in refused:
+        resp = user_client.patch(f"/api/tasks/{task['id']}", json={"custom_fields": payload})
+        assert_error_code(resp, "FORBIDDEN", 403)
+    # A value that is not one of the field's options is refused before anything is stored.
+    resp = user_client.patch(
+        f"/api/tasks/{task['id']}", json={"custom_fields": [*own, {**risk, "value": "Extreme"}]}
+    )
+    assert_error_code(resp, "INVALID_CUSTOM_FIELD", 400)
+    # Still only on tasks the member owns.
+    resp = user_client.patch(f"/api/tasks/{other['id']}", json={"custom_fields": [{**link, "value": ""}]})
+    assert_error_code(resp, "FORBIDDEN", 403)
+    assert admin_client.get("/api/board").json()["board_fields"] == [ticket, link, risk]
+
+    wanted = [{**own[0], "value": "AUTH-3"}, {**risk, "value": "High"}, {**link, "value": ""}]
+    ok = user_client.patch(f"/api/tasks/{task['id']}", json={"custom_fields": wanted})
+    assert ok.status_code == 200, ok.text
+    added = ok.json()["task"]["custom_fields"]
+    assert [(f["id"], f["value"]) for f in added] == [
+        (ticket["id"], "AUTH-3"),
+        (risk["id"], "High"),
+        (link["id"], ""),
+    ]
+    # The board's fields are what they were: nothing renamed, no option added, none created.
+    after = admin_client.get("/api/board").json()
+    assert after["board_fields"] == [ticket, link, risk]
+    assert next(t for t in after["tasks"] if t["id"] == task["id"])["custom_fields"] == added
+
+    # Once added, a field is the task's: its value changes, it cannot be taken off again.
+    again = user_client.patch(
+        f"/api/tasks/{task['id']}",
+        json={"custom_fields": [added[0], added[1], {**added[2], "value": "https://example.com/a"}]},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["task"]["custom_fields"][2]["value"] == "https://example.com/a"
+    resp = user_client.patch(f"/api/tasks/{task['id']}", json={"custom_fields": added[:2]})
+    assert_error_code(resp, "FORBIDDEN", 403)
+
+
 def test_member_update_respects_board_rev_and_syncs_parent_progress(
     admin_client: TestClient, user_client: TestClient
 ):

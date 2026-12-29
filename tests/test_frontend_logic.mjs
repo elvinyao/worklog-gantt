@@ -939,6 +939,43 @@ test('member edit scope and PATCH body are limited to values of own tasks', asyn
     { ...originalFields[1], value: 'High' },
   ]);
 
+  // A member adds fields the board already has: sent after the task's own, as the board defines them.
+  const boardFields = [
+    { id: 'a', label: 'Ticket', type: 'text' },
+    { id: 'c', label: 'Link', type: 'url' },
+    { id: 'd', label: 'Team', type: 'select', options: [{ id: 'o9', label: 'Core', color: '#dbeafe' }] },
+  ];
+  const withAdded = buildMemberTaskPatch({
+    status: 'todo',
+    progress: null,
+    note: '',
+    originalFields,
+    boardFields,
+    editedFields: [
+      { id: 'd', label: 'Drifted', type: 'text', value: ' Core ', options: [] },
+      { id: 'a', value: 'AUTH-2' },
+      { id: 'c', value: ' https://example.com/a ' },
+      { id: 'c', value: 'twice' },
+      { id: 'zzz', label: 'Injected', type: 'text', value: 'x' },
+    ],
+  });
+  assert.deepEqual(withAdded.custom_fields, [
+    { ...originalFields[0], value: 'AUTH-2' },
+    originalFields[1],
+    { id: 'd', label: 'Team', type: 'select', value: 'Core', options: boardFields[2].options },
+    { id: 'c', label: 'Link', type: 'url', value: 'https://example.com/a', options: [] },
+  ]);
+  // Added but left empty: not sent, because a member could not take it off the task again.
+  const leftEmpty = buildMemberTaskPatch({
+    status: 'todo',
+    progress: null,
+    note: '',
+    originalFields,
+    boardFields,
+    editedFields: [{ id: 'c', value: '  ' }, { id: 'd', value: '' }],
+  });
+  assert.deepEqual(leftEmpty.custom_fields, originalFields);
+
   // Groups with children have auto progress: the key is omitted entirely.
   const autoProgress = buildMemberTaskPatch({ status: 'todo', progress: null, note: '', originalFields: [] });
   assert.equal('progress' in autoProgress, false);

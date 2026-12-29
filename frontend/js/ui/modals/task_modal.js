@@ -548,6 +548,9 @@ export function openTaskModal({
   };
 
   let openNamePopoverForId = null;
+  // Members add fields the board already has to their own tasks; creating one stays with administrators.
+  const canAddKnownFields = canEditValues && !canEdit && !isArchived;
+  let addPropBtn = null;
 
   const openPropertyConfigPopover = (anchorBtn, cf, idx) => {
     const box = el('div', 'cf-pop-panel');
@@ -605,6 +608,13 @@ export function openTaskModal({
     });
 
     box.append(nameIn, typeRow, divider, delBtn);
+    // A member reaches this only for a field just added and not saved yet: taking it off again
+    // is all there is to do; the field itself is the board's.
+    if (!canEdit) {
+      nameIn.hidden = true;
+      typeRow.hidden = true;
+      divider.hidden = true;
+    }
     if (!cf.isNew && isAdminUser) {
       const purgeBtn = el('button', 'cf-pop-menu-item cf-pop-danger', t('cfDeleteFromBoard'));
       purgeBtn.type = 'button';
@@ -637,6 +647,10 @@ export function openTaskModal({
     }
     const popApi = openAnchoredPopover(anchorBtn, box);
     requestAnimationFrame(() => {
+      if (nameIn.hidden) {
+        delBtn.focus();
+        return;
+      }
       nameIn.focus();
       nameIn.select();
     });
@@ -832,7 +846,7 @@ export function openTaskModal({
       const row = el('div', 'cf-prop-row');
 
       // Left column: clickable property name (no type badge!)
-      if (canEdit) {
+      if (canEdit || cf.isAdded) {
         const nameBtn = el(
           'button',
           `cf-prop-name-btn${cf.label.trim() ? '' : ' is-placeholder'}`,
@@ -949,6 +963,11 @@ export function openTaskModal({
       row.appendChild(valCol);
       cfList.appendChild(row);
     });
+    cfList.hidden = cfState.length === 0;
+    // A member's "add property" offers the board's fields only: gone once the task has them all.
+    if (addPropBtn && !canEdit) {
+      addPropBtn.hidden = unusedBoardFields(board.board_fields, cfState).length === 0;
+    }
 
     if (pendingAnchor && pendingCf) {
       openNamePopoverForId = null;
@@ -958,13 +977,14 @@ export function openTaskModal({
     }
   };
 
-  renderCustomFields();
+  const offersKnownFields =
+    canAddKnownFields && unusedBoardFields(board.board_fields, cfState).length > 0;
 
-  if (canEdit || cfState.length > 0) {
+  if (canEdit || cfState.length > 0 || offersKnownFields) {
     cfSection.appendChild(cfList);
 
-    if (canEdit) {
-      const addPropBtn = el('button', 'cf-add-prop-btn', t('cfAddPropBtn'));
+    if (canEdit || offersKnownFields) {
+      addPropBtn = el('button', 'cf-add-prop-btn', t('cfAddPropBtn'));
       addPropBtn.type = 'button';
       addPropBtn.addEventListener('click', () => {
         const menu = el('div', 'cf-pop-panel cf-type-menu');
@@ -974,14 +994,16 @@ export function openTaskModal({
           item.type = 'button';
           item.title = field.label;
           item.addEventListener('click', () => {
-            cfState.push(boardFieldEntry(field));
+            cfState.push({ ...boardFieldEntry(field), isAdded: true });
             menuApi.close();
             renderCustomFields();
+            // Straight on to the new field's value.
+            cfList.querySelector('.cf-prop-row:last-child :is(.cf-select-trigger, .cf-prop-input)')?.focus();
           });
           menu.appendChild(item);
         }
-        if (known.length) menu.appendChild(el('div', 'cf-pop-sep'));
-        for (const def of getCfTypes()) {
+        if (known.length && canEdit) menu.appendChild(el('div', 'cf-pop-sep'));
+        for (const def of canEdit ? getCfTypes() : []) {
           const item = el(
             'button',
             'cf-pop-menu-item cf-new-field',
@@ -1008,6 +1030,7 @@ export function openTaskModal({
       });
       cfSection.appendChild(addPropBtn);
     }
+    renderCustomFields();
 
     body.appendChild(cfSection);
   }
@@ -1182,6 +1205,7 @@ export function openTaskModal({
             note: noteInput.value,
             originalFields: task.custom_fields || [],
             editedFields: cfState,
+            boardFields: board.board_fields || [],
           })
         );
         close();

@@ -743,16 +743,33 @@ export function boardFieldEntry(field) {
 }
 
 // PATCH body for a 'values' edit. Field definitions (id / label / type / options) are copied from the
-// stored task so only values can differ — the server rejects anything else with 403.
-export function buildMemberTaskPatch({ status, progress, note, originalFields = [], editedFields = [] }) {
+// stored task, and from the board for a field added to the task, so only values can differ — the
+// server rejects anything else with 403. Added fields follow the task's own, in the order added.
+export function buildMemberTaskPatch({
+  status,
+  progress,
+  note,
+  originalFields = [],
+  editedFields = [],
+  boardFields = [],
+}) {
   const editedById = new Map((editedFields || []).map((cf) => [cf.id, cf]));
+  const valueOf = (cf, fallback) => String((cf ? cf.value : fallback) ?? '').trim();
+  const kept = (originalFields || []).map((cf) => ({ ...cf, value: valueOf(editedById.get(cf.id), cf.value) }));
+  const keptIds = new Set(kept.map((cf) => cf.id));
+  const offered = new Map(unusedBoardFields(boardFields, kept).map((field) => [field.id, field]));
+  const added = [];
+  for (const cf of editedFields || []) {
+    const field = offered.get(cf.id);
+    // A member cannot take a saved field off again, so one left empty is not put on the task.
+    if (!field || keptIds.has(cf.id) || !valueOf(cf, '')) continue;
+    keptIds.add(cf.id);
+    added.push({ ...boardFieldEntry(field), value: valueOf(cf, '') });
+  }
   const payload = {
     status,
     note: note ?? '',
-    custom_fields: (originalFields || []).map((cf) => {
-      const edited = editedById.get(cf.id);
-      return { ...cf, value: String((edited ? edited.value : cf.value) ?? '').trim() };
-    }),
+    custom_fields: [...kept, ...added],
   };
   if (progress !== null && progress !== undefined) {
     const pVal = parseInt(progress, 10);
