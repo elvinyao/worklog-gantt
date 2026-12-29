@@ -31,6 +31,13 @@ import {
   upsertSavedView,
   VIEW_QUERY_KEYS,
 } from './core/gantt_helpers.js';
+import {
+  canMoveKanbanCard,
+  kanbanMove,
+  parseKanbanParam,
+  urlDialogOrder,
+  withKanbanParam,
+} from './core/kanban.js';
 import { GanttView } from './ui/gantt.js';
 import {
   getLang,
@@ -51,6 +58,7 @@ import {
   openPromptModal,
   openRecurringModal,
   openCsvImportModal,
+  openKanbanModal,
   openReportModal,
   openTaskModal,
   openTemplatesModal,
@@ -278,6 +286,7 @@ function syncBoardToUrl(board, { push = false } = {}) {
     params.delete('board');
   }
   params.delete('task'); // a task link belongs to the board it was opened on
+  params.delete('kanban'); // and so does a parent task's kanban
   const qs = params.toString();
   const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
   const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -1130,10 +1139,7 @@ async function loadBoardAndSnapshots({ fitToToday = false } = {}) {
     }
     if (!state.urlTaskOpened) {
       state.urlTaskOpened = true;
-      const urlTaskId = parseTaskIdFromUrl();
-      if (urlTaskId) {
-        openDetailForTask(urlTaskId, { ensureVisible: true });
-      }
+      openDialogsFromUrl();
     }
   } catch (err) {
     // Superseded by a board switch, which runs its own load.
@@ -1819,6 +1825,8 @@ function syncGanttData() {
     baselineCalendar: state.baseline?.calendar ?? null,
     canRestoreSingleTask: isAdmin() && state.editMode && state.activeSnapshot !== null,
     showArchived: state.showArchived && state.activeSnapshot === null,
+    // A share link shows the chart only.
+    showKanban: !state.shareToken,
     selectedTaskId: state.selectedTaskId,
     hideWeekends: state.hideWeekends,
     hideHolidays: state.hideHolidays,
@@ -1826,6 +1834,104 @@ function syncGanttData() {
   });
   renderDependencyShiftButton();
   renderBulkBar();
+  refreshKanban();
+}
+
+// ---------------------------------------------------------------------------
+// Kanban of a parent task: its tasks as cards in three status columns.
+// `?kanban=<parent task id>` opens it, so the address can be passed on.
+// ---------------------------------------------------------------------------
+let kanbanView = null;
+// What a task's progress was before a card went to "done", to give it back if the card returns.
+const kanbanProgressBeforeDone = new Map();
+
+function syncKanbanToUrl(groupId) {
+  const qs = withKanbanParam(window.location.search, groupId);
+  const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}${window.location.hash}`;
+  const curUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  if (nextUrl !== curUrl) window.history.replaceState(null, '', nextUrl);
+}
+
+// Every board change ends in syncGanttData(), which keeps an open kanban on the same data.
+function refreshKanban() {
+  if (!kanbanView) return;
+  if (kanbanView.isOpen()) kanbanView.refresh();
+  // Closed by its own refresh (the parent task is gone) or with every dialog (board switch).
+  if (!kanbanView?.isOpen()) kanbanView = null;
+}
+
+function openKanbanForGroup(groupId) {
+  if (state.shareToken) return;
+  const isGroup = getEffectiveBoard().tasks.some((item) => item.id === groupId && item.kind === 'group');
+  if (!isGroup) {
+    syncKanbanToUrl(null);
+    return;
+  }
+  if (kanbanView?.isOpen()) {
+    if (kanbanView.groupId === groupId) return;
+    kanbanView.close();
+  }
+  syncKanbanToUrl(groupId);
+  const view = openKanbanModal({
+    groupId,
+    getBoard: getEffectiveBoard,
+    canMove: (task) =>
+      canMoveKanbanCard({
+        user: state.user,
+        task,
+        editMode: state.editMode,
+        isSnapshot: state.activeSnapshot !== null,
+      }),
+    getEditState: () => ({
+      editing: state.editMode,
+      canToggle: state.activeSnapshot === null && !isBoardArchived(),
+    }),
+    onToggleEdit: () => {
+      if (state.activeSnapshot !== null || isBoardArchived()) return;
+      state.editMode = !state.editMode;
+      renderAll();
+    },
+    onMove: handleKanbanMove,
+    onOpenTask: (taskId) => openDetailForTask(taskId),
+    onClose: () => {
+      if (kanbanView === view) kanbanView = null;
+      syncKanbanToUrl(null);
+    },
+    onToast: showToast,
+  });
+  kanbanView = view;
+}
+
+// Resolves to whether the card moved, so the kanban announces only what happened.
+async function handleKanbanMove(task, toStatus) {
+  const move = kanbanMove(task, toStatus, kanbanProgressBeforeDone.get(task.id) ?? null);
+  if (!move) return false;
+  try {
+    const res = await api.updateTask(task.id, move.patch);
+    if (move.remember === null) kanbanProgressBeforeDone.delete(task.id);
+    else kanbanProgressBeforeDone.set(task.id, move.remember);
+    state.board.tasks = res.tasks;
+    if (Number.isInteger(res.board_rev)) state.board.board_rev = res.board_rev;
+    renderQuickAddControls();
+    syncGanttData();
+    return true;
+  } catch (err) {
+    handleApiError(err);
+    refreshKanban();
+    return false;
+  }
+}
+
+// A link can carry both `task` and `kanban`. The kanban of a parent task was opened from that
+// task's dialog, so it goes on top of it; a task opened from a card goes on top of the kanban.
+function openDialogsFromUrl() {
+  const urlTaskId = parseTaskIdFromUrl();
+  const urlKanbanId = parseKanbanParam(window.location.search);
+  const order = urlDialogOrder(urlTaskId, urlKanbanId);
+  for (const kind of order) {
+    if (kind === 'kanban') openKanbanForGroup(urlKanbanId);
+    else openDetailForTask(urlTaskId, { ensureVisible: true });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1970,6 +2076,8 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
     isArchived,
     onClose: () => {
       syncTaskToUrl(null);
+      // Saving redrew the kanban underneath, so the card that opened this dialog is a new node.
+      if (kanbanView?.isOpen()) kanbanView.focusCard(task.id);
     },
     onBoardConflict: (err) => {
       handleApiError(err);
@@ -1992,6 +2100,7 @@ async function openDetailForTask(taskId, { ensureVisible = false } = {}) {
       syncGanttData();
       showToast(t('cfDeletedFromBoard'), 'success');
     },
+    onOpenKanban: state.shareToken ? null : (groupId) => openKanbanForGroup(groupId),
     onArchived: async (res, archivedTask) => {
       await applyArchiveMutationResult(res, { selectTaskId: null });
       showArchiveUndoToast(archivedTask);
@@ -3021,11 +3130,9 @@ function bindTimelineAndBoardEvents() {
       renderLegend();
       syncGanttData();
     }
-    const urlTaskId = parseTaskIdFromUrl();
     closeAllModals({ silent: true });
-    if (urlTaskId) {
-      openDetailForTask(urlTaskId, { ensureVisible: true });
-    }
+    kanbanView = null;
+    openDialogsFromUrl();
   });
 }
 
@@ -3099,6 +3206,9 @@ async function bootstrap() {
           syncQuickAddTargetForSelection(taskId);
         }
         openDetailForTask(taskId);
+      },
+      onOpenKanban: (groupId) => {
+        openKanbanForGroup(groupId);
       },
       onUnarchiveTask: (item) => {
         handleUnarchiveTask(item);

@@ -28,6 +28,7 @@ import {
   genCfId,
   getCfTypes,
   getTagTextColor,
+  kanbanIcon,
   openAnchoredPopover,
   openConfirmModal,
   pushModal,
@@ -53,6 +54,7 @@ export function openTaskModal({
   onDependenciesChanged,
   onHierarchyChanged,
   onBoardFieldDeleted,
+  onOpenKanban,
   onToast,
 }) {
   const holidaySet = makeCalendarSet(board.holidays, board.special_workdays, board.work_week);
@@ -95,6 +97,15 @@ export function openTaskModal({
   });
   const closeX = el('button', 'icon-btn modal-close', '×');
   closeX.type = 'button';
+  if (isGroup && !isArchived && onOpenKanban) {
+    const kanbanBtn = el('button', 'icon-btn');
+    kanbanBtn.type = 'button';
+    kanbanBtn.title = t('kanbanOpen');
+    kanbanBtn.setAttribute('aria-label', t('kanbanOpen'));
+    kanbanBtn.appendChild(kanbanIcon());
+    kanbanBtn.addEventListener('click', () => onOpenKanban(task.id));
+    headerActs.appendChild(kanbanBtn);
+  }
   headerActs.append(copyLinkBtn, closeX);
   header.append(titleWrap, headerActs);
 

@@ -29,7 +29,7 @@ worklog-gantt/
 │   └── js/
 │       ├── app.js           # State orchestration, toolbar, URL filter/task sync, snapshots
 │       ├── core/            # Zero-DOM testable modules: api.js, calendar.js, focus_trap.js, gantt_helpers.js, i18n.js + i18n_en.js (100% JA/ZH/EN), report.js, template_helpers.js
-│       └── ui/              # gantt.js, modals.js (barrel) + modals/{shared,task_modal,templates_modal,recurring_modal,report_modal,admin_modal}.js
+│       └── ui/              # gantt.js, modals.js (barrel) + modals/{shared,task_modal,kanban_modal,templates_modal,recurring_modal,report_modal,admin_modal}.js
 ├── extension/               # Chromium extension for live Jira/Confluence browser-session preview (+ extension/tests/)
 ├── tests/                   # Pytest suite (isolated temp DATA_DIR per test) + Node frontend logic tests (*.mjs)
 ├── pyproject.toml           # Python 3.13, uv deps, pytest, ruff, and ty configuration
@@ -73,6 +73,7 @@ worklog-gantt/
 - **Native `<select>` alignment & specificity**: Do not pair `appearance: none` with a custom SVG chevron on `select.form-select` (embedded Chromium webviews still paint the native arrow, causing double chevrons). Instead, set matching `height` and `line-height: calc(var(--ctrl-h-*) - 2px)` directly on `select.form-select`, `select.form-select-sm`, and `select.form-select-xs` (matching selector specificity!) so text and the single arrow stay vertically centered and equal height to sibling inputs/buttons across all 3 scales.
 - **Leftmost milestone flag & 2-week Today scroll**: Render `.lt-row-ms-flag` outside `.lt-cell-inner` with `flex-shrink: 0` (with `.lt-cell-inner { flex: 1 1 0; }`) and omit duplicate inline `.ms-badge` inside `.lt-item` so flags remain visible even at minimum column widths. Route day-scale Today scrolling through `computeDayOffsetScrollLeft()` (`DEFAULT_PAST_DAYS = 14`) so zooming in or showing weekends never pushes Today off-screen.
 - **Confluence Wiki & contrast helpers**: In `frontend/js/core/report.js`, escape Wiki markup (`!`, `--`, `-strike-`, brackets/braces) without mangling Jira keys (`AUTH-102`) and sanitize Wiki link URLs (`sanitizeWikiUrl`). Keep `getTaskBarTextStyle()` handling 3-digit hex and switching dark bars to dark text + `.is-split-light` halo once `progress >= 50%` so text over the 50% white completed mask remains legible.
+- **A parent task's kanban is a view, not a store**: Moving a card is a status edit and nothing else — `kanbanMove()` (`frontend/js/core/kanban.js`) builds the `PATCH /api/tasks/{id}` body and `canMoveKanbanCard()` reuses `resolveTaskEditScope()`, so it follows the task dialog's rules (members: own tasks; usable at phone widths). Do not add kanban columns, card order or a kanban table: the columns are the three statuses and the order is the schedule. Every board change already ends in `syncGanttData()`, which refreshes an open kanban; the share view never offers it.
 - **Behavioral tests over regex checks**: Write Node unit tests in `tests/test_frontend_logic.mjs` against exported pure helpers in `frontend/js/core/*.js` rather than asserting regexes against raw JS/CSS source text.
 
 ## Docker Runner & Mandatory Quality Gate

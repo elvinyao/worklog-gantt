@@ -60,6 +60,7 @@ import {
   hasBaselineChange,
 } from '../core/baseline.js';
 import { computeOwnerLoad, loadLevel } from '../core/load.js';
+import { kanbanIcon } from './modals/shared.js';
 import {
   formatDays,
   formatMonthHeader,
@@ -206,6 +207,7 @@ export class GanttView {
     this.hideHolidays = true;
     this.canEdit = false;
     this.canRestoreSingleTask = false;
+    this.showKanban = false;
     this.selectedTaskId = null;
     this.legendFilter = null;
 
@@ -1699,6 +1701,7 @@ export class GanttView {
       this.canRestoreSingleTask = options.canRestoreSingleTask;
     if (options.showArchived !== undefined)
       this.showArchived = Boolean(options.showArchived);
+    if (options.showKanban !== undefined) this.showKanban = Boolean(options.showKanban);
     if (options.selectedTaskId !== undefined)
       this.selectedTaskId = options.selectedTaskId;
     if (options.hideWeekends !== undefined)
@@ -2710,6 +2713,8 @@ export class GanttView {
         const cTaskInner = el('div', 'lt-cell-inner');
         const cOwnerInner = el('div', 'lt-cell-inner');
         const cDaysInner = el('div', 'lt-cell-inner');
+        // Buttons kept after the clipped text, so a long name cannot push them out of the cell.
+        const cTaskTrailing = [];
 
         if (band.kind === 'lane') {
           cTask.classList.add('lt-indent');
@@ -2881,6 +2886,22 @@ export class GanttView {
             });
             cTaskInner.appendChild(nameBtn);
 
+            // A parent task opens its kanban: its tasks in three status columns.
+            if (item.kind === 'group' && this.showKanban) {
+              const kBtn = el('button', 'lt-kanban-btn');
+              kBtn.type = 'button';
+              kBtn.title = t('kanbanOpen');
+              kBtn.setAttribute('aria-label', `${item.name}: ${t('kanbanOpen')}`);
+              kBtn.appendChild(kanbanIcon());
+              kBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+              kBtn.addEventListener('dblclick', (ev) => ev.stopPropagation());
+              kBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                this.cb.onOpenKanban?.(item.id);
+              });
+              cTaskTrailing.push(kBtn);
+            }
+
             // In snapshot mode (admin): per-item 1-click restore icon
             if (this.canRestoreSingleTask) {
               const rBtn = el('button', 'lt-restore-btn', '↺');
@@ -2915,6 +2936,7 @@ export class GanttView {
         }
 
         cTask.appendChild(cTaskInner);
+        cTask.append(...cTaskTrailing);
         cOwner.appendChild(cOwnerInner);
         cDays.appendChild(cDaysInner);
         tr.append(cTask, cOwner, cDays);

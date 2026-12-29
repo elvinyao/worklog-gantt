@@ -1639,3 +1639,135 @@ test('board custom fields: add offers the fields a task does not hold; deleting 
   assert.equal(isBoardScopedPath('/api/fields/f1'), true);
   assert.equal(isUndoableRequest('DELETE', '/api/fields/f1'), false);
 });
+
+test('kanban: a parent task shows its active tasks in three status columns, in schedule order', async () => {
+  const { KANBAN_STATUSES, buildKanban, neighbourStatus } = await import('../frontend/js/core/kanban.js');
+  const tasks = [
+    { id: 'g1', kind: 'group', parent_id: null, name: 'Auth', progress: 47.6, status: 'in_progress' },
+    { id: 'g2', kind: 'group', parent_id: null, name: 'Other', progress: 0 },
+    { id: 'a', kind: 'task', parent_id: 'g1', name: 'Late start', status: 'in_progress', start_date: '2026-01-12', lane_index: 0 },
+    { id: 'b', kind: 'task', parent_id: 'g1', name: 'Early start', status: 'in_progress', start_date: '2026-01-05', lane_index: 1 },
+    { id: 'c', kind: 'task', parent_id: 'g1', name: 'Same day, lane 0', status: 'in_progress', start_date: '2026-01-05', lane_index: 0 },
+    { id: 'd', kind: 'task', parent_id: 'g1', name: 'Done', status: 'done', start_date: '2026-01-02' },
+    { id: 'e', kind: 'task', parent_id: 'g1', name: 'Unknown status', status: 'blocked', start_date: '2026-01-03' },
+    { id: 'f', kind: 'task', parent_id: 'g1', name: 'Archived', status: 'todo', archived_at: '2026-01-01T00:00:00' },
+    { id: 'x', kind: 'task', parent_id: 'g2', name: 'Other parent', status: 'todo' },
+    { id: 'y', kind: 'task', parent_id: null, name: 'Ad hoc', status: 'todo' },
+  ];
+  const model = buildKanban(tasks, 'g1');
+  assert.deepEqual(
+    model.columns.map((c) => [c.status, c.tasks.map((t) => t.id)]),
+    [
+      ['todo', ['e']],
+      ['in_progress', ['c', 'b', 'a']],
+      ['done', ['d']],
+    ]
+  );
+  assert.deepEqual([model.total, model.done, model.progress, model.group.id], [5, 1, 48, 'g1']);
+
+  // Not a parent task of this board: nothing to show.
+  assert.equal(buildKanban(tasks, 'a'), null);
+  assert.equal(buildKanban(tasks, 'missing'), null);
+  assert.equal(buildKanban(undefined, 'g1'), null);
+  assert.equal(buildKanban(tasks, 'g2').total, 1);
+
+  assert.deepEqual(KANBAN_STATUSES, ['todo', 'in_progress', 'done']);
+  assert.equal(neighbourStatus('todo', -1), null);
+  assert.equal(neighbourStatus('todo', 1), 'in_progress');
+  assert.equal(neighbourStatus('in_progress', -1), 'todo');
+  assert.equal(neighbourStatus('done', 1), null);
+});
+
+test('kanban: moving a card changes the status; "done" is 100% and a reopened card is below it', async () => {
+  const { REOPENED_PROGRESS, kanbanMove } = await import('../frontend/js/core/kanban.js');
+  const task = (status, progress) => ({ id: 't', kind: 'task', status, progress });
+
+  // Same column, unknown column, no task: nothing to save.
+  assert.equal(kanbanMove(task('todo', 0), 'todo'), null);
+  assert.equal(kanbanMove(task('todo', 0), 'blocked'), null);
+  assert.equal(kanbanMove(null, 'done'), null);
+
+  // Between "to do" and "in progress" only the status changes.
+  assert.deepEqual(kanbanMove(task('todo', 30), 'in_progress'), { patch: { status: 'in_progress' }, remember: null });
+  assert.deepEqual(kanbanMove(task('in_progress', 30), 'todo'), { patch: { status: 'todo' }, remember: null });
+
+  // Into "done": the server sets 100%; the progress before is kept for the way back.
+  assert.deepEqual(kanbanMove(task('in_progress', 60), 'done'), { patch: { status: 'done' }, remember: 60 });
+
+  // Out of "done": what it had before, never more than the cap; without a memory, the cap.
+  assert.deepEqual(kanbanMove(task('done', 100), 'in_progress', 60).patch, { status: 'in_progress', progress: 60 });
+  assert.deepEqual(kanbanMove(task('done', 100), 'todo', 0).patch, { status: 'todo', progress: 0 });
+  assert.deepEqual(kanbanMove(task('done', 100), 'in_progress', 100).patch, {
+    status: 'in_progress',
+    progress: REOPENED_PROGRESS,
+  });
+  assert.deepEqual(kanbanMove(task('done', 100), 'in_progress').patch, {
+    status: 'in_progress',
+    progress: REOPENED_PROGRESS,
+  });
+  // A "done" task someone set below 100% by hand keeps its number.
+  assert.deepEqual(kanbanMove(task('done', 40), 'in_progress', 10).patch, { status: 'in_progress' });
+  assert.ok(REOPENED_PROGRESS < 100);
+});
+
+test('kanban: who may move a card, the dates on it, and the address parameter', async () => {
+  const { canMoveKanbanCard, kanbanCardDates, parseKanbanParam, withKanbanParam } = await import(
+    '../frontend/js/core/kanban.js'
+  );
+  const { makeCalendarSet, parseIsoDay } = await import('../frontend/js/core/calendar.js');
+  const admin = { id: 1, role: 'admin' };
+  const member = { id: 2, role: 'member' };
+  const own = { id: 't1', kind: 'task', parent_id: 'g1', owner_id: 2, status: 'todo' };
+  const other = { id: 't2', kind: 'task', parent_id: 'g1', owner_id: 3, status: 'todo' };
+
+  assert.equal(canMoveKanbanCard({ user: admin, task: other, editMode: true }), true);
+  assert.equal(canMoveKanbanCard({ user: member, task: own, editMode: true }), true);
+  assert.equal(canMoveKanbanCard({ user: member, task: other, editMode: true }), false);
+  // Read-only mode, a snapshot, no user, a parent task, an archived task: nothing moves.
+  assert.equal(canMoveKanbanCard({ user: admin, task: other, editMode: false }), false);
+  assert.equal(canMoveKanbanCard({ user: admin, task: other, editMode: true, isSnapshot: true }), false);
+  assert.equal(canMoveKanbanCard({ user: null, task: own, editMode: true }), false);
+  assert.equal(canMoveKanbanCard({ user: admin, task: { ...own, kind: 'group' }, editMode: true }), false);
+  assert.equal(canMoveKanbanCard({ user: admin, task: { ...own, archived_at: '2026-01-01' }, editMode: true }), false);
+
+  // 2026-01-09 is a Friday: three working days end on Tuesday the 13th.
+  const cal = makeCalendarSet([], [], null);
+  const today = parseIsoDay('2026-01-14');
+  const span = { start_date: '2026-01-09', duration_days: 3, status: 'in_progress' };
+  assert.deepEqual(kanbanCardDates(span, cal, today), { range: '1/9 – 1/13', overdue: true });
+  assert.deepEqual(kanbanCardDates({ ...span, status: 'done' }, cal, today), { range: '1/9 – 1/13', overdue: false });
+  assert.deepEqual(kanbanCardDates(span, cal, parseIsoDay('2026-01-13')), { range: '1/9 – 1/13', overdue: false });
+  assert.deepEqual(kanbanCardDates({ start_date: '2026-01-09', duration_days: 1 }, cal, today).range, '1/9');
+  assert.deepEqual(kanbanCardDates({ start_date: '' }, cal, today), { range: '', overdue: false });
+
+  assert.equal(withKanbanParam('?owner=a&task=t1', 'g 1'), 'owner=a&task=t1&kanban=g+1');
+  assert.equal(withKanbanParam('?owner=a&kanban=g1', null), 'owner=a');
+  assert.equal(parseKanbanParam('?kanban=g1&owner=a'), 'g1');
+  assert.equal(parseKanbanParam('?kanban=%20'), null);
+  assert.equal(parseKanbanParam(''), null);
+});
+
+test('kanban: only a saved move counts as moved; a link with a task and a kanban keeps their order', async () => {
+  const { settleKanbanMove, urlDialogOrder } = await import('../frontend/js/core/kanban.js');
+  const task = { id: 't1' };
+  const calls = [];
+  assert.equal(
+    await settleKanbanMove(async (...args) => (calls.push(args), true), task, 'done'),
+    true
+  );
+  assert.deepEqual(calls, [[task, 'done']]);
+  // Refused, conflicting or offline: the caller reported it and nothing moved.
+  assert.equal(await settleKanbanMove(async () => false, task, 'done'), false);
+  assert.equal(await settleKanbanMove(async () => undefined, task, 'done'), false);
+  assert.equal(
+    await settleKanbanMove(async () => Promise.reject(new Error('offline')), task, 'done'),
+    false
+  );
+
+  assert.deepEqual(urlDialogOrder(null, null), []);
+  assert.deepEqual(urlDialogOrder('t1', null), ['task']);
+  assert.deepEqual(urlDialogOrder(null, 'g1'), ['kanban']);
+  // A card's task was opened from the kanban; the kanban was opened from its parent task's dialog.
+  assert.deepEqual(urlDialogOrder('t1', 'g1'), ['kanban', 'task']);
+  assert.deepEqual(urlDialogOrder('g1', 'g1'), ['task', 'kanban']);
+});

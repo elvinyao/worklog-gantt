@@ -17,6 +17,29 @@ export function formatBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+// Three columns of different heights: the mark of a parent task's kanban, drawn in the text colour.
+export function kanbanIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.classList.add('kanban-icon');
+  for (const [x, height] of [
+    [2, 12],
+    [6.5, 8],
+    [11, 10],
+  ]) {
+    const bar = document.createElementNS(ns, 'rect');
+    bar.setAttribute('x', String(x));
+    bar.setAttribute('y', '2');
+    bar.setAttribute('width', '3');
+    bar.setAttribute('height', String(height));
+    bar.setAttribute('rx', '1');
+    svg.appendChild(bar);
+  }
+  return svg;
+}
+
 export const MIN_PASSWORD_LENGTH = 8; // keep in sync with backend/core/auth.py
 
 const modalStack = [];
